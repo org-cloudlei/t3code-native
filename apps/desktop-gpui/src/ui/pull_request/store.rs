@@ -34,8 +34,34 @@ pub struct Slot {
     /// A host refresh (`pullRequests.invalidate`) in flight.
     pub refreshing: bool,
     pub commenting: bool,
+    /// Commit-scoped diffs of the Code tab's scope selector, by commit.
+    pub commit_diffs: HashMap<String, DiffRead>,
+    /// `pullRequests.filesViewed` and the presses not yet read back.
+    pub files_viewed: crate::model::pr_review::FilesViewed,
+    files_viewed_read: bool,
+    /// `pullRequests.stack`: the native stack this pull request is a layer of, once asked.
+    pub stack: Option<Value>,
+    pub stack_error: Option<String>,
+    pub stack_fresh: bool,
+    stack_asked: bool,
+    /// The head the reader was shown, which a merge is pinned to (`mergeHeadPin`).
+    pub shown_head: Option<String>,
+    /// `pullRequests.reviewGuide`.
+    pub guide: Option<crate::model::pr_review::GuideResult>,
+    pub guide_error: Option<String>,
+    pub guide_pending: bool,
+    pub guide_starting: bool,
+    guide_read_at: Option<Instant>,
     read_at: Option<Instant>,
     generation: u64,
+}
+
+/// One commit's diff, read when the scope selector picks it.
+#[derive(Default)]
+pub struct DiffRead {
+    pub diff: Option<Rc<DiffPreview>>,
+    pub pending: bool,
+    pub error: Option<String>,
 }
 
 impl Slot {
@@ -183,6 +209,12 @@ impl PullRequests {
         if refresh && self.slots.get(&reference.key()).is_some_and(|s| s.diff.is_some()) {
             self.load_diff(reference, cx);
         }
+        if refresh && self.slots.get(&reference.key()).is_some_and(|s| s.files_viewed_read) {
+            self.load_files_viewed(reference, cx);
+        }
+        if refresh && self.slots.get(&reference.key()).is_some_and(|s| s.stack_asked) {
+            self.load_stack(reference, cx);
+        }
         cx.notify();
     }
 
@@ -219,10 +251,25 @@ impl PullRequests {
     }
 
     pub fn load_diff(&mut self, reference: &Reference, cx: &mut Context<Self>) {
-        let stores = Stores::get(cx);
         let slot = self.slot_mut(reference);
         slot.diff_pending = true;
         slot.diff_error = None;
+        self.read_patch(reference, None, cx);
+    }
+
+    /// The Code tab's scope picked one commit: its own diff, read once.
+    pub fn ensure_commit_diff(&mut self, reference: &Reference, commit: &str, cx: &mut Context<Self>) {
+        let slot = self.slot_mut(reference);
+        let read = slot.commit_diffs.entry(commit.to_owned()).or_default();
+        if read.diff.is_some() || read.pending || read.error.is_some() {
+            return;
+        }
+        read.pending = true;
+        self.read_patch(reference, Some(commit.to_owned()), cx);
+    }
+
+    fn read_patch(&mut self, reference: &Reference, commit: Option<String>, cx: &mut Context<Self>) {
+        let stores = Stores::get(cx);
         let reference = reference.clone();
         cx.spawn(async move |this, cx| {
             let mut patch = String::new();
@@ -232,6 +279,9 @@ impl PullRequests {
                 let mut input = reference.to_json();
                 if let Some(cursor) = &cursor {
                     input["cursor"] = json!(cursor);
+                }
+                if let Some(commit) = &commit {
+                    input["commit"] = json!(commit);
                 }
                 let reply = stores.client.post("/api/pull-requests/diff", input);
                 match reply.recv().await {
@@ -257,10 +307,26 @@ impl PullRequests {
             };
             let _ = this.update(cx, |this, cx| {
                 let slot = this.slot_mut(&reference);
-                slot.diff_pending = false;
-                match error {
-                    Some(error) if patch.is_empty() => slot.diff_error = Some(error),
-                    _ => slot.diff = Some(Rc::new(DiffPreview::from_patch(&patch, truncated))),
+                let parsed = match error {
+                    Some(error) if patch.is_empty() => Err(error),
+                    _ => Ok(Rc::new(DiffPreview::from_patch(&patch, truncated))),
+                };
+                match commit {
+                    None => {
+                        slot.diff_pending = false;
+                        match parsed {
+                            Err(error) => slot.diff_error = Some(error),
+                            Ok(diff) => slot.diff = Some(diff),
+                        }
+                    }
+                    Some(commit) => {
+                        let read = slot.commit_diffs.entry(commit).or_default();
+                        read.pending = false;
+                        match parsed {
+                            Err(error) => read.error = Some(error),
+                            Ok(diff) => read.diff = Some(diff),
+                        }
+                    }
                 }
                 cx.notify();
             });
@@ -302,10 +368,10 @@ impl PullRequests {
         }
         slot.action = Some(action.to_owned());
         let provider = slot.detail.as_ref().map(|d| d.provider.clone()).unwrap_or_default();
-        let head = slot.detail.as_ref().and_then(|d| d.head_sha.clone());
+        let head = slot.shown_head.clone().or_else(|| slot.detail.as_ref().and_then(|d| d.head_sha.clone()));
         let mut input = reference.with(json!({"action": action}));
         // `mergeHeadPin`: a merge refuses when the head moved since it was shown.
-        if action == "merge"
+        if (action == "merge" || action == "enable-auto-merge")
             && let Some(head) = head
         {
             input["expectedHeadSha"] = json!(head);
@@ -336,8 +402,13 @@ impl PullRequests {
                     Stores::get(cx).show_toast(toast, cx);
                 }
                 // A list row's quick action leaves the list to read again; a shown detail reads.
+                // Updating a branch changes what the host has, so its caches are refreshed too.
                 if this.slot(&reference).is_some_and(|s| s.detail.is_some()) {
-                    this.load(&reference, true, cx);
+                    if action == "update-branch" && result.is_ok() {
+                        this.refresh_from_host(&reference, cx);
+                    } else {
+                        this.load(&reference, true, cx);
+                    }
                 }
             });
             let ok = result.is_ok();
@@ -422,6 +493,242 @@ impl PullRequests {
         .detach();
         cx.notify();
     }
+}
+
+impl PullRequests {
+    pub fn set_shown_head(&mut self, reference: &Reference, head: Option<String>) {
+        self.slot_mut(reference).shown_head = head;
+    }
+
+    /// `pullRequests.filesViewed`, once the Code tab shows a change whose host keeps them.
+    pub fn ensure_files_viewed(&mut self, reference: &Reference, cx: &mut Context<Self>) {
+        if self.slot_mut(reference).files_viewed_read {
+            return;
+        }
+        self.load_files_viewed(reference, cx);
+    }
+
+    fn load_files_viewed(&mut self, reference: &Reference, cx: &mut Context<Self>) {
+        self.slot_mut(reference).files_viewed_read = true;
+        let reply = Stores::get(cx).client.call_with_reply("pullRequests.filesViewed", reference.to_json());
+        let reference = reference.clone();
+        cx.spawn(async move |this, cx| {
+            let result = reply.recv().await.unwrap_or_else(|_| Err("The server did not answer.".into()));
+            let _ = this.update(cx, |this, cx| {
+                let viewed = &mut this.slot_mut(&reference).files_viewed;
+                match result {
+                    Ok(value) => {
+                        let states: HashMap<String, String> = value
+                            .get("files")
+                            .and_then(Value::as_array)
+                            .map(|files| {
+                                files
+                                    .iter()
+                                    .filter_map(|f| Some((f.get("path")?.as_str()?.to_owned(), f.get("state")?.as_str()?.to_owned())))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        // A press the read has caught up with no longer needs its overlay.
+                        viewed.overlay.retain(|path, pressed| (states.get(path).is_some_and(|s| s == "viewed")) != *pressed);
+                        viewed.states = Some(states);
+                        viewed.truncated = value.get("truncated").and_then(Value::as_bool) == Some(true);
+                        viewed.error = None;
+                    }
+                    Err(error) => viewed.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// `setViewed`: the press shows at once and is sent; a refusal takes it back.
+    pub fn set_files_viewed(&mut self, reference: &Reference, paths: Vec<String>, viewed: bool, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        let slot = self.slot_mut(reference);
+        for path in &paths {
+            slot.files_viewed.overlay.insert(path.clone(), viewed);
+        }
+        let files: Vec<Value> = paths.iter().map(|p| json!({"path": p, "viewed": viewed})).collect();
+        let reply = Stores::get(cx)
+            .client
+            .call_with_reply("pullRequests.setFilesViewed", reference.with(json!({"files": files})));
+        let reference = reference.clone();
+        cx.spawn(async move |this, cx| {
+            let result = reply.recv().await.unwrap_or_else(|_| Err("The server did not answer.".into()));
+            let _ = this.update(cx, |this, cx| {
+                if let Err(error) = result {
+                    let overlay = &mut this.slot_mut(&reference).files_viewed.overlay;
+                    for path in &paths {
+                        if overlay.get(path) == Some(&viewed) {
+                            overlay.remove(path);
+                        }
+                    }
+                    Stores::get(cx).show_toast(
+                        Toast::error(if viewed { "Could not mark the file viewed" } else { "Could not unmark the file" })
+                            .error_description(error),
+                        cx,
+                    );
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// `usePullRequestStack`: read once a detail on a host with stacks shows.
+    pub fn ensure_stack(&mut self, reference: &Reference, cx: &mut Context<Self>) {
+        if self.slot_mut(reference).stack_asked {
+            return;
+        }
+        self.load_stack(reference, cx);
+    }
+
+    pub fn load_stack(&mut self, reference: &Reference, cx: &mut Context<Self>) {
+        let slot = self.slot_mut(reference);
+        slot.stack_asked = true;
+        slot.stack_fresh = false;
+        // `pullRequestStackReference`: the host the change's link names, where the ref has none.
+        let mut input = reference.to_json();
+        if reference.host.is_none()
+            && let Some(link) = slot.detail.as_ref().and_then(|d| crate::model::change_request::parse_change_request_url(&d.url))
+        {
+            input["host"] = json!(link.host);
+        }
+        let reply = Stores::get(cx).client.call_with_reply("pullRequests.stack", input);
+        let reference = reference.clone();
+        cx.spawn(async move |this, cx| {
+            let result = reply.recv().await.unwrap_or_else(|_| Err("The server did not answer.".into()));
+            let _ = this.update(cx, |this, cx| {
+                let slot = this.slot_mut(&reference);
+                match result {
+                    Ok(value) => {
+                        slot.stack = (!value.is_null() && value.get("layers").is_some()).then_some(value);
+                        slot.stack_error = None;
+                        slot.stack_fresh = true;
+                    }
+                    Err(error) => slot.stack_error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// `pullRequests.reviewGuide`.
+    pub fn load_guide(&mut self, reference: &Reference, cx: &mut Context<Self>) {
+        let slot = self.slot_mut(reference);
+        if slot.guide_pending {
+            return;
+        }
+        slot.guide_pending = true;
+        slot.guide_read_at = Some(Instant::now());
+        let reply = Stores::get(cx).client.call_with_reply("pullRequests.reviewGuide", reference.to_json());
+        let reference = reference.clone();
+        cx.spawn(async move |this, cx| {
+            let result = reply.recv().await.unwrap_or_else(|_| Err("The server did not answer.".into()));
+            let _ = this.update(cx, |this, cx| {
+                let mut slot = this.slot_mut(&reference);
+                slot.guide_pending = false;
+                match result {
+                    Ok(value) => {
+                        let result = crate::model::pr_review::GuideResult::parse(&value);
+                        super::guide::on_read(&reference, &result, cx);
+                        slot = this.slot_mut(&reference);
+                        slot.guide = Some(result);
+                        slot.guide_error = None;
+                    }
+                    Err(error) => slot.guide_error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Reads the guide again when the last read is older than a running guide needs
+    /// (`RUN_POLL_MS`), or older than `STALE` otherwise.
+    pub fn ensure_guide(&mut self, reference: &Reference, cx: &mut Context<Self>) {
+        let slot = self.slot_mut(reference);
+        let running = slot.guide.as_ref().is_some_and(|g| g.running());
+        let wait = if running { Duration::from_secs(5) } else { STALE };
+        if slot.guide_read_at.is_none_or(|at| at.elapsed() > wait) {
+            self.load_guide(reference, cx);
+        }
+    }
+
+    /// `pullRequests.generateReviewGuide`, watched until it settles (`useReviewGuideWriter`).
+    pub fn write_guide(&mut self, reference: &Reference, title: Option<String>, cx: &mut Context<Self>) {
+        let slot = self.slot_mut(reference);
+        if slot.guide_starting || slot.guide.as_ref().is_some_and(|g| g.running()) {
+            return;
+        }
+        slot.guide_starting = true;
+        let previous_at = slot.guide.as_ref().and_then(|g| g.guide.as_ref()).map(|g| g.generated_at.clone());
+        let previous_failed = slot.guide.as_ref().and_then(|g| match &g.run {
+            Some(crate::model::pr_review::GuideRun::Failed { failed_at, .. }) => Some(failed_at.clone()),
+            _ => None,
+        });
+        let reply = Stores::get(cx).client.call_with_reply("pullRequests.generateReviewGuide", reference.to_json());
+        let reference = reference.clone();
+        cx.spawn(async move |this, cx| {
+            let result = reply.recv().await.unwrap_or_else(|_| Err("The server did not answer.".into()));
+            let _ = this.update(cx, |this, cx| {
+                this.slot_mut(&reference).guide_starting = false;
+                match result {
+                    Err(error) => {
+                        Stores::get(cx).show_toast(
+                            Toast::error("Could not start a review guide").description(readable_failure(
+                                &error,
+                                "Check the review guide model in Settings → Source control & issues.",
+                            )),
+                            cx,
+                        );
+                    }
+                    Ok(_) => super::guide::watch(&reference, title, previous_at, previous_failed, cx),
+                }
+                this.load_guide(&reference, cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+/// `readableFailure`: the host's own words, or the hint when they say nothing useful.
+pub fn readable_failure(error: &str, hint: &str) -> String {
+    let detail = error.trim();
+    let detail = detail
+        .strip_prefix("Pull request operation ")
+        .and_then(|rest| rest.split_once(" failed:").map(|(_, d)| d.trim()))
+        .unwrap_or(detail);
+    let noise = detail.is_empty()
+        || detail.eq_ignore_ascii_case("unknown error")
+        || detail.to_lowercase().ends_with("command failed")
+        || detail.to_lowercase().starts_with("exited with");
+    if noise {
+        return hint.to_owned();
+    }
+    if detail.chars().count() <= 320 {
+        detail.to_owned()
+    } else {
+        format!("{}…", detail.chars().take(319).collect::<String>())
+    }
+}
+
+/// One RPC whose answer goes to `done`; for writes the panel settles itself.
+pub fn call(tag: &'static str, input: Value, done: impl FnOnce(Result<Value, String>, &mut App) + 'static, cx: &mut App) {
+    let reply = Stores::get(cx).client.call_with_reply(tag, input);
+    cx.spawn(async move |cx| {
+        let result = reply.recv().await.unwrap_or_else(|_| Err("The server did not answer.".into()));
+        cx.update(|cx| done(result, cx));
+    })
+    .detach();
 }
 
 /// `actionSuccessLabels`.

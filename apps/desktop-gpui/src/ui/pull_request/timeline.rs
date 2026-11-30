@@ -351,9 +351,23 @@ impl PullRequestDetailView {
             .and_then(|s| s.activity.clone())
             .and_then(|a| model::newest_commit_at(&a.commits));
         let stale = model::verdict_stale(&event.at, newest);
+        // `ReviewVerdictEvent`'s Add to chat and reactions.
+        let comment = event.comment.clone();
+        let chat = (event.body.is_some() && self.attach_target(cx).is_some())
+            .then_some(comment.clone())
+            .flatten()
+            .map(|c| {
+                parts::xs_button(SharedString::from(format!("pr-verdict-chat-{}", c.id)), Some(Lucide::MessageSquarePlus), "Add to chat", Variant::Ghost, true, cx)
+                    .flex_none()
+                    .on_click(cx.listener(move |this, _, window, cx| this.add_to_chat(None, c.clone(), window, cx)))
+                    .into_any_element()
+            });
+        let reactions = comment.as_ref().and_then(|c| {
+            let can_react = crate::model::pr_review::can_react(detail, &c.kind);
+            self.reaction_bar_for(&c.id, &c.reactions, can_react, cx)
+        });
         let marker = self.marker(event.actor.as_ref(), parts::outcome_icon(outcome), false, window, cx);
         let tone = if stale { theme.muted_foreground.opacity(0.7) } else { parts::outcome_tone(outcome, cx) };
-        let _ = detail;
         let mut segments = vec![div().child(crate::ui::pages::ago(&event.at)).into_any_element()];
         if let Some(path) = &event.path {
             segments.push(
@@ -404,6 +418,8 @@ impl PullRequestDetailView {
                                     .text_color(theme.muted_foreground),
                             ),
                     )
+                    .children(chat)
+                    .children(reactions.map(|r| r.ml_auto().justify_end()))
                     .children(Self::open_on_host(&event.id, event.url.as_ref(), cx)),
             )
             .children(Self::body(event, cx));
@@ -474,24 +490,59 @@ impl PullRequestDetailView {
                 cx.notify();
             }));
         let cards = open.then(|| {
-            v_flex().mt_1().gap_1().children(events.iter().map(|event| self.conversation_card(event, window, cx)))
+            v_flex().mt_1().gap_1().children(events.iter().map(|event| self.conversation_card(event, _detail, None, false, window, cx)))
         });
         let content = v_flex().child(trigger).children(cards);
         self.rail(marker, 24.0, content.into_any_element(), last, cx)
     }
 
-    /// `ConversationCard`: one comment inside an opened conversation or thread.
-    fn conversation_card(&self, event: &Event, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// `ConversationCard`: one comment inside an opened conversation or thread, with its
+    /// pencil, the thread's Resolve, Add to chat and reactions.
+    fn conversation_card(&self, event: &Event, detail: &Detail, thread: Option<&model::TimelineThread>, reply: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let login = event.actor.as_ref().map_or("ghost".to_owned(), |a| a.login.clone());
         let avatar = crate::ui::avatar::avatar(&login, event.actor.as_ref().and_then(|a| a.avatar_url.as_deref()), 16., window, cx);
+        let comment = event.comment.clone();
+        let editable = comment.as_ref().filter(|c| crate::model::pr_review::can_edit_comment(detail, &c.kind, c.can_edit, c.author.as_ref()));
+        let editing = self.comment_editor.as_ref().filter(|(id, _, _)| *id == event.id).map(|(_, e, _)| e.clone());
+        let group = SharedString::from(format!("pr-event-card-{}", event.id));
+        let edit = editable.filter(|_| editing.is_none()).map(|c| {
+            let (id, kind, body) = (c.id.clone(), c.kind.clone(), c.body.clone());
+            super::editing::edit_button(SharedString::from(format!("pr-event-edit-{id}")), group.clone(), "Edit comment", cx)
+                .on_click(cx.listener(move |this, _, window, cx| this.edit_comment(&id, &kind, &body, window, cx)))
+                .into_any_element()
+        });
+        let resolve = thread.filter(|t| crate::model::pr_review::can_resolve_thread(detail, t.can_resolve)).map(|t| {
+            let pending = self.resolving.contains(&t.id);
+            let (id, resolved) = (t.id.clone(), t.is_resolved);
+            parts::xs_button(SharedString::from(format!("pr-event-resolve-{id}")), None, if resolved { "Unresolve" } else { "Resolve" }, Variant::Ghost, !pending, cx)
+                .flex_none()
+                .when(!pending, |b| b.on_click(cx.listener(move |this, _, _, cx| this.set_thread_resolved(&id, !resolved, cx))))
+                .into_any_element()
+        });
+        let chat = (event.body.is_some() && !reply && self.attach_target(cx).is_some())
+            .then_some(comment.clone())
+            .flatten()
+            .map(|c| {
+                parts::xs_button(SharedString::from(format!("pr-event-chat-{}", c.id)), Some(Lucide::MessageSquarePlus), "Add to chat", Variant::Ghost, true, cx)
+                    .flex_none()
+                    .on_click(cx.listener(move |this, _, window, cx| this.add_to_chat(None, c.clone(), window, cx)))
+                    .into_any_element()
+            });
+        let reactions = comment.as_ref().and_then(|c| {
+            let can_react = crate::model::pr_review::can_react(detail, &c.kind);
+            self.reaction_bar_for(&c.id, &c.reactions, can_react, cx)
+        });
         v_flex()
+            .id(group.clone())
+            .group(group.clone())
             .px_2()
             .py_2()
             .rounded(px(6.))
             .child(
                 h_flex()
                     .min_w_0()
+                    .flex_wrap()
                     .gap(px(6.))
                     .tw_xs()
                     .child(avatar)
@@ -503,9 +554,16 @@ impl PullRequestDetailView {
                     )
                     .child(div().tw_2xs().text_color(theme.muted_foreground).child(crate::ui::pages::ago(&event.at)))
                     .child(div().flex_1())
+                    .children(edit)
+                    .children(resolve)
+                    .children(chat)
+                    .children(reactions.map(|r| r.justify_end()))
                     .children(Self::open_on_host(&event.id, event.url.as_ref(), cx)),
             )
-            .children(Self::body(event, cx).map(|b| div().child(b)))
+            .map(|d| match editing {
+                Some(editor) => d.child(div().pt_3().child(editor)),
+                None => d.children(Self::body(event, cx).map(|b| div().child(b))),
+            })
             .into_any_element()
     }
 
@@ -593,7 +651,7 @@ impl PullRequestDetailView {
             }));
         let body = expanded.then(|| {
             v_flex()
-                .child(self.conversation_card(event, window, cx))
+                .child(self.conversation_card(event, _detail, Some(thread), false, window, cx))
                 .when(!thread.replies.is_empty(), |d| {
                     d.child(
                         v_flex()
@@ -602,7 +660,7 @@ impl PullRequestDetailView {
                             .border_l_1()
                             .border_color(theme.border.opacity(0.6))
                             .pl_3()
-                            .children(thread.replies.iter().map(|reply| self.conversation_card(reply, window, cx))),
+                            .children(thread.replies.iter().map(|reply| self.conversation_card(reply, _detail, None, true, window, cx))),
                     )
                 })
         });

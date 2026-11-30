@@ -715,6 +715,58 @@ impl ComposerView {
         self.add_thread_context_to(key, thread_id, title, window, cx);
     }
 
+    /// `writeHandoffToComposer`: a hand-off's task after the draft's text, once
+    /// (`appendHandoff`), and its review comment chips, each placed once at the end. A chip
+    /// with the id of one the draft holds takes the newer copy, unless the draft's is the plain
+    /// pull request chip (its text is `plain`) and the newer is not: a draft that asks for a
+    /// change keeps it.
+    pub fn write_handoff(
+        &mut self,
+        route: &Route,
+        prompt: &str,
+        records: Vec<(Value, String, Option<String>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = route_key(route);
+        let current = if key == self.route_key {
+            self.input.read(cx).value().to_string()
+        } else {
+            self.drafts.get(&key).cloned().unwrap_or_default()
+        };
+        let mut next = crate::model::pr_review::append_prompt(&current, prompt);
+        let contexts = self.thread_contexts.entry(key.clone()).or_default();
+        for (record, reference, plain) in records {
+            let id = record.get("contextId").cloned();
+            match contexts.iter_mut().find(|r| r.get("contextId") == id.as_ref()) {
+                Some(existing) => {
+                    let is_plain = |r: &Value| {
+                        plain.as_deref().is_some_and(|p| r.get("text").and_then(Value::as_str) == Some(p))
+                    };
+                    if !(is_plain(existing) && !is_plain(&record)) {
+                        *existing = record;
+                    }
+                }
+                None => contexts.push(record),
+            }
+            let context_id = id.as_ref().and_then(Value::as_str).unwrap_or("");
+            if !crate::model::prompt::context_ids(&next).iter().any(|c| c == context_id) {
+                if !next.is_empty() && !next.ends_with(char::is_whitespace) {
+                    next.push(' ');
+                }
+                next.push_str(&reference);
+                next.push(' ');
+            }
+        }
+        if key == self.route_key {
+            self.set_prompt(next, window, cx);
+            self.focus(window, cx);
+        } else {
+            self.drafts.insert(key, next);
+        }
+        cx.notify();
+    }
+
     /// `useThreadContextDrop`: threads dragged out of the sidebar join this draft as chips.
     fn drop_threads(&mut self, thread_ids: &[String], window: &mut Window, cx: &mut Context<Self>) {
         let titles: Vec<(String, String)> = {

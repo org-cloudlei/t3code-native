@@ -16,6 +16,7 @@ pub mod page_prefs;
 pub mod palette;
 pub mod palette_search;
 pub mod plan;
+pub mod pr_review;
 pub mod pull_requests;
 pub mod prompt;
 pub mod requests;

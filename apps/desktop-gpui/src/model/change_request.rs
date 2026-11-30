@@ -123,6 +123,8 @@ pub struct Comment {
     pub review_state: Option<String>,
     #[serde(default)]
     pub reactions: Vec<Reaction>,
+    #[serde(default)]
+    pub can_edit: Option<bool>,
 }
 
 fn default_comment_kind() -> String {
@@ -142,6 +144,10 @@ pub struct ThreadComment {
     pub url: Option<String>,
     #[serde(default)]
     pub reactions: Vec<Reaction>,
+    #[serde(default)]
+    pub can_edit: Option<bool>,
+    #[serde(default)]
+    pub review_url: Option<String>,
 }
 
 /// `PullRequestReviewThread`, or an overview thread with no path.
@@ -153,6 +159,8 @@ pub struct ReviewThread {
     pub path: Option<String>,
     #[serde(default)]
     pub line: Option<u64>,
+    #[serde(default)]
+    pub side: Option<String>,
     #[serde(default)]
     pub is_resolved: bool,
     #[serde(default)]
@@ -179,6 +187,8 @@ pub struct Commit {
     #[serde(default)]
     pub deletions: Option<u64>,
     #[serde(default)]
+    pub changed_files: Option<u64>,
+    #[serde(default)]
     pub authors: Vec<Actor>,
 }
 
@@ -186,6 +196,7 @@ pub struct Commit {
 #[serde(rename_all = "camelCase", default)]
 pub struct ReviewCapabilities {
     pub inline_comment: bool,
+    pub range_comment: Option<bool>,
     pub reply: bool,
     pub resolve: bool,
     pub verdicts: Vec<String>,
@@ -206,21 +217,41 @@ pub struct Capabilities {
     pub actions: Vec<String>,
     pub merge_methods: Vec<String>,
     pub delete_branch: Option<bool>,
+    pub update_methods: Vec<String>,
+    pub reactions: Option<bool>,
+    pub viewed_files: Option<String>,
     pub review: ReviewCapabilities,
     pub reviewers: ReviewerCapabilities,
+    pub edit: Option<EditCapabilities>,
     pub labels: Option<bool>,
     pub stacks: Option<bool>,
+    pub stack_actions: Option<bool>,
+    pub stack_auto_merge: Option<bool>,
+    pub mentions: Option<bool>,
+    pub reference_sigils: Vec<String>,
+}
+
+/// `PullRequestEditCapabilities`.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EditCapabilities {
+    pub change_request: bool,
+    pub comment: bool,
+    pub maintainer_edits: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ViewerPermissions {
+    pub stack_rebase: Option<bool>,
     pub actions: Vec<String>,
     pub comment: bool,
     pub resolve: bool,
     pub verdicts: Vec<String>,
     pub request_reviewers: bool,
+    pub update_methods: Vec<String>,
     pub labels: Option<bool>,
+    pub edit_change_request: Option<bool>,
 }
 
 /// `PullRequestDetail` with the `PullRequestActivity` it is shown with (`PullRequestDetailView`).
@@ -262,6 +293,9 @@ pub struct Detail {
     pub auto_merge_method: Option<String>,
     pub workflow_approvals_required: Option<u64>,
     pub visibility: Option<String>,
+    pub base_comparison: Option<String>,
+    pub behind_by: Option<u64>,
+    pub observed_at: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -273,8 +307,11 @@ pub struct Activity {
     pub comment_count: u64,
     pub comments_truncated: bool,
     pub review_threads: Vec<ReviewThread>,
+    pub review_threads_truncated: Option<bool>,
     pub overview_threads: Vec<ReviewThread>,
     pub commits: Vec<Commit>,
+    /// Reactions on the pull request itself.
+    pub reactions: Option<Vec<Reaction>>,
 }
 
 impl Activity {
@@ -690,6 +727,8 @@ pub fn visible_body(body: &str) -> Option<String> {
 }
 
 /// `PullRequestConversationItem`: a loose comment, or a review thread with its replies.
+// Built per render and dropped; boxing the thread would only add an allocation each.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
     Comment(Comment),
@@ -764,6 +803,7 @@ pub fn conversation_items(comments: &[Comment], threads: &[ReviewThread]) -> Vec
                         path: thread.path.clone(),
                         review_state: None,
                         reactions: comment.reactions.clone(),
+                        can_edit: comment.can_edit,
                     },
                     |c| (*c).clone(),
                 )
@@ -847,6 +887,8 @@ pub struct Event {
     pub path: Option<String>,
     pub review_state: Option<String>,
     pub thread: Option<TimelineThread>,
+    /// The comment the event shows, for its reactions and editing.
+    pub comment: Option<Comment>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -869,6 +911,8 @@ pub struct TimelineThread {
     pub replies: Vec<Event>,
     pub more_replies: u64,
     pub url: Option<String>,
+    pub can_resolve: Option<bool>,
+    pub has_cursor: bool,
 }
 
 fn comment_event(comment: &Comment) -> Event {
@@ -889,6 +933,7 @@ fn comment_event(comment: &Comment) -> Event {
         path: comment.path.clone(),
         review_state: comment.review_state.clone(),
         thread: None,
+        comment: Some(comment.clone()),
     }
 }
 
@@ -906,6 +951,7 @@ fn plain_event(id: &str, at: &str, kind: EventKind, actor: Option<Actor>) -> Eve
         path: None,
         review_state: None,
         thread: None,
+        comment: None,
     }
 }
 
@@ -940,6 +986,8 @@ pub fn timeline(detail: &Detail, activity: &Activity) -> Vec<Event> {
                     replies: replies.iter().map(comment_event).collect(),
                     more_replies,
                     url,
+                    can_resolve: thread.can_resolve,
+                    has_cursor: thread.next_comments_cursor.is_some(),
                 }),
                 ..comment_event(&root)
             }),
@@ -993,7 +1041,8 @@ pub enum Primary {
     Closed,
 }
 
-pub fn primary_control(detail: &Detail, checks_state: Option<&str>) -> Option<Primary> {
+/// A native stack that owns merging (`stackOwnsMerge`) takes merging this layer alone away.
+pub fn primary_control(detail: &Detail, checks_state: Option<&str>, stack_owns_merge: bool) -> Option<Primary> {
     match detail.state.as_str() {
         "merged" => return Some(Primary::Merged),
         "closed" => return Some(Primary::Closed),
@@ -1013,11 +1062,12 @@ pub fn primary_control(detail: &Detail, checks_state: Option<&str>) -> Option<Pr
     }
     if detail.auto_merge_enabled == Some(false)
         && checks_state.is_some_and(|s| s != "passing")
+        && !stack_owns_merge
         && detail.can("enable-auto-merge")
     {
         return Some(Primary::EnableAutoMerge);
     }
-    detail.can("merge").then_some(Primary::Merge)
+    (!stack_owns_merge && detail.can("merge")).then_some(Primary::Merge)
 }
 
 /// `resolvePullRequestMergeMethod`: the last pick, the project's default, the server's
@@ -1314,6 +1364,7 @@ mod tests {
             path: None,
             review_state: review.map(str::to_owned),
             reactions: Vec::new(),
+            can_edit: None,
         }
     }
 
@@ -1360,6 +1411,7 @@ mod tests {
             committed_date: "2026-11-02T12:00:00Z".into(),
             additions: None,
             deletions: None,
+            changed_files: None,
             authors: Vec::new(),
         }];
         let outcomes = latest_review_outcomes(&comments, &commits);
@@ -1382,6 +1434,7 @@ mod tests {
             id: "thread".into(),
             path: Some("src/a.rs".into()),
             line: Some(3),
+            side: None,
             is_resolved: true,
             is_outdated: false,
             comments: vec![
@@ -1392,6 +1445,8 @@ mod tests {
                     created_at: "2026-11-02T01:00:00Z".into(),
                     url: None,
                     reactions: Vec::new(),
+                    can_edit: None,
+                    review_url: None,
                 },
                 ThreadComment {
                     id: "t1".into(),
@@ -1400,6 +1455,8 @@ mod tests {
                     created_at: "2026-11-02T00:00:00Z".into(),
                     url: None,
                     reactions: Vec::new(),
+                    can_edit: None,
+                    review_url: None,
                 },
             ],
             comment_count: Some(3),
@@ -1466,15 +1523,16 @@ mod tests {
             ..Detail::default()
         };
         assert_eq!(detail.allowed_merge_methods(), ["squash"]);
-        assert_eq!(primary_control(&detail, Some("passing")), Some(Primary::Merge));
+        assert_eq!(primary_control(&detail, Some("passing"), false), Some(Primary::Merge));
+        assert_eq!(primary_control(&detail, Some("passing"), true), None, "the stack merges instead");
         detail.auto_merge_enabled = Some(false);
-        assert_eq!(primary_control(&detail, Some("pending")), Some(Primary::EnableAutoMerge));
+        assert_eq!(primary_control(&detail, Some("pending"), false), Some(Primary::EnableAutoMerge));
         detail.is_draft = true;
-        assert_eq!(primary_control(&detail, None), Some(Primary::Ready));
+        assert_eq!(primary_control(&detail, None, false), Some(Primary::Ready));
         detail.mergeability = "conflicting".into();
-        assert_eq!(primary_control(&detail, None), Some(Primary::Resolve));
+        assert_eq!(primary_control(&detail, None, false), Some(Primary::Resolve));
         detail.state = "merged".into();
-        assert_eq!(primary_control(&detail, None), Some(Primary::Merged));
+        assert_eq!(primary_control(&detail, None, false), Some(Primary::Merged));
         assert_eq!(
             resolve_merge_method(&["merge".into(), "squash".into()], &[None, Some("squash")]),
             "squash"

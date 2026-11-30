@@ -355,19 +355,33 @@ impl PullRequestDetailView {
             .child(Self::meta_row(Lucide::Users, "Reviewers", reviewer_value, cx))
             .children(labels_row);
 
-        let description = detail.body.clone();
+        let description = self.description_saving.clone().unwrap_or_else(|| detail.body.clone());
         let description_id = format!("pr-body:{}", detail.url);
-        let description_body = self.is_open("description").then(|| {
-            let text = if description.trim().is_empty() {
-                "_No description provided._".to_owned()
-            } else {
-                description
-            };
-            div()
-                .min_w_0()
-                .tw_sm()
-                .child(crate::ui::markdown::markdown(description_id, &text))
-                .into_any_element()
+        let can_edit_description = crate::model::pr_review::can_edit_change_request(detail);
+        let editor = self.description_editor.as_ref().map(|(e, _)| e.clone());
+        let description_body = self.is_open("description").then(|| match editor {
+            Some(editor) => div().w_full().child(editor).into_any_element(),
+            None => {
+                let text = if description.trim().is_empty() {
+                    "_No description provided._".to_owned()
+                } else {
+                    description.clone()
+                };
+                let body = description.clone();
+                h_flex()
+                    .id("pr-description")
+                    .group("pr-description")
+                    .items_start()
+                    .gap_1()
+                    .child(div().min_w_0().flex_1().tw_sm().child(crate::ui::markdown::markdown(description_id, &text)))
+                    .when(can_edit_description, |d| {
+                        d.child(
+                            super::editing::edit_button("pr-description-edit", "pr-description", "Edit description", cx)
+                                .on_click(cx.listener(move |this, _, window, cx| this.edit_description(&body, window, cx))),
+                        )
+                    })
+                    .into_any_element()
+            }
         });
         let description = self.section("description", "Description".into(), None, description_body, cx);
 
@@ -381,9 +395,25 @@ impl PullRequestDetailView {
                         .into_any_element();
                 }
                 let hover = theme.accent.opacity(0.6);
+                let (_, fix_check, _) = self.handoff_labels(cx);
+                let can_fix = self.can_fix(cx);
+                let handoff = self.handoff.clone();
                 v_flex()
                     .children(checks.iter().enumerate().map(|(index, check)| {
                         let url = check.url.clone();
+                        let failing = check.status == "failure" || check.status == "cancelled";
+                        let finding = crate::model::pr_review::Finding::Check(check.clone());
+                        let preparing = handoff.as_deref() == Some(finding.key().as_str());
+                        let fix = (can_fix && failing).then(|| {
+                            parts::xs_button(("pr-check-fix", index), Some(Lucide::Hammer), if preparing { "Preparing..." } else { fix_check }, Variant::Ghost, handoff.is_none(), cx)
+                                .flex_none()
+                                .when(handoff.is_none(), |b| {
+                                    b.on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.fix_finding(finding.clone(), window, cx)
+                                    }))
+                                })
+                        });
                         h_flex()
                             .id(("pr-summary-check", index))
                             .rounded(px(6.))
@@ -402,6 +432,7 @@ impl PullRequestDetailView {
                                     .child(div().min_w_0().flex_1().child(check.name.clone()))
                                     .child(div().flex_none().text_color(theme.muted_foreground).child(parts::check_row_label(check))),
                             )
+                            .children(fix)
                             .when_some(url, |row, url| row.cursor_pointer().on_click(move |_, _, cx| cx.open_url(&url)))
                     }))
                     .into_any_element()
@@ -671,13 +702,72 @@ impl PullRequestDetailView {
         )
     }
 
-    fn comment_body(comment: &Comment) -> Option<AnyElement> {
-        let body = model::visible_body(&comment.body)?;
+    /// `CommentBody`: the text and its pencil, or the editor while editing.
+    fn comment_body(&self, comment: &Comment, detail: &Detail, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let editable = crate::model::pr_review::can_edit_comment(detail, &comment.kind, comment.can_edit, comment.author.as_ref());
+        if let Some((_, editor, _)) = self.comment_editor.as_ref().filter(|(id, _, _)| *id == comment.id) {
+            return Some(div().w_full().child(editor.clone()).into_any_element());
+        }
+        let body = model::visible_body(&comment.body);
+        if body.is_none() && !editable {
+            return None;
+        }
+        let group = SharedString::from(format!("pr-comment-body-{}", comment.id));
+        let (id, kind, raw) = (comment.id.clone(), comment.kind.clone(), comment.body.clone());
         Some(
-            div()
-                .min_w_0()
-                .tw_sm()
-                .child(crate::ui::markdown::markdown(format!("pr-comment:{}", comment.id), &body))
+            h_flex()
+                .id(group.clone())
+                .group(group.clone())
+                .items_start()
+                .gap_1()
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .tw_sm()
+                        .children(body.map(|body| crate::ui::markdown::markdown(format!("pr-comment:{}", comment.id), &body))),
+                )
+                .when(editable, |d| {
+                    d.child(
+                        super::editing::edit_button(SharedString::from(format!("pr-comment-edit-{id}")), group.clone(), "Edit comment", cx)
+                            .on_click(cx.listener(move |this, _, window, cx| this.edit_comment(&id, &kind, &raw, window, cx))),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// `PullRequestResolveThreadButton`, on a thread's first comment.
+    fn resolve_button(&self, thread: Option<&ReviewThread>, detail: &Detail, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let thread = thread?;
+        if !crate::model::pr_review::can_resolve_thread(detail, thread.can_resolve) {
+            return None;
+        }
+        let pending = self.resolving.contains(&thread.id);
+        let (id, resolved) = (thread.id.clone(), thread.is_resolved);
+        Some(
+            parts::xs_button(SharedString::from(format!("pr-resolve-{id}")), None, if resolved { "Unresolve" } else { "Resolve" }, Variant::Ghost, !pending, cx)
+                .flex_none()
+                .when(!pending, |b| b.on_click(cx.listener(move |this, _, _, cx| this.set_thread_resolved(&id, !resolved, cx))))
+                .into_any_element(),
+        )
+    }
+
+    /// `AddToChatButton`, where a composer sits beside the panel and the remark has words.
+    fn add_to_chat_button(&self, comment: &Comment, thread: Option<&ReviewThread>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.attach_target(cx)?;
+        let has_words = match thread.filter(|t| t.path.is_some()) {
+            Some(thread) => thread.comments.iter().any(|c| model::visible_body(&c.body).is_some()),
+            None => model::visible_body(&comment.body).is_some(),
+        };
+        if !has_words {
+            return None;
+        }
+        let (comment, thread) = (comment.clone(), thread.cloned());
+        Some(
+            parts::xs_button(SharedString::from(format!("pr-chat-{}", comment.id)), Some(Lucide::MessageSquarePlus), "Add to chat", Variant::Ghost, true, cx)
+                .flex_none()
+                .on_click(cx.listener(move |this, _, window, cx| this.add_to_chat(thread.clone(), comment.clone(), window, cx)))
                 .into_any_element(),
         )
     }
@@ -693,6 +783,28 @@ impl PullRequestDetailView {
                 .as_deref()
                 .map(|s| div().child(review_state_label(s)).into_any_element()),
         };
+        // `finding`: what Fix hands over for a review remark.
+        let body = model::visible_body(&comment.body);
+        let finding = if reply || (comment.kind != "review" && comment.kind != "review-comment") || outcome == Some(model::Outcome::Approved) {
+            None
+        } else {
+            match thread {
+                Some(thread) if thread.path.is_some() => Some(crate::model::pr_review::Finding::Thread(thread.clone())),
+                _ => body.as_ref().map(|_| crate::model::pr_review::Finding::Comment(comment.clone())),
+            }
+        };
+        let fix = finding.filter(|_| self.can_fix(cx)).map(|finding| {
+            let (label, _, _) = self.handoff_labels(cx);
+            let preparing = self.handoff.as_deref() == Some(finding.key().as_str());
+            let free = self.handoff.is_none();
+            parts::xs_button(SharedString::from(format!("pr-fix-{}", comment.id)), Some(Lucide::Hammer), if preparing { "Preparing..." } else { label }, Variant::Ghost, free, cx)
+                .flex_none()
+                .when(free, |b| b.on_click(cx.listener(move |this, _, window, cx| this.fix_finding(finding.clone(), window, cx))))
+                .into_any_element()
+        });
+        let resolve = if reply { None } else { self.resolve_button(thread, detail, cx) };
+        let chat = if reply { None } else { self.add_to_chat_button(comment, thread, cx) };
+        let reactions = self.reaction_bar_for(&comment.id, &comment.reactions, crate::model::pr_review::can_react(detail, &comment.kind), cx);
         v_flex()
             .rounded(px(8.))
             .border_1()
@@ -717,11 +829,52 @@ impl PullRequestDetailView {
                             .child(self.identity(comment, detail, window, cx))
                             .children(state),
                     )
-                    .children(parts::reactions(&comment.reactions, cx)),
+                    .children(fix)
+                    .children(resolve)
+                    .children(chat)
+                    .children(reactions.map(|r| r.ml_auto().justify_end())),
             )
             .when(!reply, |d| d.child(div().px_3().children(Self::location(comment, thread, cx))))
-            .children(Self::comment_body(comment).map(|body| div().px_3().py_3().child(body)))
+            .children(self.comment_body(comment, detail, cx).map(|body| div().px_3().py_3().child(body)))
             .into_any_element()
+    }
+
+    /// `PullRequestMoreReplies`: how many more there are, and the host link.
+    fn more_replies(&self, item: &Item, cx: &App) -> Option<AnyElement> {
+        let Item::Thread { more_replies, url, thread, .. } = item else { return None };
+        if *more_replies == 0 && thread.next_comments_cursor.is_none() {
+            return None;
+        }
+        let theme = cx.theme();
+        let foreground = theme.foreground;
+        Some(
+            h_flex()
+                .flex_wrap()
+                .gap_2()
+                .py_1()
+                .tw_xs()
+                .text_color(theme.muted_foreground)
+                .child(if *more_replies > 0 {
+                    format!(
+                        "{} more {}",
+                        crate::model::usage::format_count(*more_replies as f64),
+                        if *more_replies == 1 { "reply" } else { "replies" }
+                    )
+                } else {
+                    "More replies".into()
+                })
+                .when_some(url.clone(), |d, url| {
+                    d.child(
+                        div()
+                            .id(SharedString::from(format!("pr-more-replies-{}", thread.id)))
+                            .cursor_pointer()
+                            .hover(move |s| s.text_color(foreground).underline())
+                            .child("View on host")
+                            .on_click(move |_, _, cx| cx.open_url(&url)),
+                    )
+                })
+                .into_any_element(),
+        )
     }
 
     /// `renderItem`: a comment, a thread with its replies, or a finished one folded away.
@@ -733,9 +886,9 @@ impl PullRequestDetailView {
             Item::Thread { replies, .. } => replies.clone(),
             Item::Comment(_) => Vec::new(),
         };
-        let more = match item {
-            Item::Thread { more_replies, url, .. } => (*more_replies > 0).then(|| (*more_replies, url.clone())),
-            Item::Comment(_) => None,
+        let more_count = match item {
+            Item::Thread { more_replies, .. } => *more_replies,
+            Item::Comment(_) => 0,
         };
         let replies_block = (!replies.is_empty()).then(|| {
             v_flex()
@@ -746,32 +899,12 @@ impl PullRequestDetailView {
                 .pl_3()
                 .children(replies.iter().map(|reply| self.card(reply, None, true, detail, window, cx)))
         });
-        let more_replies = more.clone().map(|(count, url)| {
-            let primary = theme.primary;
-            h_flex()
-                .id(SharedString::from(format!("pr-more-replies-{}", item.id())))
-                .ml_4()
-                .pl_3()
-                .tw_xs()
-                .text_color(theme.muted_foreground)
-                .child(format!("{count} more {}", if count == 1 { "reply" } else { "replies" }))
-                .when_some(url, |d, url| {
-                    d.child(
-                        div()
-                            .id(SharedString::from(format!("pr-more-replies-open-{count}")))
-                            .ml_2()
-                            .text_color(primary)
-                            .cursor_pointer()
-                            .child("Open on host")
-                            .on_click(move |_, _, cx| cx.open_url(&url)),
-                    )
-                })
-        });
+        let more_replies = self.more_replies(item, cx);
         if model::is_finished(comment, thread) {
             let key = format!("{}:{}", detail.url, item.id());
             let open = self.opened_cards.contains(&key);
             let label = if thread.is_some_and(|t| t.is_resolved) { "Resolved" } else { "Review dismissed" };
-            let reply_count = replies.len() as u64 + more.as_ref().map_or(0, |(n, _)| *n);
+            let reply_count = replies.len() as u64 + more_count;
             let body = model::visible_body(&comment.body);
             let muted = theme.muted;
             let foreground = theme.foreground;
@@ -795,6 +928,10 @@ impl PullRequestDetailView {
                     }
                     cx.notify();
                 }));
+            let preview_key = key.clone();
+            let can_react = crate::model::pr_review::can_react(detail, &comment.kind);
+            // Collapsed, the label already says "Resolved"; open, the button sits before it.
+            let resolve = open.then(|| self.resolve_button(thread, detail, cx)).flatten();
             return v_flex()
                 .rounded(px(8.))
                 .border_1()
@@ -817,13 +954,28 @@ impl PullRequestDetailView {
                                             .child(format!("{reply_count} {}", if reply_count == 1 { "reply" } else { "replies" })),
                                     )
                                 })
+                                .children(resolve)
                                 .child(toggle)
-                                .children(parts::reactions(&comment.reactions, cx)),
+                                .children(self.add_to_chat_button(comment, thread, cx))
+                                .children(self.reaction_bar_for(&comment.id, &comment.reactions, can_react, cx).map(|r| r.ml_auto().justify_end())),
                         )
                         .children(Self::location(comment, thread, cx))
                         .when(!open, |d| {
                             d.children(body.as_deref().map(|body| {
-                                div().mt_2().w_full().truncate().tw_xs().text_color(theme.muted_foreground).child(preview(body))
+                                div()
+                                    .id(SharedString::from(format!("pr-fold-preview-{preview_key}")))
+                                    .mt_2()
+                                    .w_full()
+                                    .truncate()
+                                    .tw_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .cursor_pointer()
+                                    .hover(move |s| s.text_color(foreground))
+                                    .child(preview(body))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.opened_cards.insert(preview_key.clone());
+                                        cx.notify();
+                                    }))
                             }))
                         }),
                 )
@@ -832,7 +984,7 @@ impl PullRequestDetailView {
                         v_flex()
                             .px_3()
                             .pb_3()
-                            .children(Self::comment_body(comment).map(|b| div().mt_2().child(b)))
+                            .children(self.comment_body(comment, detail, cx).map(|b| div().mt_2().child(b)))
                             .children(replies_block.map(|r| div().mt_3().child(r))),
                     )
                 })

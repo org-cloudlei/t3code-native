@@ -184,6 +184,15 @@ pub fn icon_xs(id: impl Into<ElementId>, icon: Lucide, variant: Variant, cx: &Ap
         .child(lucide(icon).size(px(14.)).text_color(color))
 }
 
+/// `Button size="icon-xs"` around a glyph gpui-kit's `IconName` lacks, by its asset path.
+pub fn icon_xs_path(id: impl Into<ElementId>, path: &'static str, variant: Variant, cx: &App) -> Stateful<Div> {
+    let color = cx.theme().muted_foreground;
+    dialog::button_with(id, None, "", variant, true, cx)
+        .size(px(24.))
+        .px_0()
+        .child(svg().path(path).size(px(14.)).text_color(color))
+}
+
 /// `Button size="sm"` (28px).
 pub fn sm_button(
     id: impl Into<ElementId>,
@@ -316,40 +325,6 @@ pub fn reaction_emoji(content: &str) -> &'static str {
         "rocket" => "🚀",
         _ => "👀",
     }
-}
-
-/// `PullRequestReactionBar` read-only: each reaction's emoji and count, the viewer's own
-/// highlighted.
-pub fn reactions(reactions: &[crate::model::change_request::Reaction], cx: &App) -> Option<Div> {
-    if reactions.is_empty() {
-        return None;
-    }
-    let theme = cx.theme();
-    let info = crate::theme::extra(cx).info_foreground;
-    Some(
-        h_flex()
-            .ml_auto()
-            .flex_none()
-            .gap_1()
-            .children(reactions.iter().map(|reaction| {
-                h_flex()
-                    .h(px(20.))
-                    .px(px(6.))
-                    .gap_1()
-                    .rounded_full()
-                    .border_1()
-                    .border_color(if reaction.viewer_has_reacted {
-                        info.opacity(0.4)
-                    } else {
-                        theme.border
-                    })
-                    .when(reaction.viewer_has_reacted, |d| d.bg(info.opacity(0.08)))
-                    .tw_2xs()
-                    .text_color(theme.muted_foreground)
-                    .child(reaction_emoji(&reaction.content))
-                    .child(reaction.count.to_string())
-            })),
-    )
 }
 
 /// `api.dialogs.confirm`: the question in an alert dialog over the window.

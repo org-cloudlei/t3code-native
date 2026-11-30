@@ -168,11 +168,16 @@ pub struct Detail {
     #[serde(default)]
     pub states: Vec<IssueState>,
     #[serde(default)]
+    pub viewer: Option<String>,
+    #[serde(default)]
     pub body: String,
     #[serde(default)]
     pub reactions: Option<Vec<Reaction>>,
     #[serde(default)]
     pub comments: Vec<Comment>,
+    /// A new comment here is an internal note unless its audience is public.
+    #[serde(default)]
+    pub comment_audiences: Option<bool>,
     #[serde(default)]
     pub comments_cursor: Option<String>,
     #[serde(default)]
@@ -202,6 +207,65 @@ impl Detail {
         self.writable && self.capabilities.comment && self.viewer_permissions.comment
     }
 
+    /// `issueWriteAccess`: what the viewer may change here, and why not when they may not.
+    pub fn blocked(&self) -> Option<&'static str> {
+        (!self.writable).then_some("This issue is outside every project's own scope, so it is read-only here.")
+    }
+
+    pub fn can_edit(&self) -> bool {
+        self.writable && self.capabilities.edit && self.viewer_permissions.edit
+    }
+
+    pub fn can_label(&self) -> bool {
+        self.writable && self.capabilities.labels && self.viewer_permissions.labels
+    }
+
+    pub fn can_assign(&self) -> bool {
+        self.writable && self.capabilities.assignees && self.viewer_permissions.assignees
+    }
+
+    pub fn can_react(&self) -> bool {
+        self.writable && self.capabilities.reactions
+    }
+
+    /// `issueLabelsAfterPicks` and `issueWriteAfterPicks`: the whole set a closing label picker
+    /// writes, or none when the tracker already has it (or was already sent it).
+    pub fn labels_after(&self, picks: &[(String, bool)], written: Option<&[String]>) -> Option<Vec<String>> {
+        let held: Vec<String> = self.labels.iter().map(|l| l.name.clone()).collect();
+        let changes: Vec<&(String, bool)> = picks.iter().filter(|(name, on)| held.contains(name) != *on).collect();
+        let after = (!changes.is_empty()).then(|| {
+            let removed: Vec<&String> = changes.iter().filter(|(_, on)| !on).map(|(n, _)| n).collect();
+            held.iter()
+                .filter(|n| !removed.contains(n))
+                .cloned()
+                .chain(changes.iter().filter(|(_, on)| *on).map(|(n, _)| n.clone()))
+                .collect::<Vec<_>>()
+        });
+        write_after(after, &held, written)
+    }
+
+    /// `issueAssigneeHeld`.
+    pub fn assignee_held(&self, login: &str) -> bool {
+        self.assignees.iter().any(|a| a.login.eq_ignore_ascii_case(login))
+    }
+
+    /// `issueAssigneesAfterPicks`: people kept are written by login, the newly picked by the
+    /// tracker's own id. Picks are (id, login, on).
+    pub fn assignees_after(&self, picks: &[(String, String, bool)], written: Option<&[String]>) -> Option<Vec<String>> {
+        let held: Vec<String> = self.assignees.iter().map(|a| a.login.clone()).collect();
+        let changes: Vec<&(String, String, bool)> =
+            picks.iter().filter(|(_, login, on)| self.assignee_held(login) != *on).collect();
+        let after = (!changes.is_empty()).then(|| {
+            let removed: Vec<String> = changes.iter().filter(|(_, _, on)| !on).map(|(_, l, _)| l.to_lowercase()).collect();
+            held.iter()
+                .filter(|l| !removed.contains(&l.to_lowercase()))
+                .cloned()
+                .chain(changes.iter().filter(|(_, _, on)| *on).map(|(id, _, _)| id.clone()))
+                .collect::<Vec<_>>()
+        });
+        write_after(after, &held, written)
+    }
+
     /// The comments and events in one stream, oldest first.
     pub fn timeline(&self, older: &[Comment]) -> Vec<TimelineItem> {
         let mut items: Vec<TimelineItem> = older
@@ -229,6 +293,61 @@ impl TimelineItem {
             TimelineItem::Event(e) => &e.created_at,
         }
     }
+}
+
+/// `issueWriteAfterPicks`: none when the tracker has the set or was already sent it.
+fn write_after(after: Option<Vec<String>>, held: &[String], written: Option<&[String]>) -> Option<Vec<String>> {
+    let target = after.unwrap_or_else(|| held.to_vec());
+    let sent = written.unwrap_or(held);
+    let same = target.len() == sent.len() && target.iter().all(|v| sent.contains(v));
+    (!same).then_some(target)
+}
+
+/// `IssueLabelCandidate`.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct LabelCandidate {
+    pub name: String,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+/// `IssueAssigneeCandidate`.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssigneeCandidate {
+    pub id: String,
+    pub login: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+}
+
+impl AssigneeCandidate {
+    pub fn actor(&self) -> Actor {
+        Actor { is_bot: None, login: self.login.clone(), name: self.name.clone(), avatar_url: self.avatar_url.clone() }
+    }
+}
+
+/// `IssueCandidates`.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Candidates {
+    pub labels: Vec<LabelCandidate>,
+    pub assignees: Vec<AssigneeCandidate>,
+    pub assignee_search: Option<bool>,
+    pub truncated: bool,
+}
+
+/// `IssueScopeRef` of an issue: the container its candidates come from.
+pub fn scope_ref(reference: &Reference) -> Value {
+    let mut value = json!({"projectId": reference.project_id, "tracker": reference.tracker, "scope": reference.scope});
+    if let Some(host) = &reference.host {
+        value["host"] = json!(host);
+    }
+    value
 }
 
 /// `issueStatePresentation`'s key: open, completed, or stopped some other way.
@@ -347,6 +466,9 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(detail.other_states().len(), 1);
+        assert_eq!(detail.labels_after(&[("bug".into(), true)], None), Some(vec!["bug".to_owned()]));
+        assert_eq!(detail.labels_after(&[("bug".into(), true)], Some(&["bug".to_owned()])), None, "already sent");
+        assert_eq!(detail.assignees_after(&[("u9".into(), "Ada".into(), true)], None), Some(vec!["u9".to_owned()]));
         let items = detail.timeline(&[]);
         assert!(matches!(items[0], TimelineItem::Event(_)));
         assert!(matches!(items[1], TimelineItem::Comment(_)));

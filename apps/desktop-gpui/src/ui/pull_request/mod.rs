@@ -1,38 +1,45 @@
 //! One pull request's detail panel (`pullRequest/PullRequestDetailPanel.tsx`): the crumbs and
 //! header controls (`PullRequestDetailCrumbs`, `PullRequestPrimaryAction`,
-//! `PullRequestActionsMenu`), the title block (`PullRequestDetailHeaderBody`), the tab bar
-//! (`PullRequestDetailTabBar`, `PullRequestChecksStatusLine`, `PullRequestChecksPopover`), the
-//! Summary, Timeline and Code tabs, and the floating comment composer (`PullRequestComposer`).
-//! It shows in the pull requests page's panel, in a thread's right panel, and from the details
-//! card's pull request row.
+//! `PullRequestActionsMenu`, the stack and checkout menus), the title block
+//! (`PullRequestDetailHeaderBody`, editable), the tab bar (`PullRequestDetailTabBar`,
+//! `PullRequestChecksStatusLine`, `PullRequestChecksPopover`), the Summary, Guide, Timeline and
+//! Code tabs, and the floating composer (`PullRequestComposer`). It shows in the pull requests
+//! page's panel, in a thread's right panel, and from the details card's pull request row.
 
 mod code;
+pub mod editing;
+mod guide;
+mod handoff;
+mod header;
 pub mod parts;
 mod picker;
+mod review;
 pub mod store;
 mod summary;
+pub mod textarea;
 mod timeline;
 
 use crate::model::change_request::{
     self as model, Detail, Primary, Reference, Term, checks_state, term,
 };
-use crate::model::diff::DiffLine;
-use crate::state::Stores;
+use crate::state::{Stores, Toast};
 use crate::ui::dialog::Variant;
 use crate::ui::pages::{Menus, menu_layer, menu_panel};
 use crate::ui::popup;
 use crate::ui::widgets::{Typography, lucide, tip};
+use editing::{EditorEvent, MarkdownEditor, ReactionState, TitleEditor};
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use store::PullRequests;
 pub use summary::project_threads;
+use textarea::{CompletingTextarea, Frame};
 
 /// `useInlineActionConfirm`: an armed action waits this long for its second press.
 const CONFIRM: Duration = Duration::from_secs(3);
@@ -41,6 +48,7 @@ const COPIED: Duration = Duration::from_millis(1200);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Summary,
+    Guide,
     Timeline,
     Code,
 }
@@ -48,6 +56,7 @@ pub enum Tab {
 impl Tab {
     pub fn parse(value: Option<&str>) -> Self {
         match value {
+            Some("guide") => Tab::Guide,
             Some("timeline") => Tab::Timeline,
             Some("code") => Tab::Code,
             _ => Tab::Summary,
@@ -57,6 +66,7 @@ impl Tab {
     fn key(self) -> &'static str {
         match self {
             Tab::Summary => "summary",
+            Tab::Guide => "guide",
             Tab::Timeline => "timeline",
             Tab::Code => "code",
         }
@@ -65,6 +75,7 @@ impl Tab {
     fn label(self) -> &'static str {
         match self {
             Tab::Summary => "Summary",
+            Tab::Guide => "Guide",
             Tab::Timeline => "Timeline",
             Tab::Code => "Code",
         }
@@ -110,11 +121,55 @@ pub struct PullRequestDetailView {
     thread_toggles: HashMap<String, bool>,
     // Code.
     code_list: ListState,
-    code_lines: Rc<Vec<DiffLine>>,
+    code_rows: Rc<Vec<crate::model::pr_review::CodeRow>>,
+    code_items: Rc<Vec<code::CodeItem>>,
     expanded: HashSet<String>,
+    /// The Code tab's scope: one commit, or the whole change.
+    commit_scope: Option<String>,
+    commit_menu_shown: usize,
+    draft: Option<code::Draft>,
+    /// Resolved conversations on a line the reader opened (`InlineReviewThreads`).
+    shown_threads: HashSet<String>,
+    code_thread_open: HashMap<String, bool>,
+    replying: Option<(String, Entity<CompletingTextarea>, Subscription)>,
+    reply_pending: bool,
+    thread_pages: HashMap<String, (Vec<crate::model::change_request::ThreadComment>, Option<String>)>,
+    loading_more: HashSet<String>,
+    viewed_anchor: Option<String>,
+    // Writing in place.
+    title_editor: Option<(Entity<TitleEditor>, Subscription)>,
+    /// The title the host is taking, shown meanwhile; and one it refused, to edit again.
+    title_saving: Option<String>,
+    title_failed: Option<String>,
+    description_editor: Option<(Entity<MarkdownEditor>, Subscription)>,
+    description_saving: Option<String>,
+    comment_editor: Option<(String, Entity<MarkdownEditor>, Subscription)>,
+    reactions: ReactionState,
+    resolving: HashSet<String>,
+    // Header.
+    seen_head: Option<(String, Option<String>)>,
+    default_branch: Option<(String, Option<String>)>,
+    _freshness_close: Option<Task<()>>,
+    stack_pending: bool,
+    /// The hand-off in flight (`handoff`), by kind.
+    handoff: Option<String>,
+    // Guide.
+    guide_scroll: ScrollHandle,
+    guide_focus: FocusHandle,
+    guide_width: Rc<Cell<Pixels>>,
+    guide_rail_open: bool,
+    guide_details_open: bool,
+    guide_files_open: HashSet<String>,
     // Composer.
     composer_open: bool,
-    comment: Entity<TextareaState>,
+    composer_mode: review::Mode,
+    drafts: Entity<review::ReviewDrafts>,
+    comment_field: Entity<CompletingTextarea>,
+    review_field: Entity<CompletingTextarea>,
+    comment_submitting: Option<&'static str>,
+    review_pending: bool,
+    review_placeholder: &'static str,
+    verdict: Option<String>,
     linked_threads: Vec<(String, String)>,
     picker: Option<picker::Picker>,
     _subscriptions: Vec<Subscription>,
@@ -130,19 +185,34 @@ impl PullRequestDetailView {
     ) -> Self {
         let stores = Stores::get(cx);
         let store = store::store(cx);
-        let comment = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(4, 12)
-                .placeholder("Leave a comment")
-        });
+        let drafts = review::drafts(cx);
+        // The scope is not known until the detail reads; the fields start without completions
+        // and take them when it lands (`set_scope`).
+        let (comment_field, comment_sub) = textarea::make(
+            (3, 12),
+            "Leave a comment",
+            None,
+            Frame::Default,
+            window,
+            cx,
+            |this: &mut Self, event, window, cx| this.on_comment_field(event, window, cx),
+        );
+        let (review_field, review_sub) = textarea::make(
+            (3, 12),
+            "Summarize your review (optional)",
+            None,
+            Frame::Default,
+            window,
+            cx,
+            |this: &mut Self, event, window, cx| this.on_review_field(event, window, cx),
+        );
         let subscriptions = vec![
             cx.observe(&store, |this, _, cx| this.rebuild(cx)),
             cx.observe(&stores.shell, |_, _, cx| cx.notify()),
-            cx.subscribe(&comment, |_, _, event: &InputEvent, cx| {
-                if let InputEvent::Change = event {
-                    cx.notify();
-                }
-            }),
+            cx.observe(&drafts, |this, _, cx| this.rebuild(cx)),
+            cx.observe(&stores.config, |_, _, cx| cx.notify()),
+            comment_sub,
+            review_sub,
         ];
         let reference_clone = reference.clone();
         store.update(cx, |store, cx| store.ensure(&reference_clone, cx));
@@ -171,16 +241,56 @@ impl PullRequestDetailView {
             open_groups: HashSet::new(),
             thread_toggles: HashMap::new(),
             code_list: ListState::new(0, ListAlignment::Top, px(800.)),
-            code_lines: Rc::default(),
+            code_rows: Rc::default(),
+            code_items: Rc::default(),
             expanded: HashSet::new(),
+            commit_scope: None,
+            commit_menu_shown: 0,
+            draft: None,
+            shown_threads: HashSet::new(),
+            code_thread_open: HashMap::new(),
+            replying: None,
+            reply_pending: false,
+            thread_pages: HashMap::new(),
+            loading_more: HashSet::new(),
+            viewed_anchor: None,
+            title_editor: None,
+            title_saving: None,
+            title_failed: None,
+            description_editor: None,
+            description_saving: None,
+            comment_editor: None,
+            reactions: ReactionState::default(),
+            resolving: HashSet::new(),
+            seen_head: None,
+            default_branch: None,
+            _freshness_close: None,
+            stack_pending: false,
+            handoff: None,
+            guide_scroll: ScrollHandle::new(),
+            guide_focus: cx.focus_handle(),
+            guide_width: Rc::new(Cell::new(px(0.))),
+            guide_rail_open: false,
+            guide_details_open: false,
+            guide_files_open: HashSet::new(),
             composer_open: false,
-            comment,
+            composer_mode: review::Mode::Comment,
+            drafts,
+            comment_field,
+            review_field,
+            comment_submitting: None,
+            review_pending: false,
+            review_placeholder: "Summarize your review (optional)",
+            verdict: None,
             linked_threads: Vec::new(),
             picker: None,
             _subscriptions: subscriptions,
         };
         if tab == Tab::Code {
             this.enter_code(cx);
+        }
+        if tab == Tab::Guide {
+            this.enter_guide(cx);
         }
         this.rebuild(cx);
         this
@@ -190,6 +300,11 @@ impl PullRequestDetailView {
     pub fn shown(&mut self, cx: &mut Context<Self>) {
         let reference = self.reference.clone();
         self.store.update(cx, |store, cx| store.ensure(&reference, cx));
+        // A guide run is not polled; showing the panel again reads where it got to, once the
+        // last read is old (the panel shows on every frame of its tab).
+        if self.tab == Tab::Guide || self.guide_running(cx) {
+            self.store.update(cx, |store, cx| store.ensure_guide(&reference, cx));
+        }
     }
 
     fn slot<'a>(&self, cx: &'a App) -> Option<&'a store::Slot> {
@@ -230,18 +345,19 @@ impl PullRequestDetailView {
             self.timeline_rows = Rc::new(rows);
             self.timeline_list.reset(self.timeline_rows.len() + 2);
         }
-        let lines = slot
-            .and_then(|s| s.diff.clone())
-            .map(|diff| diff.lines(&self.expanded))
-            .unwrap_or_default();
-        let lines = if code::split(&self.stores, cx) {
-            crate::model::diff::pair_lines(&lines)
-        } else {
-            lines
-        };
-        if *self.code_lines != lines {
-            self.code_lines = Rc::new(lines);
-            self.code_list.reset(self.code_lines.len());
+        self.rebuild_code(cx);
+        if let Some(detail) = self.detail(cx) {
+            self.sync_seen_head(&detail, cx);
+            self.sync_scopes(&detail, cx);
+            if detail.capabilities.stacks == Some(true) {
+                let reference = self.reference.clone();
+                self.store.update(cx, |store, cx| store.ensure_stack(&reference, cx));
+            }
+            self.ensure_default_branch(&detail, cx);
+            if self.tab == Tab::Code && detail.capabilities.viewed_files.is_some() {
+                let reference = self.reference.clone();
+                self.store.update(cx, |store, cx| store.ensure_files_viewed(&reference, cx));
+            }
         }
         cx.notify();
     }
@@ -250,10 +366,15 @@ impl PullRequestDetailView {
         if self.tab == tab {
             return;
         }
+        guide::set_shown(&self.reference, tab == Tab::Guide, cx);
         self.tab = tab;
         self.menus.close();
         if tab == Tab::Code {
             self.enter_code(cx);
+            self.rebuild(cx);
+        }
+        if tab == Tab::Guide {
+            self.enter_guide(cx);
         }
         let (stores, key, id) = (
             self.stores.clone(),
@@ -272,6 +393,144 @@ impl PullRequestDetailView {
         let reference = self.reference.clone();
         self.store
             .update(cx, |store, cx| store.ensure_diff(&reference, cx));
+    }
+
+    /// The Guide reads its guide, and the diff its excerpts come from.
+    fn enter_guide(&mut self, cx: &mut Context<Self>) {
+        guide::set_shown(&self.reference, true, cx);
+        let reference = self.reference.clone();
+        self.store.update(cx, |store, cx| {
+            store.load_guide(&reference, cx);
+            store.ensure_diff(&reference, cx);
+        });
+    }
+
+    /// The tabs the panel offers (`isTabAvailable`).
+    fn tabs(&self, detail: &Detail, cx: &App) -> Vec<Tab> {
+        let mut tabs = vec![Tab::Summary];
+        if self.guides_enabled(cx) {
+            tabs.push(Tab::Guide);
+        }
+        tabs.push(Tab::Timeline);
+        if detail.capabilities.diff {
+            tabs.push(Tab::Code);
+        }
+        tabs
+    }
+
+    /// `refreshDetail`: the detail and its activity again, as a write that changed them.
+    fn refresh_activity(&mut self, cx: &mut Context<Self>) {
+        let reference = self.reference.clone();
+        self.store.update(cx, |store, cx| store.load(&reference, true, cx));
+    }
+
+    /// `checksStale`: the list's rollup ran ahead of the detail's checks. Nothing here reads a
+    /// rollup apart from the detail, so its checks are the latest.
+    fn checks_stale(&self, _: &App) -> bool {
+        false
+    }
+
+    /// The completion scope every field of this panel shares (`pullRequestCompletionScope`).
+    fn sync_scopes(&mut self, detail: &Detail, cx: &mut Context<Self>) {
+        let scope = textarea::scope_for(&detail.project_id, crate::model::pr_review::completion_support(detail));
+        for field in [self.comment_field.clone(), self.review_field.clone()] {
+            let scope = scope.clone();
+            field.update(cx, |field, cx| field.set_scope(scope, cx));
+        }
+    }
+
+    /// `PullRequestReactionBar` for a comment.
+    fn reaction_bar_for(&self, subject: &str, reactions: &[crate::model::change_request::Reaction], can_react: bool, cx: &mut Context<Self>) -> Option<Div> {
+        let shown = self.reactions.shown(subject, reactions);
+        let id = format!("pr-react-{subject}");
+        let view = cx.entity().downgrade();
+        let (subject_react, snapshot) = (subject.to_owned(), reactions.to_vec());
+        let on_react: editing::OnReact = Rc::new(move |content, reacted, _, cx| {
+            let _ = view.update(cx, |this, cx| this.react(&subject_react, &snapshot, &content, reacted, cx));
+        });
+        let view = cx.entity().downgrade();
+        let picker = subject.to_owned();
+        let on_picker: editing::OnPicker = Rc::new(move |_, cx| {
+            let _ = view.update(cx, |this, cx| {
+                this.reactions.picker = if this.reactions.picker.as_deref() == Some(&picker) { None } else { Some(picker.clone()) };
+                cx.notify();
+            });
+        });
+        editing::reaction_bar(&id, &shown, can_react, &self.reactions.anchors, on_react, on_picker, cx)
+    }
+
+    /// `pullRequests.setReaction`: the pill moves at once; a refusal puts it back.
+    fn react(&mut self, subject: &str, reactions: &[crate::model::change_request::Reaction], content: &str, reacted: bool, cx: &mut Context<Self>) {
+        self.reactions.picker = None;
+        self.reactions.press(subject, reactions, content, reacted);
+        let (subject, content_owned) = (subject.to_owned(), content.to_owned());
+        let view = cx.entity().downgrade();
+        store::call(
+            "pullRequests.setReaction",
+            self.reference.with(json!({"subjectId": subject, "content": content, "reacted": reacted})),
+            move |result, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    match result {
+                        Ok(_) => this.refresh_activity(cx),
+                        Err(_) => {
+                            this.reactions.refused(&subject, &content_owned);
+                            this.stores.show_toast(Toast::error("The reaction could not be saved"), cx);
+                        }
+                    }
+                    cx.notify();
+                });
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// The description's editor (`setBodyScope`).
+    fn edit_description(&mut self, body: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(detail) = self.detail(cx) else { return };
+        let term = model::term(&detail.provider);
+        let scope = textarea::scope_for(&detail.project_id, crate::model::pr_review::completion_support(&detail));
+        let placeholder = format!("Describe this {}", term.singular);
+        let editor = cx.new(|cx| MarkdownEditor::new("pr-description-editor", body, Some(&placeholder), scope, true, window, cx));
+        let subscription = cx.subscribe(&editor, |this, editor, event: &EditorEvent, cx| match event {
+            EditorEvent::Cancel => {
+                this.description_editor = None;
+                cx.notify();
+            }
+            EditorEvent::Save(body) => this.save_description(body.clone(), editor, cx),
+        });
+        self.description_editor = Some((editor, subscription));
+        cx.notify();
+    }
+
+    /// `saveDescription`: the new body shows while the host takes it; a refusal keeps the
+    /// editor open with what was typed.
+    fn save_description(&mut self, body: String, editor: Entity<MarkdownEditor>, cx: &mut Context<Self>) {
+        if self.description_saving.is_some() {
+            return;
+        }
+        self.description_saving = Some(body.clone());
+        editor.update(cx, |editor, cx| editor.set_saving(true, cx));
+        let view = cx.entity().downgrade();
+        store::call(
+            "pullRequests.update",
+            self.reference.with(json!({"body": body})),
+            move |result, cx| {
+                editor.update(cx, |editor, cx| editor.set_saving(false, cx));
+                let _ = view.update(cx, |this, cx| {
+                    this.description_saving = None;
+                    match result {
+                        Ok(_) => this.description_editor = None,
+                        Err(_) => {
+                            this.stores.show_toast(Toast::error("Could not save the description"), cx);
+                        }
+                    }
+                    this.refresh_activity(cx);
+                    cx.notify();
+                });
+            },
+            cx,
+        );
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -365,39 +624,6 @@ impl PullRequestDetailView {
         cx.notify();
     }
 
-    fn post_comment(&mut self, close: Option<&'static str>, window: &mut Window, cx: &mut Context<Self>) {
-        let body = self.comment.read(cx).value().to_string();
-        if body.trim().is_empty() {
-            return;
-        }
-        let reference = self.reference.clone();
-        let view = cx.entity().downgrade();
-        let comment = self.comment.clone();
-        let window_handle = window.window_handle();
-        self.store.update(cx, |store, cx| {
-            store.comment(
-                &reference,
-                body,
-                move |ok, cx| {
-                    if !ok {
-                        return;
-                    }
-                    let _ = window_handle.update(cx, |_, window, cx| {
-                        comment.update(cx, |state, cx| state.set_value("", window, cx));
-                    });
-                    let _ = view.update(cx, |this, cx| {
-                        this.composer_open = false;
-                        if let Some(action) = close {
-                            this.perform(action, None, cx);
-                        }
-                        cx.notify();
-                    });
-                },
-                cx,
-            )
-        });
-    }
-
     // Rendering.
 
     fn render_crumbs(&self, detail: &Detail, condensed: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -474,7 +700,8 @@ impl PullRequestDetailView {
             .auto_merge_method
             .as_deref()
             .map_or("Auto-merge", model::auto_merge_label);
-        let primary = model::primary_control(detail, checks);
+        let primary = model::primary_control(detail, checks, self.stack_owns_merge(detail, cx));
+        let blocked = self.merge_blocked_reason(detail, cx);
         let auto_armed = detail.state == "open" && detail.auto_merge_enabled == Some(true);
         let info = crate::theme::extra(cx).info_foreground;
         let info_badge = || {
@@ -501,18 +728,17 @@ impl PullRequestDetailView {
             out.push(info_badge());
         }
         match primary {
-            Some(Primary::Resolve) => out.push(
-                parts::xs_button(
-                    "pr-resolve-conflicts",
-                    Some(Lucide::TriangleAlert),
-                    "Resolve conflicts",
-                    Variant::DestructiveOutline,
-                    false,
-                    cx,
-                )
-                .tooltip(tip("Resolve conflicts"))
-                .into_any_element(),
-            ),
+            Some(Primary::Resolve) => {
+                let preparing = self.handoff.as_deref() == Some("conflicts");
+                let label = if preparing { "Preparing..." } else { "Resolve conflicts" };
+                let enabled = self.handoff.is_none() && self.can_fix(cx);
+                out.push(
+                    parts::xs_button("pr-resolve-conflicts", Some(Lucide::TriangleAlert), label, Variant::DestructiveOutline, enabled, cx)
+                        .tooltip(tip(label))
+                        .when(enabled, |b| b.on_click(cx.listener(|this, _, window, cx| this.resolve_conflicts(window, cx))))
+                        .into_any_element(),
+                );
+            }
             Some(Primary::Ready) => out.push(
                 parts::xs_button(
                     "pr-ready",
@@ -552,8 +778,8 @@ impl PullRequestDetailView {
                         !busy,
                         cx,
                     )
-                    .tooltip(tip(label))
-                    .when(!busy, |b| {
+                    .tooltip(tip(blocked.unwrap_or(label)))
+                    .when(!busy && blocked.is_none(), |b| {
                         b.on_click(cx.listener(move |this, _, _, cx| {
                             let method = method.clone();
                             this.confirm(key, move |this, cx| this.perform(key, Some(method), cx), cx)
@@ -617,7 +843,8 @@ impl PullRequestDetailView {
         let pending = slot.and_then(|s| s.action.clone());
         let busy = pending.is_some();
         let refreshing = slot.is_some_and(|s| s.refreshing);
-        let primary = model::primary_control(detail, checks);
+        let primary = model::primary_control(detail, checks, self.stack_owns_merge(detail, cx));
+        let single = self.merge_blocked_reason(detail, cx).is_none();
         let allowed = detail.allowed_merge_methods();
         let method = self.merge_method(detail, cx);
         let conflicting = detail.conflicting();
@@ -625,7 +852,8 @@ impl PullRequestDetailView {
         let shows_draft_toggle = detail.state == "open"
             && detail.can(if detail.is_draft { "ready" } else { "draft" })
             && !(detail.is_draft && primary == Some(Primary::Ready));
-        let shows_auto_merge = detail.state == "open"
+        let shows_auto_merge = single
+            && detail.state == "open"
             && ((auto_armed && detail.can("disable-auto-merge"))
                 || (!auto_armed
                     && primary != Some(Primary::EnableAutoMerge)
@@ -633,7 +861,8 @@ impl PullRequestDetailView {
                     && !conflicting
                     && detail.can("enable-auto-merge")
                     && !allowed.is_empty()));
-        let shows_merge_now = detail.state == "open"
+        let shows_merge_now = single
+            && detail.state == "open"
             && matches!(primary, Some(Primary::EnableAutoMerge | Primary::AutoMergeArmed))
             && detail.can("merge")
             && !detail.is_draft
@@ -695,6 +924,80 @@ impl PullRequestDetailView {
                 }))
             }),
         );
+        // The hand-offs: a question, an explanation, fixes, and the review guide.
+        let handoff = self.handoff.clone();
+        let free = handoff.is_none();
+        let attaches = self.attach_target(cx).is_some();
+        let described = |id: &'static str, icon: AnyElement, title: String, hint: String, enabled: bool, cx: &App| {
+            crate::ui::pages::item(id, false, enabled, cx)
+                .items_start()
+                .child(div().mt_1().w(px(14.)).flex_none().child(icon))
+                .child(
+                    v_flex()
+                        .min_w_0()
+                        .child(title)
+                        .child(div().tw_xs().text_color(theme.muted_foreground).child(hint)),
+                )
+        };
+        panel = panel.child(
+            described(
+                "pr-menu-ask",
+                svg().path("icons/message-circle-question.svg").size(px(14.)).text_color(theme.foreground).into_any_element(),
+                if handoff.as_deref() == Some("ask") { "Opening...".into() } else { "Ask a question".into() },
+                if attaches {
+                    format!("Adds the {} to this thread's composer.", term.singular)
+                } else {
+                    format!("Opens a thread that knows which {} you mean.", term.singular)
+                },
+                free,
+                cx,
+            )
+            .when(free, |row| row.on_click(cx.listener(|this, _, window, cx| this.ask_about(window, cx)))),
+        );
+        panel = panel.child(
+            described(
+                "pr-menu-explain",
+                icon(Lucide::BookOpen),
+                if handoff.as_deref() == Some("explain") { "Opening...".into() } else { format!("Explain this {}", term.short) },
+                "A walk through the diff and what to read closely.".into(),
+                free,
+                cx,
+            )
+            .when(free, |row| row.on_click(cx.listener(|this, _, window, cx| this.explain(window, cx)))),
+        );
+        let can_fix = self.can_fix(cx);
+        let (_, _, fix_findings) = self.handoff_labels(cx);
+        panel = panel.child(
+            parts::menu_row(
+                "pr-menu-fix",
+                Some(icon(Lucide::Hammer)),
+                if handoff.as_deref() == Some("findings") { "Preparing..." } else { fix_findings },
+                false,
+                free && can_fix,
+                cx,
+            )
+            .when(free && can_fix, |row| row.on_click(cx.listener(|this, _, window, cx| this.fix_findings(window, cx)))),
+        );
+        if self.guides_enabled(cx) {
+            let running = self.guide_running(cx);
+            let written = self.slot(cx).and_then(|s| s.guide.as_ref()).is_some_and(|g| g.guide.is_some());
+            panel = panel.child(
+                parts::menu_row(
+                    "pr-menu-guide",
+                    Some(icon(Lucide::ScrollText)),
+                    if running { "Writing guide..." } else if written { "Rewrite guide" } else { "Write guide" },
+                    false,
+                    !running,
+                    cx,
+                )
+                .when(!running, |row| {
+                    row.on_click(cx.listener(|this, _, _, cx| {
+                        this.menus.close();
+                        this.write_guide(cx);
+                    }))
+                }),
+            );
+        }
         panel = panel.child(popup::separator(cx));
         if detail.state == "open" {
             if shows_draft_toggle {
@@ -937,7 +1240,7 @@ impl PullRequestDetailView {
         panel
     }
 
-    fn render_header_body(&self, detail: &Detail, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_header_body(&mut self, detail: &Detail, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let mono = theme.mono_font_family.clone();
         let link = model::parse_change_request_url(&detail.url);
@@ -981,18 +1284,7 @@ impl PullRequestDetailView {
             .mt_1()
             .px_4()
             .pb_4()
-            .child(
-                h_flex().min_h(px(24.)).min_w_0().child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .truncate()
-                        .tw(16., 22.)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.foreground)
-                        .child(detail.title.clone()),
-                ),
-            )
+            .child(self.render_title(detail, window, cx))
             .child(
                 h_flex()
                     .mt_2()
@@ -1019,7 +1311,7 @@ impl PullRequestDetailView {
                             .gap(px(6.))
                             .font_family(mono.clone())
                             .text_color(theme.muted_foreground.opacity(0.7))
-                            .child(div().flex_none().max_w(px(160.)).truncate().child(detail.base_branch.clone()))
+                            .child(self.render_base_branch(detail, cx))
                             .child(
                                 lucide(Lucide::ArrowLeft)
                                     .size(px(14.))
@@ -1139,10 +1431,7 @@ impl PullRequestDetailView {
     fn render_tab_bar(&self, detail: &Detail, checks_state: Option<&'static str>, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let dark = theme.is_dark();
-        let mut tabs = vec![Tab::Summary, Tab::Timeline];
-        if detail.capabilities.diff {
-            tabs.push(Tab::Code);
-        }
+        let tabs = self.tabs(detail, cx);
         let pressed = if dark { theme.input.opacity(0.72) } else { theme.background };
         let hover = if dark { theme.input.opacity(0.32) } else { theme.background.opacity(0.55) };
         let group = h_flex()
@@ -1237,7 +1526,7 @@ impl PullRequestDetailView {
                 }
             }
             Tab::Timeline => self.render_timeline_meta(cx),
-            Tab::Code => div().into_any_element(),
+            Tab::Code | Tab::Guide => div().into_any_element(),
         };
         h_flex()
             .w_full()
@@ -1328,119 +1617,50 @@ impl PullRequestDetailView {
             })
     }
 
-    /// `PullRequestComposer`: the glass button and, open, the comment form above it.
-    fn render_composer(&self, detail: &Detail, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let can_comment = detail.capabilities.comment && detail.viewer_permissions.comment;
-        if !can_comment {
-            return None;
-        }
-        let theme = cx.theme().clone();
-        let term = term(&detail.provider);
-        let trigger = div()
-            .id("pr-composer-trigger")
-            .size(px(32.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(8.))
-            .border_1()
-            .border_color(popup::glass_border(cx))
-            .map(|d| popup::glass_backdrop(d, cx))
-            .cursor_pointer()
-            .tooltip(tip(format!("Comment on {}", term.singular)))
-            .child(lucide(Lucide::MessageSquare).size(px(16.)).text_color(theme.foreground))
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.composer_open = !this.composer_open;
-                if this.composer_open {
-                    this.comment.update(cx, |state, cx| state.focus(window, cx));
-                }
-                cx.notify();
-            }));
-        let commenting = self.slot(cx).is_some_and(|s| s.commenting);
-        let busy = commenting || self.slot(cx).is_some_and(|s| s.action.is_some());
-        let empty = self.comment.read(cx).value().trim().is_empty();
-        let form = self.composer_open.then(|| {
-            let close_action = if detail.state == "open" && detail.can("close") {
-                Some(("close", "Close with comment", Lucide::GitPullRequestClosed))
-            } else if detail.state == "closed" && detail.can("reopen") {
-                Some(("reopen", "Reopen with comment", Lucide::GitPullRequestArrow))
-            } else {
-                None
-            };
-            let focus = self.comment.read(cx).focus_handle(cx);
-            popup::surface(cx)
-                .absolute()
-                .bottom(px(40.))
-                .right_0()
-                .w(px(384.))
-                .p_4()
-                .occlude()
-                .child(
-                    h_flex()
-                        .mb_3()
-                        .justify_between()
-                        .gap_2()
-                        .child(div().tw_sm().font_weight(FontWeight::SEMIBOLD).child(format!("Comment on {}", term.singular)))
-                        .child(
-                            parts::icon_xs("pr-composer-close", Lucide::X, Variant::Ghost, cx).on_click(cx.listener(|this, _, _, cx| {
-                                this.composer_open = false;
-                                cx.notify();
-                            })),
-                        ),
-                )
-                .child(
-                    v_flex()
-                        .gap_2()
-                        .child(crate::ui::widgets::input_focus_ring(
-                            div()
-                                .rounded(px(8.))
-                                .border_1()
-                                .border_color(theme.input)
-                                .bg(crate::ui::dialog::control_fill(cx))
-                                .px(px(10.))
-                                .py_1()
-                                .tw_sm()
-                                .child(Textarea::new(&self.comment).appearance(false).xsmall().tw_sm().w_full()),
-                            &focus,
-                            cx,
-                        ))
-                        .child(
-                            h_flex()
-                                .flex_wrap()
-                                .justify_end()
-                                .gap_2()
-                                .children(close_action.map(|(action, label, icon)| {
-                                    parts::sm_button("pr-composer-close-action", "", Variant::Outline, !busy && !empty, cx)
-                                        .child(lucide(icon).size(px(14.)).text_color(theme.muted_foreground))
-                                        .child(label)
-                                        .when(!busy && !empty, |b| {
-                                            b.on_click(cx.listener(move |this, _, window, cx| this.post_comment(Some(action), window, cx)))
-                                        })
-                                }))
-                                .child(
-                                    parts::sm_button(
-                                        "pr-composer-send",
-                                        if commenting { "Posting..." } else { "Comment" },
-                                        Variant::Primary,
-                                        !busy && !empty,
-                                        cx,
-                                    )
-                                    .when(!busy && !empty, |b| {
-                                        b.on_click(cx.listener(|this, _, window, cx| this.post_comment(None, window, cx)))
-                                    }),
-                                ),
-                        ),
-                )
+    /// The reaction picker open on one subject, above its trigger.
+    fn render_reaction_picker(&self, detail: &Detail, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let subject = self.reactions.picker.clone()?;
+        let target = self.reactions.anchors.get(&format!("pr-react-{subject}-react"))?;
+        let activity = self.slot(cx).and_then(|s| s.activity.clone()).unwrap_or_default();
+        let reactions = activity
+            .comments
+            .iter()
+            .find(|c| c.id == subject)
+            .map(|c| c.reactions.clone())
+            .or_else(|| {
+                activity
+                    .threads()
+                    .iter()
+                    .flat_map(|t| t.comments.clone())
+                    .find(|c| c.id == subject)
+                    .map(|c| c.reactions)
+            })
+            .or_else(|| {
+                self.thread_pages.values().flat_map(|(c, _)| c).find(|c| c.id == subject).map(|c| c.reactions.clone())
+            })
+            .unwrap_or_default();
+        let _ = detail;
+        let shown = self.reactions.shown(&subject, &reactions);
+        let view = cx.entity().downgrade();
+        let subject_react = subject.clone();
+        let on_react: editing::OnReact = Rc::new(move |content, reacted, _, cx| {
+            let _ = view.update(cx, |this, cx| this.react(&subject_react, &reactions, &content, reacted, cx));
         });
-        let _ = window;
+        let panel = editing::reaction_picker(&format!("pr-react-{subject}"), &shown, on_react, cx);
+        let view = cx.entity().downgrade();
         Some(
-            div()
-                .absolute()
-                .right_4()
-                .bottom_3()
-                .child(trigger)
-                .children(form)
-                .into_any_element(),
+            editing::popover_above(
+                target,
+                panel,
+                move |_, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.reactions.picker = None;
+                        cx.notify();
+                    });
+                },
+                window,
+            )
+            .into_any_element(),
         )
     }
 
@@ -1451,11 +1671,29 @@ impl PullRequestDetailView {
         let close = move |_: &mut Window, cx: &mut App| {
             let _ = view.update(cx, |this, cx| this.close_menus(cx));
         };
+        if open.as_ref() == "pr-freshness" {
+            // `openOnHover`: a popover with no backdrop, open while the pointer is over either.
+            let panel = self.render_freshness_popover(detail, cx);
+            return Some(
+                deferred(
+                    anchored()
+                        .anchor(Anchor::TopLeft)
+                        .attach(target, Anchor::BottomLeft)
+                        .offset(point(px(0.), px(4.)))
+                        .child(div().occlude().child(panel)),
+                )
+                .with_priority(4)
+                .into_any_element(),
+            );
+        }
         let (panel, align_end) = match open.as_ref() {
             "pr-actions" => (self.render_actions_menu(detail, checks, cx).into_any_element(), true),
             "pr-checks" => (self.render_checks_popover(checks.unwrap_or("pending"), cx).into_any_element(), false),
             "pr-comment-filter" => (self.render_comment_filter(cx).into_any_element(), true),
             "pr-reviewers" | "pr-labels" => (self.render_picker(window, cx).into_any_element(), false),
+            "pr-checkout" => (self.render_checkout_menu(cx).into_any_element(), true),
+            "pr-stack" => (self.render_stack_menu(detail, cx).into_any_element(), false),
+            "pr-commit-scope" => (self.render_commit_menu(cx).into_any_element(), false),
             _ => return None,
         };
         let sub = (open.as_ref() == "pr-actions" && self.menus.sub.as_deref() == Some("pr-link-picker"))
@@ -1496,8 +1734,16 @@ impl Render for PullRequestDetailView {
         if state != Some("failing") && checks.iter().any(|c| c.status == "action-required") {
             state = Some("pending");
         }
+        // A guide notice's Open guide asked for this tab; an unavailable tab falls back.
+        if guide::take_open_request(&self.reference, cx) && self.guides_enabled(cx) {
+            self.select_tab(Tab::Guide, cx);
+        }
+        if !self.tabs(&detail, cx).contains(&self.tab) {
+            self.tab = Tab::Summary;
+        }
         let condensed = match self.tab {
             Tab::Summary => f32::from(-self.summary_scroll.offset().y) > 140.,
+            Tab::Guide => f32::from(-self.guide_scroll.offset().y) > 140.,
             Tab::Timeline => self.timeline_list.logical_scroll_top().item_ix > 1,
             Tab::Code => self.code_list.logical_scroll_top().item_ix > 4,
         };
@@ -1519,7 +1765,9 @@ impl Render for PullRequestDetailView {
             );
         }
         controls = controls
+            .children(self.render_stack_controls(&detail, state, cx))
             .children(self.render_primary(&detail, state, cx))
+            .children(self.render_checkout_trigger(&detail, cx))
             .child(self.render_menu_trigger(&detail, cx));
         let header = v_flex()
             .w_full()
@@ -1539,14 +1787,17 @@ impl Render for PullRequestDetailView {
             } else {
                 self.render_header_body(&detail, window, cx)
             })
+            .children(self.render_new_commits(&detail, cx))
             .child(self.render_tab_bar(&detail, state, cx));
         let body = match self.tab {
             Tab::Summary => self.render_summary(&detail, window, cx),
+            Tab::Guide => self.render_guide(&detail, window, cx),
             Tab::Timeline => self.render_timeline(&detail, window, cx),
-            Tab::Code => self.render_code(cx),
+            Tab::Code => self.render_code(&detail, window, cx),
         };
         let composer = self.render_composer(&detail, window, cx);
         let menus = self.render_menus(&detail, state, window, cx);
+        let picker = self.render_reaction_picker(&detail, window, cx);
         v_flex()
             .id("pr-detail")
             .relative()
@@ -1558,6 +1809,7 @@ impl Render for PullRequestDetailView {
             .child(div().relative().flex_1().min_h_0().overflow_hidden().child(body))
             .children(composer)
             .children(menus)
+            .children(picker)
             .into_any_element()
     }
 }
