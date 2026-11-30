@@ -10,6 +10,7 @@ mod citation;
 mod reply;
 mod resume;
 mod search;
+mod subagent_bar;
 pub(crate) mod stash;
 mod suggestion;
 mod system_notices;
@@ -133,6 +134,10 @@ pub struct ComposerView {
     /// aside, which comes back when the edit saves or is cancelled.
     queued_edit: Option<QueuedEdit>,
     pub on_queued_edit: Option<QueuedEditListener>,
+    /// A provider-native subagent's bar counts its working time up once a second.
+    subagent_tick: Option<Task<()>>,
+    /// The bar's width last frame, which decides what it fits (`@container/composer-surface`).
+    surface_width: Rc<Cell<Pixels>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -303,6 +308,8 @@ impl ComposerView {
             history: None,
             queued_edit: None,
             on_queued_edit: None,
+            subagent_tick: None,
+            surface_width: Default::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -2090,6 +2097,11 @@ impl Render for ComposerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let prompt_font = crate::theme::fonts::get(cx);
         crate::debug::render("composer");
+        // `showProviderSubagentBar`: the bar stands where the composer would.
+        if let Some(thread) = self.read_only_subagent(cx) {
+            return self.render_subagent_bar(&thread, window, cx);
+        }
+        self.subagent_tick = None;
         let theme = cx.theme().clone();
         let extra = theme::extra(cx);
         let has_question = self.has_question(cx);

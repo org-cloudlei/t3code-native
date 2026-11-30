@@ -212,6 +212,8 @@ pub enum Action {
     PullRequests,
     Issues,
     Usage,
+    /// `navigate({ to: "/workflows" })`.
+    Workflows,
     /// `openThreadFind` on the shown thread.
     FindInThread,
     /// `toggleThemeEditorForTheme`.
@@ -1496,13 +1498,14 @@ pub fn build(input: &Input) -> Catalog {
             "hermes",
         ]),
     );
-    if env.workflows && env.connected {
+    // `useWorkflowEnvironmentIds().length > 0`: any connected server with workflows on.
+    if env.workflows {
         actions.push(
             Item::action(
                 "action:workflows",
                 "Open workflows",
                 Lucide::Workflow,
-                unavailable("Workflows are"),
+                Action::Workflows,
             )
             .terms(&[
                 "workflows",

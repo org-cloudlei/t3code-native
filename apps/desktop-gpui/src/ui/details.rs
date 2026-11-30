@@ -9,6 +9,7 @@ pub mod blocks;
 pub mod branch;
 pub mod items;
 pub mod lineage;
+pub mod lineage_workflow;
 pub mod linked;
 pub mod machine;
 pub mod overlay;

@@ -169,6 +169,9 @@ impl ChatView {
         let Some(message) = self.cite.revealing().map(str::to_owned) else {
             return;
         };
+        if self.cite_in_history(&message, cx) {
+            return;
+        }
         let detail = self.thread.read(cx).detail.clone();
         let row = self.find_row(&message, &detail);
         let entry = row.and_then(|row| match self.rows.get(row)? {

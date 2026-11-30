@@ -404,6 +404,11 @@ impl Timeline {
         self.revealing = Some((citation, Stage::Jump, 0));
     }
 
+    /// Gives up bringing the quote into view.
+    pub fn cancel_reveal(&mut self) {
+        self.revealing = None;
+    }
+
     /// The message a quote being revealed is in.
     pub fn revealing(&self) -> Option<&str> {
         self.revealing.as_ref().map(|(c, ..)| c.message_id.as_str())

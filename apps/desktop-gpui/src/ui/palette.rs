@@ -191,7 +191,8 @@ impl PaletteView {
         let shell = &self.stores.shell.read(cx).shell;
         let config = &self.stores.config.read(cx).config;
         let connected = matches!(self.stores.shell.read(cx).connection, Connection::Connected);
-        let environment = model::Environment::from_config(&config.raw, connected);
+        let mut environment = model::Environment::from_config(&config.raw, connected);
+        environment.workflows = !super::pages::workflows::environment_ids(&self.stores, cx).is_empty();
         let drivers = config
             .providers
             .iter()
@@ -511,6 +512,7 @@ impl PaletteView {
             Action::PullRequests => stores.navigate(Route::Page(Page::PullRequests), cx),
             Action::Issues => stores.navigate(Route::Page(Page::Issues), cx),
             Action::Usage => stores.navigate(Route::Page(Page::Usage), cx),
+            Action::Workflows => super::pages::workflows::open(cx),
             Action::FindInThread => {
                 super::thread_find::open_shown(cx);
             }

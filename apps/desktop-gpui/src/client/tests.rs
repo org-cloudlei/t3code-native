@@ -16,6 +16,8 @@ struct Fake {
     calls: Arc<Mutex<Vec<(String, Value)>>>,
     /// Whether the ticket route accepts the token (false: the session was revoked).
     accept: Arc<std::sync::atomic::AtomicBool>,
+    /// History page requests: the path and the orchestration protocol header.
+    pages: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 fn runtime() -> tokio::runtime::Runtime {
@@ -38,7 +40,7 @@ async fn respond(stream: &mut tokio::net::TcpStream, status: u16, body: Value) {
     let _ = stream.shutdown().await;
 }
 
-async fn read_request(stream: &mut tokio::net::TcpStream) -> Option<(String, String, String, String)> {
+async fn read_request(stream: &mut tokio::net::TcpStream) -> Option<(String, String, String, String, String)> {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 4096];
     let header_end = loop {
@@ -58,6 +60,7 @@ async fn read_request(stream: &mut tokio::net::TcpStream) -> Option<(String, Str
     let path = request.next()?.to_owned();
     let mut length = 0;
     let mut authorization = String::new();
+    let mut protocol = String::new();
     for line in lines {
         let lower = line.to_lowercase();
         if let Some(value) = lower.strip_prefix("content-length:") {
@@ -65,6 +68,9 @@ async fn read_request(stream: &mut tokio::net::TcpStream) -> Option<(String, Str
         }
         if lower.starts_with("authorization:") {
             authorization = line["authorization:".len()..].trim().to_owned();
+        }
+        if let Some(value) = lower.strip_prefix("x-t3-orchestration-protocol:") {
+            protocol = value.trim().to_owned();
         }
     }
     while buffer.len() < header_end + length {
@@ -75,7 +81,7 @@ async fn read_request(stream: &mut tokio::net::TcpStream) -> Option<(String, Str
         buffer.extend_from_slice(&chunk[..n]);
     }
     let body = String::from_utf8_lossy(&buffer[header_end..]).to_string();
-    Some((method, path, authorization, body))
+    Some((method, path, authorization, body, protocol))
 }
 
 /// Starts a fake environment `id` holding `threads` in project `project`.
@@ -86,15 +92,30 @@ async fn fake(id: &'static str, label: &'static str, project: &'static str, thre
     let ws_base = format!("ws://{}/", ws.local_addr().unwrap());
     let accept = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let calls: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+    let pages: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
     let accepting = accept.clone();
+    let paged = pages.clone();
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = http.accept().await {
             let accept = accepting.clone();
+            let paged = paged.clone();
             tokio::spawn(async move {
-                let Some((method, path, authorization, body)) = read_request(&mut stream).await else {
+                let Some((method, path, authorization, body, protocol)) = read_request(&mut stream).await else {
                     return;
                 };
                 match (method.as_str(), path.as_str()) {
+                    ("GET", path) if path.starts_with("/api/orchestration/threads/") && authorization == "Bearer tok-1" => {
+                        paged.lock().unwrap().push((path.to_owned(), protocol));
+                        respond(&mut stream, 200, json!({
+                            "snapshotSequence": 9,
+                            "ids": ["t1", "old-1"],
+                            "items": [{"position": 0, "visibility": "local", "sourceThreadId": 0, "sourceItemId": 1,
+                                "item": {"id": 1, "threadId": 0, "type": "user_message", "ordinal": 1}}],
+                            "nextCursor": null,
+                            "hasMoreHistory": false,
+                        }))
+                        .await
+                    }
                     ("GET", "/.well-known/t3/environment") => {
                         respond(&mut stream, 200, json!({
                             "environmentId": id, "label": label, "serverVersion": "9.9.9",
@@ -123,10 +144,12 @@ async fn fake(id: &'static str, label: &'static str, project: &'static str, thre
         }
     });
     let recorded = calls.clone();
+    let thread_opens = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     tokio::spawn(async move {
         while let Ok((stream, _)) = ws.accept().await {
             let recorded = recorded.clone();
             let threads = threads.clone();
+            let thread_opens = thread_opens.clone();
             tokio::spawn(async move {
                 let Ok(socket) = tokio_tungstenite::accept_async(stream).await else {
                     return;
@@ -155,9 +178,22 @@ async fn fake(id: &'static str, label: &'static str, project: &'static str, thre
                                 "threads": threads.iter().map(|t| json!({"id": t, "projectId": project, "title": t, "status": "idle"})).collect::<Vec<_>>(),
                             },
                         }]}),
+                        "orchestration.subscribeThread" => json!({"_tag": "Chunk", "requestId": request_id, "values": [
+                            {"kind": "snapshot", "snapshotSequence": 7, "hasMoreHistory": true, "historyCursor": "c1",
+                             "projection": {"thread": {"id": "t1"}, "visibleTurnItems": []}},
+                            {"kind": "synchronized"},
+                            {"kind": "event", "sequence": 8, "event": {"type": "plan.updated", "payload": {"id": "p"}}},
+                        ]}),
                         _ => json!({"_tag": "Exit", "requestId": request_id, "exit": {"_tag": "Success", "value": {"from": id}}}),
                     };
                     if sink.send(Message::text(reply.to_string())).await.is_err() {
+                        return;
+                    }
+                    // The test drops the first socket that streams a thread.
+                    if tag == "orchestration.subscribeThread" {
+                        thread_opens.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    if tag == "test.dropSocket" {
                         return;
                     }
                 }
@@ -169,6 +205,7 @@ async fn fake(id: &'static str, label: &'static str, project: &'static str, thre
         ws_base,
         calls,
         accept,
+        pages,
     }
 }
 
@@ -377,6 +414,7 @@ fn an_unreachable_environment_backs_off_and_retries() {
         ws_base: format!("ws://127.0.0.1:{port}/"),
         calls: Arc::default(),
         accept: Arc::default(),
+        pages: Arc::default(),
     };
     let client = start_with(false, EnvId::new("env-gone"));
     client.connect(&saved(&dead, "env-gone", "tok-1"));
@@ -404,5 +442,74 @@ fn an_unreachable_environment_backs_off_and_retries() {
         _ => None,
     });
     assert_eq!(blocked.last_failure.unwrap().reason, Reason::SignedOut);
+    drop(rt);
+}
+
+#[test]
+fn a_thread_opens_on_a_bounded_window_and_resumes_where_it_was() {
+    let rt = runtime();
+    let fake = rt.block_on(fake("env-box", "Box", "p", vec!["t1"]));
+    let client = start_with(false, EnvId::new("env-box"));
+    client.connect(&saved(&fake, "env-box", "tok-1"));
+    expect(&client, "env-box", |e| matches!(e, Event::Shell(_)).then_some(()));
+    client.open_thread(Some("t1"));
+    // Once the UI has the stream's last event, the socket drops.
+    expect(&client, "env-box", |e| match e {
+        Event::Thread { item, .. } if item["sequence"] == 8 => Some(()),
+        _ => None,
+    });
+    let _ = client.call_with_reply("test.dropSocket", json!({}));
+    let opens = |fake: &Fake| -> Vec<Value> {
+        fake.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(tag, _)| tag == "orchestration.subscribeThread")
+            .map(|(_, payload)| payload.clone())
+            .collect()
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while opens(&fake).len() < 2 {
+        assert!(std::time::Instant::now() < deadline, "the stream was not resumed");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let opens = opens(&fake);
+    // `EnvironmentThreadState`'s input for a cold open: the bounded window, compacted.
+    assert_eq!(
+        opens[0],
+        json!({
+            "threadId": "t1",
+            "requestCompletionMarker": true,
+            "acceptBoundedSnapshot": true,
+            "acceptDeferredWork": true,
+            "acceptCompactTurnItems": true,
+            "acceptCompactIds": true,
+            "acceptDedupedBodies": true,
+        })
+    );
+    // The dropped socket's stream resumes after the last event it delivered.
+    assert_eq!(opens[1]["afterSequence"], 8);
+    assert_eq!(opens[1]["acceptBoundedSnapshot"], true);
+
+    let query = crate::model::history::PageQuery {
+        cursor: "c1".into(),
+        through_entry_id: None,
+        view: None,
+    };
+    let page = client
+        .thread_history_page("t1", &query)
+        .recv_blocking()
+        .unwrap()
+        .unwrap();
+    let page = crate::model::history::Page::decode(page);
+    assert_eq!(page.items[0]["item"]["id"], "old-1");
+    assert_eq!(page.items[0]["sourceThreadId"], "t1");
+    assert_eq!(
+        fake.pages.lock().unwrap()[0],
+        (
+            "/api/orchestration/threads/t1/history?cursor=c1&compactIds=1&deferWork=1".to_owned(),
+            "2".to_owned()
+        )
+    );
     drop(rt);
 }

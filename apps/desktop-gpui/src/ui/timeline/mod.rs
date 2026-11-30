@@ -12,6 +12,7 @@ pub mod mcp;
 pub mod plan;
 pub mod requests;
 pub mod work;
+pub mod workflow;
 pub mod worktree;
 
 use super::dialog::{self, Variant};
@@ -47,6 +48,8 @@ pub struct Ctx {
 #[derive(Default)]
 pub struct Cards {
     pub plans_expanded: HashSet<String>,
+    /// Workflow scripts shown whole, by their opening message.
+    pub scripts_expanded: HashSet<String>,
     pub plan_copied: Option<String>,
     pub groups_expanded: HashSet<String>,
     pub secrets: HashMap<String, requests::SecretState>,

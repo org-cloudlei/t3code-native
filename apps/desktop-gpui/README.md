@@ -50,7 +50,11 @@ Debian and Ubuntu, `alsa-lib-devel` on Fedora), as Zed's do. The app version com
   secret, link, move and feedback request cards, MCP sign-in, lifecycle dividers, subagent rows,
   worktree setup, the timeline's end (Stop and Force stop, background work, the goal, queued
   messages with Send now and Edit), sent messages with their pictures, chips and reply cards,
-  "Edit from here", find in thread, and the provider, error and environment banners.
+  "Edit from here", find in thread, math (the web's renderer, Words, as WebAssembly in wasmi),
+  and the provider, error and environment banners. A thread opens on the web's bounded window:
+  the latest turns, "Load earlier turns" above them (older rows arrive without moving the ones
+  in view), and folded work loading when its fold opens. A workflow coordinator's thread opens
+  with its workflow, and a provider-native subagent's thread shows its read-only bar.
 - **Composer:** drafts per thread, send / steer / queue / stop, the full model picker, permissions,
   `/` commands, `$` skills and `@` file, thread and model menus with inline chips, attachments,
   replies, placeholders for every state, declining approvals with feedback, suggested next
@@ -58,7 +62,8 @@ Debian and Ubuntu, `alsa-lib-devel` on Fedora), as Zed's do. The app version com
   Auto balance, and new threads launched from drafts.
 - **Panels:** the thread details card (environment, open in editor, project scripts, branch with
   its pull requests and issues, git actions, changes, repositories, servers, automations,
-  lineage and side chats, agent tasks, usage limits, context window, machine load; choosing and
+  lineage with workflow rows and side chats, agent tasks, usage limits, context window, machine
+  load; choosing and
   reordering what it shows) and the terminal drawer on the server PTYs.
 - **Right panel:** tabs saved per thread (dragged to reorder, closed ones reopened), Files and
   file tabs (an editor that saves as it types, read-only and large files, and previews of
@@ -67,11 +72,17 @@ Debian and Ubuntu, `alsa-lib-devel` on Fedora), as Zed's do. The app version com
   file by file), terminals, side chats, the thread's pull request and linked items, Browser tabs
   in the platform web view, and Device setup; the file picker and project content search.
 - **Pages:** Pull requests and Issues with their detail panels (summary, timeline, code, checks,
-  merge and the other actions, comments), Usage, and the Welcome page with first-run setup.
-- **App:** the command palette, every Settings pane, the server's keybindings (custom bindings,
-  `when` clauses, recording them, every shortcut label), light and dark themes and the theme
-  editor, fonts, the toast stack, and thread notifications (sounds, in-app toasts, system
-  notifications in the background, the macOS dock badge).
+  merge and the other actions; editing titles, descriptions and comments; reviews with inline
+  line comments, Viewed marks and commit scopes; the review guide; Ask, Explain and Fix handing
+  work to a thread; issue labels, assignees and audiences), Usage, the Welcome page with
+  first-run setup, and Workflows (with Labs → Workflows on).
+- **App:** the command palette, every Settings pane (Diagnostics, network access with LAN and
+  Tailscale endpoints and shareable pairing links, source control and issue tracker accounts, a
+  page per project, open source licenses), the server's keybindings (custom bindings, `when`
+  clauses, recording them, every shortcut label), light and dark themes, the theme editor,
+  fonts, the Appearance options (interface size as a page zoom, contrast, chat width and the
+  rest), the toast stack, and thread notifications (sounds, in-app toasts, system notifications
+  in the background, the macOS dock badge).
 
 ## Not yet ported
 
@@ -79,23 +90,19 @@ Debian and Ubuntu, `alsa-lib-devel` on Fedora), as Zed's do. The app version com
   place (they open outside the app).
 - **Environments:** T3 Connect sign-in and relay routes, SSH environments, linked environments
   (peer links), learned routes, and searching remote environments' threads.
-- **Timeline:** loading earlier turns, workflow openings and lineage workflow rows, the read-only
-  provider subagent bar.
-- **Pull requests:** the review guide, agent handoffs (ask, explain, fix), editing titles,
-  descriptions and comments, the review form and inline code comments, checkout and stack
-  menus, issue label and assignee pickers.
+- **Pull requests:** comments on a range of lines, ticking task lists in a description, the
+  acting-environment picker.
 - **Browser and devices:** annotation, screenshots, recording, the floating and separate preview
   windows, the device toolbar, device video.
-- **Settings:** Diagnostics, network access (LAN exposure), switching the update track, open
-  source licenses, source control accounts and tokens, issue trackers, project settings pages,
-  SnapShots, the voice dictionary and models; custom theme CSS, interface size, contrast and
-  chat width are saved but not applied.
+- **Settings:** the scheduled task editor, device sources, SnapShots, the voice dictionary and
+  models, the project icon picker, pull request routing; custom theme CSS is saved but not
+  rendered, and switching the update track only saves it (the native app has no updater yet).
 - **Files:** Word, Excel, PowerPoint, OpenDocument, RTF, EPUB and SQLite previews, WOFF2 fonts,
   rendered Markdown, Mermaid, HTML and CSV views of a file, notebook HTML outputs, searching
-  inside a PDF, line comments on a file, playing video and audio (they open outside the app);
-  the Diff panel's tool-call diffs and its pickers for a thread's tracked repositories.
-- **Everything else:** keyboard navigation inside the sidebar list, the Workflows page, the
-  notification badge on Linux and Windows, auto-update and installers, and translations.
+  inside a PDF, line comments on a file; the Diff panel's tool-call diffs and its pickers for a
+  thread's tracked repositories.
+- **Everything else:** keyboard navigation inside the sidebar list, the notification badge on
+  Linux and Windows, auto-update and installers, and translations.
 
 ## Performance
 
@@ -113,6 +120,18 @@ renderer alone is in parentheses.
 | Idle CPU (30 s, window open on a thread) | 0.07%               | 1.80%                     |
 | Window open after launch                 | 0.2 s (0.7 s cold)  | —                         |
 | Quit (window gone / process exited)      | ~0.1–0.3 s / ~0.3 s | waits for the server      |
+
+A long thread opens on the bounded window the web asks for, so neither the wire nor the client
+holds its whole history. For a 200-turn thread (2,800 timeline rows, built by the server's own
+stream code; client memory counted by a test allocator in a debug build):
+
+|                              | Whole thread (before)               | Bounded window                                      |
+| ---------------------------- | ----------------------------------- | --------------------------------------------------- |
+| Snapshot on the wire         | 4.14 MB                             | 200 KB (10 turns; 313 KB without the compact forms) |
+| Held after opening           | 12.5 MB (65 MB peak while applying) | 1.6 MB (2.6 MB peak)                                |
+| Decode, apply and build rows | 234 ms                              | 12 ms                                               |
+
+Each "Load earlier turns" page is about 183 KB for the next 20 turns.
 
 The first frame waits on the GPU driver compiling GPUI's pipelines: under software Vulkan here
 that is about 2.9 s; on a hardware driver it is a fraction of that.

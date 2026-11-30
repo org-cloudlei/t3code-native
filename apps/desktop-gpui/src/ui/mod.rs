@@ -193,6 +193,7 @@ pub struct Workspace {
     pull_requests: Entity<pages::pull_requests::PullRequestsView>,
     issues: Entity<pages::issues::IssuesView>,
     usage: Entity<pages::usage::UsageView>,
+    workflows: Entity<pages::workflows::WorkflowsView>,
     /// The Welcome page, which also holds the first-run gate.
     welcome: Entity<pages::welcome::WelcomeView>,
     /// The route last rendered, so arriving on a page or leaving a modal moves the focus.
@@ -230,6 +231,7 @@ impl Workspace {
         let pull_requests = cx.new(|cx| pages::pull_requests::PullRequestsView::new(window, cx));
         let issues = cx.new(|cx| pages::issues::IssuesView::new(window, cx));
         let usage = cx.new(|cx| pages::usage::UsageView::new(window, cx));
+        let workflows = cx.new(|cx| pages::workflows::WorkflowsView::new(window, cx));
         let welcome = cx.new(|cx| pages::welcome::WelcomeView::new(window, cx));
         let toasts = cx.new(|cx| toast::ToastStack::new(window, cx));
         let notifications = cx.new(|cx| crate::notifications::ThreadNotifications::new(window, cx));
@@ -290,6 +292,15 @@ impl Workspace {
                 },
             ),
             cx.subscribe_in(
+                &workflows,
+                window,
+                |this, _, event: &pages::workflows::WorkflowsEvent, window, cx| match event {
+                    pages::workflows::WorkflowsEvent::OpenSettings(pane) => {
+                        this.open_settings(*pane, window, cx)
+                    }
+                },
+            ),
+            cx.subscribe_in(
                 &welcome,
                 window,
                 |this, _, event: &pages::welcome::WelcomeEvent, window, cx| match event {
@@ -329,6 +340,7 @@ impl Workspace {
             pull_requests,
             issues,
             usage,
+            workflows,
             welcome,
             shown_route: Route::Draft { project_id: None },
             palette,
@@ -376,6 +388,10 @@ impl Workspace {
             }
             Route::Page(Page::Issues) => {
                 let focus = self.issues.read(cx).focus.clone();
+                window.defer(cx, move |window, cx| focus.focus(window, cx));
+            }
+            Route::Page(Page::Workflows(_)) if was_modal || !matches!(self.shown_route, Route::Page(Page::Workflows(_))) => {
+                let focus = self.workflows.read(cx).focus.clone();
                 window.defer(cx, move |window, cx| focus.focus(window, cx));
             }
             Route::Page(Page::Welcome { .. }) => {
@@ -560,6 +576,11 @@ impl Render for Workspace {
                     .into_any_element(),
                 Route::Page(Page::Issues) => self
                     .issues
+                    .clone()
+                    .cached(StyleRefinement::default().size_full())
+                    .into_any_element(),
+                Route::Page(Page::Workflows(_)) => self
+                    .workflows
                     .clone()
                     .cached(StyleRefinement::default().size_full())
                     .into_any_element(),

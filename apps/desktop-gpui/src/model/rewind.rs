@@ -129,7 +129,8 @@ pub fn turn_counts(detail: &ThreadDetail) -> HashMap<String, i64> {
             ))
         })
         .collect();
-    let start_available = find_checkpoint(detail, 0).is_some();
+    // A bounded window cannot tell its first run is the thread's start.
+    let start_available = !detail.history.has_more && find_checkpoint(detail, 0).is_some();
     let available = available_turn_counts(detail);
     let unsettled = unsettled_run(detail);
     let mut targets: HashMap<&str, Option<i64>> = HashMap::new();
@@ -226,5 +227,12 @@ mod tests {
         assert!(restores_files(&detail, 1, true));
         assert!(!restores_files(&detail, 1, false));
         assert!(!restores_files(&detail, 2, true));
+        // A bounded window's first run need not be the thread's first, so it cannot rewind to
+        // the start.
+        let mut window = ThreadDetail::default();
+        window.apply(&json!({"kind": "snapshot", "hasMoreHistory": true, "historyCursor": "c", "projection": projection}));
+        let counts = turn_counts(&window);
+        assert_eq!(counts.get("u1"), None);
+        assert_eq!(counts.get("u2"), Some(&1));
     }
 }

@@ -17,6 +17,9 @@ use gpui_kit::*;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
+/// How a row changes the sections' state.
+pub(super) type Update = std::rc::Rc<dyn Fn(&mut App, &dyn Fn(&mut State))>;
+
 /// `THREAD_LINEAGE_INITIAL_COUNT`, `THREAD_LINEAGE_PAGE_COUNT`.
 const INITIAL_COUNT: usize = 6;
 const PAGE_COUNT: usize = 12;
@@ -55,6 +58,8 @@ pub struct Relation {
     pub status: Option<String>,
     pub title: String,
     created_ms: Option<i64>,
+    /// A provider-native workflow's coordinator (`ThreadLineageWorkflowRow`).
+    pub workflow: Option<super::lineage_workflow::WorkflowRelation>,
 }
 
 /// What the two sections show for one thread.
@@ -262,6 +267,15 @@ pub fn resolve(
             .or_else(|| fallback.map(str::to_owned))
             .unwrap_or_else(|| related.clone());
         let subagent = edge.kind == EdgeKind::Subagent;
+        // A coordinator subagent is its workflow: named by it, at its status.
+        let workflow = (subagent && !parent)
+            .then(|| super::lineage_workflow::relation(detail?, related, shell))
+            .flatten();
+        let status = workflow.as_ref().map(|w| Some(w.group.workflow.status.clone())).unwrap_or(status);
+        let title = workflow
+            .as_ref()
+            .and_then(|w| w.group.workflow_name.clone())
+            .unwrap_or(title);
         rows.push(Relation {
             thread_id: related.clone(),
             kind: edge.kind,
@@ -275,6 +289,7 @@ pub fn resolve(
                 title
             },
             created_ms: created_ms(thread.and_then(|t| t.created_at.as_deref())),
+            workflow,
         });
     }
     // `orderWebThreadLineageRows`: the parent, then the merge target, then newest first.
@@ -375,6 +390,12 @@ pub struct State {
     thread: Option<String>,
     visible: HashMap<&'static str, usize>,
     previous_open: bool,
+    /// Workflow rows shown open, by thread.
+    pub(super) workflows_open: std::collections::HashSet<String>,
+    /// Phases opened or closed by hand, by workflow thread and phase.
+    pub(super) phases_open: HashMap<(String, i64), bool>,
+    /// The workflow a Stop is on its way for, by subagent.
+    pub(super) stopping: Option<String>,
 }
 
 impl State {
@@ -394,10 +415,15 @@ impl State {
 }
 
 /// A list's height: its shown rows up to the cap, and "Show more" while some stay hidden.
-fn list_height(rows: usize, visible: usize) -> f32 {
-    let shown = rows.min(visible);
-    let more = if rows > shown { ROW } else { 0. };
-    (shown as f32 * ROW).min(LIST_MAX) + more
+fn list_height(rows: &[Relation], visible: usize, state: &State) -> f32 {
+    let shown = rows.len().min(visible);
+    let more = if rows.len() > shown { ROW } else { 0. };
+    let body: f32 = rows
+        .iter()
+        .take(shown)
+        .map(|r| super::lineage_workflow::row_height(r, state))
+        .sum();
+    body.min(LIST_MAX) + more
 }
 
 /// The sections' height in the card, past what density counts (the web measures these lists
@@ -412,13 +438,13 @@ pub fn height(relationships: &Relationships, state: &State, after_content: bool)
             ("active", &relationships.active),
         ] {
             if !rows.is_empty() {
-                body += list_height(rows.len(), state.visible(group));
+                body += list_height(rows, state.visible(group), state);
             }
         }
         if !relationships.previous.is_empty() {
             body += ROW;
             if state.previous_open {
-                body += list_height(relationships.previous.len(), state.visible("previous"));
+                body += list_height(&relationships.previous, state.visible("previous"), state);
             }
         }
         let heading = if relationships.show_heading {
@@ -430,7 +456,7 @@ pub fn height(relationships: &Relationships, state: &State, after_content: bool)
         above = true;
     }
     if relationships.side_chats_visible {
-        let body = list_height(relationships.side_chats.len(), state.visible("side-chats"));
+        let body = list_height(&relationships.side_chats, state.visible("side-chats"), state);
         total += if above { 1. } else { 0. } + SECTION_PADDING + HEADING + body;
     }
     total
@@ -458,7 +484,7 @@ pub fn for_route(stores: &Stores, cx: &App) -> Option<(String, Relationships)> {
 
 /// A two-line tooltip: the full title, which the row truncates, and what a click does
 /// (`LineageTooltipContent`).
-fn tooltip(title: String, hint: SharedString) -> impl Fn(&mut Window, &mut App) -> AnyView {
+pub(super) fn tooltip(title: String, hint: SharedString) -> impl Fn(&mut Window, &mut App) -> AnyView {
     move |window, cx| {
         let (title, hint) = (title.clone(), hint.clone());
         Tooltip::element(move |_, cx| {
@@ -489,7 +515,7 @@ fn hint(relation: &Relation) -> &'static str {
 }
 
 /// `ThreadRelationshipIcon`: the 16px glyph and its status dot at the bottom right.
-fn relation_icon(glyph: Icon, status: Option<&str>, cx: &App) -> AnyElement {
+pub(super) fn relation_icon(glyph: Icon, status: Option<&str>, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let color: Hsla = match status {
         Some("running" | "in_progress" | "pending" | "waiting") => INFO.into(),
@@ -525,7 +551,7 @@ fn relation_icon(glyph: Icon, status: Option<&str>, cx: &App) -> AnyElement {
 /// its place as the click and `sideThreadOpenTarget` ask (`openSideThread`); anything else
 /// opens in place, and a side chat elsewhere as a tab of its own parent
 /// (`resolveThreadOpenRoute`).
-fn open(stores: &Stores, current: &str, relation: &Relation, alternate: bool, cx: &mut App) {
+pub(super) fn open(stores: &Stores, current: &str, relation: &Relation, alternate: bool, cx: &mut App) {
     let side_thread =
         relation.side_chat || (relation.kind == EdgeKind::Subagent && !relation.parent);
     if side_thread {
@@ -663,7 +689,10 @@ pub struct Sections<'a> {
 }
 
 impl Sections<'_> {
-    fn row(&self, relation: &Relation, cx: &App) -> AnyElement {
+    fn row(&self, relation: &Relation, update: &Update, cx: &App) -> AnyElement {
+        if let Some(workflow) = &relation.workflow {
+            return self.workflow_row(relation, workflow, update, cx);
+        }
         let theme = cx.theme();
         let fill = fill(cx);
         let glyph = if relation.parent {
@@ -840,15 +869,21 @@ impl Sections<'_> {
         group: &'static str,
         rows: &[Relation],
         on_more: impl Fn(&'static str, &mut App) + 'static,
+        update: &Update,
         cx: &App,
     ) -> AnyElement {
         let visible = self.state.visible(group);
         let hidden = rows.len().saturating_sub(visible);
-        let shown: Vec<AnyElement> = rows.iter().take(visible).map(|r| self.row(r, cx)).collect();
+        let shown: Vec<AnyElement> = rows.iter().take(visible).map(|r| self.row(r, update, cx)).collect();
+        let height: f32 = rows
+            .iter()
+            .take(visible)
+            .map(|r| super::lineage_workflow::row_height(r, self.state))
+            .sum();
         let fill = fill(cx);
         let theme = cx.theme();
         let hover = theme.foreground.opacity(0.8);
-        let height = (shown.len() as f32 * ROW).min(LIST_MAX);
+        let height = height.min(LIST_MAX);
         v_flex()
             .child(
                 div()
@@ -932,6 +967,7 @@ impl Sections<'_> {
     ) -> Vec<AnyElement> {
         let r = self.relationships;
         let mut out = Vec::new();
+        let shared: Update = std::rc::Rc::new(update.clone());
         let more = {
             let update = update.clone();
             move |group: &'static str, cx: &mut App| {
@@ -946,13 +982,13 @@ impl Sections<'_> {
             let mut body = Vec::new();
             for (group, rows) in [("related", &r.related), ("active", &r.active)] {
                 if !rows.is_empty() {
-                    body.push(self.list(group, rows, more.clone(), cx));
+                    body.push(self.list(group, rows, more.clone(), &shared, cx));
                 }
             }
             if !r.previous.is_empty() {
                 body.push(self.previous_header(update.clone(), cx));
                 if self.state.previous_open {
-                    body.push(self.list("previous", &r.previous, more.clone(), cx));
+                    body.push(self.list("previous", &r.previous, more.clone(), &shared, cx));
                 }
             }
             let title = if r.running > 0 {
@@ -975,7 +1011,7 @@ impl Sections<'_> {
             } else {
                 "Side chats".to_owned()
             };
-            let body = vec![self.list("side-chats", &r.side_chats, more, cx)];
+            let body = vec![self.list("side-chats", &r.side_chats, more, &shared, cx)];
             out.push(self.section(title, true, None, body, above, cx));
         }
         out

@@ -97,6 +97,16 @@ pub enum Row {
         label: String,
         expanded: bool,
         at_ms: Option<i64>,
+        /// Anchors of the run's collapsed work groups, whose work loads when the fold opens.
+        deferred: Vec<String>,
+        /// Loading that work failed; the chat view sets it.
+        work_error: bool,
+    },
+    /// `TimelineHistoryControl`: "Load earlier turns" above a bounded window, and why the last
+    /// page failed. The chat view adds it; `build_rows` never does.
+    History {
+        loading: bool,
+        error: Option<String>,
     },
     /// A side chat's "Context from · <parent>" divider, which leads its timeline. The chat view
     /// adds it; `build_rows` never does.
@@ -671,6 +681,10 @@ fn stands_alone(item: &TurnItem) -> bool {
 }
 
 fn is_workspace_preparation(item: &TurnItem) -> bool {
+    // A collapsed work group's anchor stays: it stands for the work behind it.
+    if item.raw.get("deferredWork").is_some() {
+        return false;
+    }
     (item.kind == "command_execution" && item.str("input") == Some("Preparing workspace"))
         || (item.kind == "error"
             && item.status == "cancelled"
@@ -818,6 +832,14 @@ pub fn build_rows(detail: &ThreadDetail, expansion: &Expansion) -> Vec<Row> {
                 label,
                 expanded: !folded,
                 at_ms: run_data.completed_ms(),
+                deferred: items
+                    .iter()
+                    .filter(|(_, i)| {
+                        i.run_id.as_deref() == Some(run) && i.raw.get("deferredWork").is_some()
+                    })
+                    .map(|(_, i)| i.id.clone())
+                    .collect(),
+                work_error: false,
             });
         }
         let keep_when_folded = matches!(

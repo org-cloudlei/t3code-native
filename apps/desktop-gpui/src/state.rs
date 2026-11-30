@@ -51,9 +51,171 @@ impl ThreadStore {
     }
 
     /// Applies one `orchestration.subscribeThread` item and rebuilds the rows.
-    pub fn apply(&mut self, item: &Value) {
-        std::rc::Rc::make_mut(&mut self.detail).apply(item);
+    pub fn apply(&mut self, item: Value) {
+        // The completion marker changes nothing a view shows.
+        if item.get("kind").and_then(Value::as_str) == Some("synchronized") {
+            return;
+        }
+        std::rc::Rc::make_mut(&mut self.detail).apply_owned(item);
         self.rebuild();
+    }
+
+    /// `EnvironmentThreadState.loadEarlier`: pages older history into the window. With
+    /// `through`, pages until that message (find, citations); with `work`, loads the work a
+    /// collapsed group's anchor stands for. The task resolves with how it went.
+    pub fn load_earlier(
+        &mut self,
+        through: Option<String>,
+        work: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Task<LoadEarlier> {
+        use crate::model::history::{HISTORY_LOAD_ERROR, Page, PageQuery, WORK_HISTORY_CHANGED_ERROR};
+        let Some(thread_id) = self.thread_id.clone() else {
+            return Task::ready(LoadEarlier::Noop);
+        };
+        let work_cursor = |detail: &ThreadDetail, anchor: &str| {
+            detail
+                .items
+                .iter()
+                .find(|i| i.id == anchor)
+                .and_then(|i| i.raw.pointer("/deferredWork/cursor"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        };
+        let history = &self.detail.history;
+        let cursor = match &work {
+            Some(anchor) => work_cursor(&self.detail, anchor),
+            None => history.cursor.clone().filter(|_| history.has_more),
+        };
+        let Some(mut cursor) = cursor.filter(|_| self.detail.loaded) else {
+            return Task::ready(LoadEarlier::Noop);
+        };
+        if work.is_none() {
+            if history.loading {
+                return Task::ready(LoadEarlier::Busy);
+            }
+            let history = &mut std::rc::Rc::make_mut(&mut self.detail).history;
+            history.loading = true;
+            history.error = None;
+            cx.notify();
+        }
+        let client = Stores::get(cx).client.clone();
+        cx.spawn(async move |this, cx| {
+            // Whether the request still answers what the store shows: the window's cursor, or
+            // the anchor's.
+            let current = move |store: &ThreadStore, cursor: &str, work: Option<&str>| {
+                store.thread_id.as_deref() == Some(thread_id.as_str())
+                    && match work {
+                        Some(anchor) => work_cursor(&store.detail, anchor).as_deref() == Some(cursor),
+                        None => store.detail.history.cursor.as_deref() == Some(cursor),
+                    }
+            };
+            let fail = |this: &gpui_kit::WeakEntity<ThreadStore>,
+                        cx: &mut gpui_kit::AsyncApp,
+                        cursor: &str,
+                        work: Option<&str>,
+                        message: String| {
+                this.update(cx, |store, cx| {
+                    if !current(store, cursor, work) {
+                        return if work.is_some_and(|a| work_cursor(&store.detail, a).is_some()) {
+                            LoadEarlier::Error(WORK_HISTORY_CHANGED_ERROR.into())
+                        } else {
+                            LoadEarlier::Noop
+                        };
+                    }
+                    if work.is_none() {
+                        let history = &mut std::rc::Rc::make_mut(&mut store.detail).history;
+                        history.loading = false;
+                        history.error = Some(message.clone());
+                        cx.notify();
+                    }
+                    LoadEarlier::Error(message)
+                })
+                .unwrap_or(LoadEarlier::Noop)
+            };
+            let thread_id = this
+                .read_with(cx, |store, _| store.thread_id.clone())
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let views: &[Option<&'static str>] = if work.is_some() {
+                &[Some("work")]
+            } else if through.is_some() {
+                &[Some("conversation"), None]
+            } else {
+                &[None]
+            };
+            loop {
+                let mut next = None;
+                for view in views {
+                    let query = PageQuery {
+                        cursor: cursor.clone(),
+                        through_entry_id: work.clone().or_else(|| through.clone()),
+                        view: *view,
+                    };
+                    let reply = client.thread_history_page(&thread_id, &query).recv().await;
+                    let page = match reply {
+                        Ok(Ok(body)) => Page::decode(body),
+                        Ok(Err(error)) if !error.starts_with("Request failed") && !error.is_empty() => {
+                            return fail(&this, cx, &cursor, work.as_deref(), error);
+                        }
+                        _ => return fail(&this, cx, &cursor, work.as_deref(), HISTORY_LOAD_ERROR.into()),
+                    };
+                    let complete = *view != Some("conversation");
+                    let keep_paging = complete
+                        && match &work {
+                            Some(_) => page.next_cursor.is_some(),
+                            None => through.is_none() && page.has_more && !page.starts_turn(),
+                        };
+                    if keep_paging && page.next_cursor.as_deref().is_none_or(|c| c == cursor) {
+                        let message = if work.is_none() {
+                            "History did not advance."
+                        } else {
+                            "Work history did not advance."
+                        };
+                        return fail(&this, cx, &cursor, work.as_deref(), message.into());
+                    }
+                    let next_cursor = page.next_cursor.clone();
+                    let has_more = page.has_more;
+                    let merged = this.update(cx, |store, cx| {
+                        if !current(store, &cursor, work.as_deref()) {
+                            return Err(if work.as_deref().is_some_and(|a| work_cursor(&store.detail, a).is_some()) {
+                                LoadEarlier::Error(WORK_HISTORY_CHANGED_ERROR.into())
+                            } else {
+                                LoadEarlier::Noop
+                            });
+                        }
+                        let detail = std::rc::Rc::make_mut(&mut store.detail);
+                        detail.merge_page(page, work.as_deref().map(|a| (a, next_cursor.clone())));
+                        detail.history = if work.is_none() && complete {
+                            crate::model::history::History {
+                                loading: keep_paging,
+                                ..detail.history.after_page(next_cursor.clone(), has_more)
+                            }
+                        } else {
+                            crate::model::history::History {
+                                expanded: true,
+                                ..detail.history.clone()
+                            }
+                        };
+                        detail.revision += 1;
+                        store.rebuild();
+                        cx.notify();
+                        Ok(())
+                    });
+                    match merged {
+                        Ok(Ok(())) => {}
+                        Ok(Err(result)) => return result,
+                        Err(_) => return LoadEarlier::Noop,
+                    }
+                    next = if keep_paging { next_cursor } else { None };
+                }
+                match next {
+                    None => return LoadEarlier::Loaded,
+                    Some(next) => cursor = next,
+                }
+            }
+        })
     }
 
     pub fn expansion(&self) -> Expansion {
@@ -91,6 +253,17 @@ impl ThreadStore {
     }
 }
 
+/// `ThreadHistoryLoadEarlierResult`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LoadEarlier {
+    Loaded,
+    /// Nothing older to load, or the window it asked about is gone.
+    Noop,
+    /// An older page is already on its way.
+    Busy,
+    Error(String),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Route {
     /// A new thread in a project, before its first message.
@@ -112,6 +285,8 @@ pub enum Page {
     /// `#projects:<environment>` shortcut from Settings → Projects: it finds projects at once
     /// and opens their list.
     Welcome { review_projects: bool },
+    /// `/workflows` and its search (`Search::intern` keeps the page `Copy`).
+    Workflows(&'static crate::model::workflows::Search),
 }
 
 impl Route {
@@ -134,7 +309,7 @@ impl Route {
 
     /// `isSidebarUtilityPage`: the pages the sidebar footer leaves with Back.
     pub fn is_utility_page(&self) -> bool {
-        matches!(self, Route::Page(Page::PullRequests | Page::Issues))
+        matches!(self, Route::Page(Page::PullRequests | Page::Issues | Page::Workflows(_)))
     }
 }
 
@@ -425,6 +600,13 @@ pub struct SideThreads {
     stores: HashMap<String, Entity<ThreadStore>>,
 }
 
+impl SideThreads {
+    /// Whether a stream for `thread_id` is open beside the routed thread.
+    pub fn holds(&self, thread_id: &str) -> bool {
+        self.stores.contains_key(thread_id)
+    }
+}
+
 /// `planThreadUndo`: what restores a thread after it was settled, snoozed or unpinned.
 pub fn undo_plan(action: UndoAction, thread: Option<&crate::model::ThreadShell>) -> Vec<Value> {
     let Some(thread) = thread else {
@@ -600,7 +782,7 @@ impl Stores {
             Event::State(_) | Event::Descriptor(_) => {}
             Event::Thread { thread_id, item } => self.thread.update(cx, |store, cx| {
                 if store.thread_id.as_deref() == Some(thread_id.as_str()) {
-                    store.apply(&item);
+                    store.apply(item);
                     cx.notify();
                 }
             }),
@@ -608,7 +790,7 @@ impl Stores {
                 let id = &key[SIDE_THREAD_KEY.len()..];
                 if let Some(store) = self.side_threads.read(cx).stores.get(id).cloned() {
                     store.update(cx, |store, cx| {
-                        store.apply(&item);
+                        store.apply(item);
                         cx.notify();
                     });
                 }
@@ -645,7 +827,7 @@ impl Stores {
         self.client.subscribe(
             format!("{SIDE_THREAD_KEY}{thread_id}"),
             "orchestration.subscribeThread",
-            serde_json::json!({"threadId": thread_id}),
+            crate::client::thread_subscription(thread_id, None),
         );
         store
     }

@@ -262,6 +262,24 @@ impl ComposerView {
             && detail.pending_requests().is_empty()
     }
 
+    /// `hasCompactableConversation`: the first page of an agent-started thread or a long turn can
+    /// hold no user message, while the thread has one before the window.
+    fn conversation_before_window(&self, cx: &App) -> bool {
+        let Route::Thread(id) = self.route(cx) else {
+            return false;
+        };
+        let detail = &self.thread.read(cx).detail;
+        detail.history.has_more
+            && detail.pending_requests().is_empty()
+            && self
+                .stores
+                .shell
+                .read(cx)
+                .shell
+                .thread(&id)
+                .is_some_and(|t| t.latest_user_message_at.is_some())
+    }
+
     /// `freshSessionCommandAvailable`: `/clear` needs a server that can start a fresh session.
     pub(super) fn fresh_session_available(&self, cx: &App) -> bool {
         self.has_conversation(cx)
@@ -280,7 +298,7 @@ impl ComposerView {
         let text = self.input.read(cx).value().to_string();
         // `compactSlashCommandAvailable`: `/compact` only as the whole message.
         let blank = |part: Option<&str>| part.is_some_and(|p| p.trim().is_empty());
-        let compact = self.has_conversation(cx)
+        let compact = (self.has_conversation(cx) || self.conversation_before_window(cx))
             && blank(text.get(..trigger.start))
             && blank(text.get(trigger.end..))
             && self.route_attachments().is_empty();

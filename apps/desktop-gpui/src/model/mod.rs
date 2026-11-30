@@ -8,6 +8,7 @@ pub mod config;
 pub mod device;
 pub mod diff;
 pub mod file_preview;
+pub mod history;
 pub mod host_pressure;
 pub mod issue_detail;
 pub mod issues;
@@ -26,6 +27,7 @@ pub mod row_layout;
 pub mod right_panel;
 pub mod shell;
 pub mod snooze;
+pub mod subagent_workflow;
 pub mod terminal;
 pub mod thread;
 pub mod thread_find;
@@ -35,6 +37,7 @@ pub mod usage;
 pub mod usage_limits;
 pub mod vcs;
 pub mod welcome;
+pub mod workflows;
 
 pub use shell::{RowStatus, Section, Shell, ThreadShell, relative_time};
 

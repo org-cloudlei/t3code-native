@@ -86,6 +86,8 @@ struct ScrollAnchor {
 enum PendingScroll {
     Absolute(Pixels),
     Proportional(f32),
+    /// This much of the item's end shows at the top, once the item is measured.
+    End(Pixels),
 }
 
 enum ScrollAnchorMode {
@@ -675,6 +677,25 @@ impl ListState {
         state.set_scroll_anchor(Some(scroll_top));
     }
 
+    /// Scrolls so that the last `visible` pixels of item `ix` show at the top of the list once it
+    /// is measured, which keeps what follows it in place when rows were inserted above it.
+    pub fn scroll_to_item_end(&self, ix: usize, visible: Pixels) {
+        let state = &mut *self.0.borrow_mut();
+        if ix >= state.items.summary().count {
+            return;
+        }
+        state.follow_state.stop_following();
+        state.scroll_anchor = Some(ScrollAnchor {
+            position: ListOffset {
+                item_ix: ix,
+                offset_in_item: px(0.),
+            },
+            pending: Some(PendingScroll::End(visible)),
+            provisional: false,
+            pending_end: false,
+        });
+    }
+
     /// Scroll the list to the given item, such that the item is fully visible.
     pub fn scroll_to_reveal_item(&self, ix: usize) {
         let state = &mut *self.0.borrow_mut();
@@ -970,6 +991,7 @@ impl StateInner {
                 (PendingScroll::Absolute(_), _) | (_, true) => {
                     Some(PendingScroll::Absolute(position.offset_in_item))
                 }
+                (PendingScroll::End(_), false) => None,
                 (PendingScroll::Proportional(_), false) => {
                     let mut cursor = self.items.cursor::<Count>(());
                     cursor.seek(&Count(position.item_ix), Bias::Right);
@@ -1100,6 +1122,7 @@ impl StateInner {
                     scroll_top.offset_in_item = match pending {
                         PendingScroll::Absolute(offset) => offset.min(element_size.height),
                         PendingScroll::Proportional(fraction) => element_size.height * fraction,
+                        PendingScroll::End(visible) => (element_size.height - visible).max(px(0.)),
                     };
                     anchor.position = scroll_top;
                 }

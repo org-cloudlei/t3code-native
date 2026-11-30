@@ -9,6 +9,7 @@ pub mod pull_requests;
 pub mod usage;
 mod views;
 pub mod welcome;
+pub mod workflows;
 
 use super::dialog::{self, Variant};
 use super::popup;

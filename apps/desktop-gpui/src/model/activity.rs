@@ -36,7 +36,7 @@ pub fn run_stop(detail: &ThreadDetail) -> Option<RunStop> {
         .max_by_key(|r| r.ordinal);
     let run = active.or(latest)?;
     let mut request: Option<&TurnItem> = None;
-    for item in &detail.items {
+    for item in detail.all_items() {
         if item.run_id.as_deref() != Some(run.id.as_str()) {
             continue;
         }
@@ -638,8 +638,7 @@ pub fn queue_workflow(detail: &ThreadDetail) -> QueueWorkflow {
         });
     let stop_requested = active.is_some_and(|run| {
         detail
-            .items
-            .iter()
+            .all_items()
             .any(|i| i.kind == "run_interrupt_request" && i.run_id.as_deref() == Some(run.id.as_str()))
     }) && !promote_skips_compaction;
     let archived = detail.thread.get("archivedAt").is_some_and(|v| !v.is_null())

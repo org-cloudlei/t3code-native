@@ -53,3 +53,9 @@ native UI is in pixels, so the window zooms instead, as a browser page does.
 | `gpui-pre-macos` | macOS 14+ already paused its `CAMetalDisplayLink` when idle. Before macOS 14, a window's `CVDisplayLink` ticks now skip the main thread the same way (`DisplayLinkFrames` in `display_link.rs`).                                |
 
 Wayland was already demand-driven. Windows still invalidates every window on each vsync.
+
+## Keeping rows in place above an insertion
+
+| Crate      | Change                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gpui-pre` | `ListState::scroll_to_item_end(ix, visible)` anchors the list in item `ix` so its last `visible` pixels show at the top once it is measured (`PendingScroll::End` in `elements/list.rs`). The timeline uses it when older turns load above the rows in view, as the web's list keeps its first visible row (`maintainVisibleContentPosition`); the inserted rows are not measured yet, so the offset can only be taken from the end of the row above. |

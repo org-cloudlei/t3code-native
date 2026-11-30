@@ -21,6 +21,56 @@ use tokio::task::JoinHandle;
 
 pub type Reply = async_channel::Sender<Result<Value, String>>;
 
+/// `ORCHESTRATION_PROTOCOL_HEADER` and `ORCHESTRATION_PROTOCOL_VERSION_TEXT`.
+const ORCHESTRATION_PROTOCOL_HEADER: &str = "x-t3-orchestration-protocol";
+const ORCHESTRATION_PROTOCOL_VERSION: &str = "2";
+
+/// The input `EnvironmentThreadState` subscribes a thread with: a bounded window of the latest
+/// turns in the compact forms the web decodes, then its events. `after` resumes a projection
+/// this client still holds.
+pub fn thread_subscription(thread_id: &str, after: Option<u64>) -> Value {
+    let mut input = json!({
+        "threadId": thread_id,
+        "requestCompletionMarker": true,
+        "acceptBoundedSnapshot": true,
+        "acceptDeferredWork": true,
+        "acceptCompactTurnItems": true,
+        "acceptCompactIds": true,
+        "acceptDedupedBodies": true,
+    });
+    if let Some(after) = after {
+        input["afterSequence"] = after.into();
+    }
+    input
+}
+
+/// How far a thread stream got, so the next session resumes it from there.
+#[derive(Clone, Default)]
+struct ThreadCursor(Arc<std::sync::Mutex<Option<u64>>>);
+
+impl ThreadCursor {
+    fn get(&self) -> Option<u64> {
+        *self.0.lock().unwrap()
+    }
+
+    fn track(&self, item: &Value) {
+        let sequence = match item.get("kind").and_then(Value::as_str) {
+            Some("snapshot") => item.get("snapshotSequence").and_then(Value::as_u64),
+            Some("event") => item.get("sequence").and_then(Value::as_u64),
+            _ => None,
+        };
+        if let Some(sequence) = sequence {
+            let mut held = self.0.lock().unwrap();
+            // A snapshot can move a resumed stream back; events only move it forward.
+            if item.get("kind").and_then(Value::as_str) == Some("snapshot") || held.is_none_or(|h| sequence > h) {
+                *held = Some(sequence);
+            }
+        }
+    }
+}
+
+const SUBSCRIBE_THREAD: &str = "orchestration.subscribeThread";
+
 pub enum Command {
     /// A unary RPC. The reply channel, when given, receives the result.
     Call {
@@ -58,6 +108,8 @@ pub enum Command {
         path: String,
         body: Option<Value>,
         timeout: Duration,
+        /// Sent beside the credential, such as the orchestration protocol version.
+        headers: Vec<(&'static str, &'static str)>,
         reply: Reply,
     },
     /// `retryNow`: a backing-off or blocked environment tries again at once.
@@ -331,6 +383,30 @@ impl ClientHandle {
                 path,
                 body,
                 timeout,
+                headers: Vec::new(),
+                reply,
+            },
+        );
+        result
+    }
+
+    /// `fetchEnvironmentThreadHistoryPage`: one page of older history, from the environment
+    /// that holds the thread.
+    pub fn thread_history_page(
+        &self,
+        thread_id: &str,
+        query: &crate::model::history::PageQuery,
+    ) -> async_channel::Receiver<Result<Value, String>> {
+        let (reply, result) = async_channel::bounded(1);
+        self.send(
+            Some(&json!({ "threadId": thread_id })),
+            Command::Http {
+                method: "GET",
+                path: query.path(thread_id),
+                body: None,
+                // `DEFAULT_THREAD_HISTORY_TIMEOUT_MS`.
+                timeout: Duration::from_secs(6),
+                headers: vec![(ORCHESTRATION_PROTOCOL_HEADER, ORCHESTRATION_PROTOCOL_VERSION)],
                 reply,
             },
         );
@@ -632,8 +708,10 @@ type Streams = HashMap<String, (&'static str, Value)>;
 /// What survives a reconnect: the open thread and the named streams.
 #[derive(Default)]
 struct Durable {
-    open_thread: Option<String>,
+    open_thread: Option<(String, ThreadCursor)>,
     streams: Streams,
+    /// Where each `orchestration.subscribeThread` stream in `streams` got to.
+    cursors: HashMap<String, ThreadCursor>,
     routes: Option<Vec<SavedRoute>>,
 }
 
@@ -1027,12 +1105,14 @@ async fn wait(
                 Ok(Command::RestartServer) => return Wake::Restart,
                 Ok(Command::Routes(routes)) => durable.routes = Some(routes),
                 Ok(Command::Subscribe { key, tag, payload }) => {
+                    durable.cursors.remove(&key);
                     durable.streams.insert(key, (tag, payload));
                 }
                 Ok(Command::Unsubscribe(key)) => {
+                    durable.cursors.remove(&key);
                     durable.streams.remove(&key);
                 }
-                Ok(Command::OpenThread(id)) => durable.open_thread = Some(id),
+                Ok(Command::OpenThread(id)) => durable.open_thread = Some((id, ThreadCursor::default())),
                 Ok(Command::CloseThread) => durable.open_thread = None,
                 Ok(command) => refuse(command),
                 Err(_) => return Wake::Stop,
@@ -1116,17 +1196,16 @@ async fn session(
     let mut thread_task: Option<JoinHandle<()>> = durable
         .open_thread
         .clone()
-        .map(|thread_id| subscribe_thread(&rpc, events, thread_id));
-    let mut stream_tasks: HashMap<String, JoinHandle<()>> = durable
-        .streams
-        .iter()
-        .map(|(key, (tag, payload))| {
-            (
-                key.clone(),
-                subscribe_stream(&rpc, events, key.clone(), tag, payload.clone()),
-            )
-        })
-        .collect();
+        .map(|(thread_id, cursor)| subscribe_thread(&rpc, events, thread_id, cursor));
+    let mut stream_tasks: HashMap<String, JoinHandle<()>> = HashMap::new();
+    for (key, (tag, payload)) in &durable.streams {
+        let cursor = (*tag == SUBSCRIBE_THREAD)
+            .then(|| durable.cursors.entry(key.clone()).or_default().clone());
+        stream_tasks.insert(
+            key.clone(),
+            subscribe_stream(&rpc, events, key.clone(), tag, payload.clone(), cursor),
+        );
+    }
     let owns_server = server.is_some();
     let exited = async {
         match server.as_mut() {
@@ -1156,8 +1235,9 @@ async fn session(
                     if let Some(task) = thread_task.take() {
                         task.abort();
                     }
-                    durable.open_thread = Some(thread_id.clone());
-                    thread_task = Some(subscribe_thread(&rpc, events, thread_id));
+                    let cursor = ThreadCursor::default();
+                    durable.open_thread = Some((thread_id.clone(), cursor.clone()));
+                    thread_task = Some(subscribe_thread(&rpc, events, thread_id, cursor));
                 }
                 Ok(Command::CloseThread) => {
                     if let Some(task) = thread_task.take() {
@@ -1170,9 +1250,15 @@ async fn session(
                         task.abort();
                     }
                     durable.streams.insert(key.clone(), (tag, payload.clone()));
-                    stream_tasks.insert(key.clone(), subscribe_stream(&rpc, events, key, tag, payload));
+                    let cursor = (tag == SUBSCRIBE_THREAD).then(|| {
+                        let cursor = ThreadCursor::default();
+                        durable.cursors.insert(key.clone(), cursor.clone());
+                        cursor
+                    });
+                    stream_tasks.insert(key.clone(), subscribe_stream(&rpc, events, key, tag, payload, cursor));
                 }
                 Ok(Command::Unsubscribe(key)) => {
+                    durable.cursors.remove(&key);
                     durable.streams.remove(&key);
                     if let Some(task) = stream_tasks.remove(&key) {
                         task.abort();
@@ -1212,14 +1298,17 @@ async fn session(
                         let _ = reply.send(result).await;
                     });
                 }
-                Ok(Command::Http { method, path, body, timeout, reply }) => {
+                Ok(Command::Http { method, path, body, timeout, headers, reply }) => {
                     let url = join(&endpoint.http_base, &path);
-                    let request = match method {
+                    let mut request = match method {
                         "GET" => http.get(url),
                         _ => http.post(url),
                     }
                     .bearer_auth(&endpoint.token)
                     .timeout(timeout);
+                    for (name, value) in headers {
+                        request = request.header(name, value);
+                    }
                     let request = match body {
                         Some(body) => request.json(&body),
                         None => request,
@@ -1285,28 +1374,43 @@ fn join(base: &str, path: &str) -> String {
     }
 }
 
+/// A thread stream (`cursor` set) resumes from the last item it delivered.
 fn subscribe_stream(
     rpc: &RpcClient,
     events: &Emitter,
     key: String,
     tag: &'static str,
-    payload: Value,
+    mut payload: Value,
+    cursor: Option<ThreadCursor>,
 ) -> JoinHandle<()> {
+    if let (Some(after), Some(object)) = (cursor.as_ref().and_then(ThreadCursor::get), payload.as_object_mut()) {
+        object.insert("afterSequence".into(), after.into());
+    }
     let stream = rpc.subscribe(tag, payload);
-    forward(stream, events.clone(), move |item| Event::Stream {
-        key: key.clone(),
-        item,
+    forward(stream, events.clone(), move |item| {
+        if let Some(cursor) = &cursor {
+            cursor.track(&item);
+        }
+        Event::Stream {
+            key: key.clone(),
+            item,
+        }
     })
 }
 
-fn subscribe_thread(rpc: &RpcClient, events: &Emitter, thread_id: String) -> JoinHandle<()> {
-    let stream = rpc.subscribe(
-        "orchestration.subscribeThread",
-        json!({"threadId": thread_id}),
-    );
-    forward(stream, events.clone(), move |item| Event::Thread {
-        thread_id: thread_id.clone(),
-        item,
+fn subscribe_thread(
+    rpc: &RpcClient,
+    events: &Emitter,
+    thread_id: String,
+    cursor: ThreadCursor,
+) -> JoinHandle<()> {
+    let stream = rpc.subscribe(SUBSCRIBE_THREAD, thread_subscription(&thread_id, cursor.get()));
+    forward(stream, events.clone(), move |item| {
+        cursor.track(&item);
+        Event::Thread {
+            thread_id: thread_id.clone(),
+            item,
+        }
     })
 }
 

@@ -14,6 +14,10 @@ pub struct TurnItem {
     pub run_id: Option<String>,
     pub ordinal: i64,
     pub local: bool,
+    /// A fork's marker row (`visibility: "synthetic"`).
+    pub synthetic: bool,
+    /// The row's `sourceThreadId` when it is not the item's own `threadId`.
+    pub source_thread: Option<String>,
     pub raw: Value,
 }
 
@@ -26,8 +30,32 @@ impl TurnItem {
             run_id: str_field(&raw, "runId").map(str::to_owned),
             ordinal: raw.get("ordinal").and_then(Value::as_i64).unwrap_or(0),
             local,
+            synthetic: false,
+            source_thread: None,
             raw,
         })
+    }
+
+    /// One `OrchestrationV2ProjectedTurnItem`.
+    pub fn from_row(mut row: Value) -> Option<Self> {
+        let visibility = str_field(&row, "visibility").unwrap_or("local");
+        let local = visibility != "inherited" && visibility != "synthetic";
+        let synthetic = visibility == "synthetic";
+        let source = str_field(&row, "sourceThreadId").map(str::to_owned);
+        let mut item = Self::parse(row.get_mut("item")?.take(), local)?;
+        item.synthetic = synthetic;
+        item.source_thread = source.filter(|s| Some(s.as_str()) != str_field(&item.raw, "threadId"));
+        Some(item)
+    }
+
+    /// `sourceThreadId:sourceItemId`, which keys a timeline row.
+    pub fn key(&self) -> (String, String) {
+        let thread = self
+            .source_thread
+            .as_deref()
+            .or_else(|| str_field(&self.raw, "threadId"))
+            .unwrap_or("");
+        (thread.to_owned(), self.id.clone())
     }
 
     pub fn str(&self, key: &str) -> Option<&str> {
@@ -147,6 +175,17 @@ pub struct ThreadDetail {
     pub thread: Value,
     /// `visibleTurnItems` order, including rows hidden by `visible`.
     pub items: Vec<TurnItem>,
+    /// Turn items a bounded window keeps outside its rows: interrupt requests and pending
+    /// request cards, which a page or an update can bring into the timeline.
+    pub retained: Vec<TurnItem>,
+    /// Message text by id, which a deduped turn item copies back (`projection.messages`).
+    messages: std::collections::HashMap<String, Value>,
+    /// The first user message of `projection.messages` (its id, role, text and
+    /// `workflowScript`), which opens a workflow coordinator's thread. A bounded window keeps
+    /// the workflow script whatever else it leaves out.
+    pub first_user_message: Option<Value>,
+    /// The bounded window and its paging.
+    pub history: super::history::History,
     pub runs: Vec<Run>,
     pub requests: Vec<RuntimeRequest>,
     pub plans: Vec<Value>,
@@ -162,24 +201,60 @@ pub struct ThreadDetail {
 impl ThreadDetail {
     /// Applies one `OrchestrationV2ThreadStreamItem`.
     pub fn apply(&mut self, item: &Value) {
-        match str_field(item, "kind") {
+        self.apply_owned(item.clone());
+    }
+
+    /// [`apply`](Self::apply) on an item the caller gives up, which decodes in place.
+    pub fn apply_owned(&mut self, mut item: Value) {
+        match str_field(&item, "kind") {
             Some("snapshot") => {
-                let projection = item.get("projection").cloned().unwrap_or(Value::Null);
+                super::history::expand_id_table(&mut item, Some("projection"));
+                self.history = super::history::History::from_snapshot(&item).unwrap_or_default();
+                let mut projection = item.get_mut("projection").map(Value::take).unwrap_or(Value::Null);
                 self.thread = projection.get("thread").cloned().unwrap_or(Value::Null);
-                self.items = projection
-                    .get("visibleTurnItems")
-                    .and_then(Value::as_array)
-                    .map(|items| {
-                        items
-                            .iter()
-                            .filter_map(|projected| {
-                                let local = str_field(projected, "visibility") != Some("inherited")
-                                    && str_field(projected, "visibility") != Some("synthetic");
-                                TurnItem::parse(projected.get("item")?.clone(), local)
-                            })
-                            .collect()
+                let thread_id = str_field(&self.thread, "id").unwrap_or("").to_owned();
+                // `restoreSnapshotBodies`: only this thread's items carry blanked bodies.
+                let take = |projection: &mut Value, key: &str| match projection.get_mut(key).map(Value::take) {
+                    Some(Value::Array(list)) => list,
+                    _ => Vec::new(),
+                };
+                let mut rows = take(&mut projection, "visibleTurnItems");
+                let mut turn_items = take(&mut projection, "turnItems");
+                {
+                    let bodies = super::history::SnapshotBodies::new(&projection);
+                    for row in &mut rows {
+                        let local = str_field(row, "visibility") == Some("local")
+                            || str_field(row, "sourceThreadId") == Some(thread_id.as_str());
+                        if local && let Some(item) = row.get_mut("item") {
+                            super::history::restore_item_bodies(item, &bodies);
+                        }
+                    }
+                    for item in &mut turn_items {
+                        super::history::restore_item_bodies(item, &bodies);
+                    }
+                }
+                self.items = rows.into_iter().filter_map(TurnItem::from_row).collect();
+                // `turnItems` repeats the local rows (or, `turnItemsOmitLocalVisible`, leaves them
+                // out); what is left are the items kept outside the window.
+                let shown: std::collections::HashSet<&str> =
+                    self.items.iter().filter(|i| i.local).map(|i| i.id.as_str()).collect();
+                self.retained = turn_items
+                    .into_iter()
+                    .filter(|item| str_field(item, "id").is_some_and(|id| !shown.contains(id)))
+                    .filter_map(|item| TurnItem::parse(item, true))
+                    .collect();
+                let messages = take(&mut projection, "messages");
+                self.first_user_message = messages
+                    .iter()
+                    .find(|m| str_field(m, "role") == Some("user"))
+                    .map(opening_fields);
+                self.messages = messages
+                    .into_iter()
+                    .filter_map(|mut m| {
+                        let id = str_field(&m, "id")?.to_owned();
+                        Some((id, m.get_mut("text")?.take()))
                     })
-                    .unwrap_or_default();
+                    .collect();
                 self.runs = list(&projection, "runs", Run::parse);
                 self.requests = list(&projection, "runtimeRequests", RuntimeRequest::parse);
                 self.plans = projection
@@ -192,10 +267,17 @@ impl ThreadDetail {
                 self.loaded = true;
             }
             Some("event") => {
-                if let Some(sequence) = item.get("sequence").and_then(Value::as_u64) {
-                    self.last_sequence = Some(sequence);
+                let sequence = item.get("sequence").and_then(Value::as_u64);
+                // A resumed stream can replay what this projection already holds.
+                if let (Some(sequence), Some(last)) = (sequence, self.last_sequence)
+                    && sequence <= last
+                {
+                    return;
                 }
-                if let Some(event) = item.get("event") {
+                if sequence.is_some() {
+                    self.last_sequence = sequence;
+                }
+                if let Some(event) = item.get_mut("event").map(Value::take) {
                     self.apply_event(event);
                 }
             }
@@ -204,10 +286,11 @@ impl ThreadDetail {
         self.revision += 1;
     }
 
-    fn apply_event(&mut self, event: &Value) {
-        let payload = event.get("payload").cloned().unwrap_or(Value::Null);
-        match str_field(event, "type") {
+    fn apply_event(&mut self, mut event: Value) {
+        let mut payload = event.get_mut("payload").map(Value::take).unwrap_or(Value::Null);
+        match str_field(&event, "type") {
             Some("turn-item.updated") => {
+                super::history::restore_item_bodies(&mut payload, &*self);
                 if let Some(item) = TurnItem::parse(payload, true) {
                     self.upsert_item(item);
                 }
@@ -218,6 +301,15 @@ impl ThreadDetail {
                     return;
                 };
                 let text = payload.get("text").cloned();
+                if let Some(text) = &text {
+                    self.messages.insert(message_id.to_owned(), text.clone());
+                }
+                let first = self.first_user_message.as_ref().and_then(|m| str_field(m, "id"));
+                if str_field(&payload, "role") == Some("user")
+                    && (first.is_none() || first == Some(message_id))
+                {
+                    self.first_user_message = Some(opening_fields(&payload));
+                }
                 let streaming = payload.get("streaming").cloned();
                 for item in &mut self.items {
                     if item.str("messageId") == Some(message_id)
@@ -295,7 +387,14 @@ impl ThreadDetail {
                 upsert_value(&mut self.entities.checkpoint_scopes, payload)
             }
             Some("checkpoint.captured") => upsert_value(&mut self.entities.checkpoints, payload),
-            Some("subagent.updated") => upsert_value(&mut self.entities.subagents, payload),
+            Some("node.updated") => upsert_value(&mut self.entities.nodes, payload),
+            Some("subagent.updated") => {
+                let previous = str_field(&payload, "id").and_then(|id| {
+                    self.entities.subagents.iter().rev().find(|s| str_field(s, "id") == Some(id)).cloned()
+                });
+                super::history::restore_subagent_bodies(&mut payload, previous.as_ref());
+                upsert_value(&mut self.entities.subagents, payload)
+            }
             Some("context-transfer.created" | "context-transfer.updated") => {
                 upsert_value(&mut self.entities.context_transfers, payload)
             }
@@ -310,10 +409,34 @@ impl ThreadDetail {
     }
 
     /// New rows go before the first later local row by `(ordinal, id)`, as the client reducer does.
-    fn upsert_item(&mut self, item: TurnItem) {
-        if let Some(existing) = self.items.iter_mut().find(|i| i.id == item.id) {
-            *existing = item;
+    /// On a bounded window, an item it never held that sits below the window is older history,
+    /// which a page brings (`shouldDropMissingPartialTurnItem`).
+    fn upsert_item(&mut self, mut item: TurnItem) {
+        let partial = self.history.partial();
+        let held = self.items.iter().position(|i| i.id == item.id);
+        let retained = held
+            .is_none()
+            .then(|| self.retained.iter().position(|i| i.id == item.id))
+            .flatten();
+        if let Some(index) = retained {
+            keep_deferred_work(&self.retained[index], &mut item);
+        }
+        if held.is_none() && partial && self.below_partial_window(&item) {
+            if let Some(index) = retained {
+                self.retained[index] = item;
+            }
             return;
+        }
+        if partial && self.history.latest_local_turn_ordinal.is_none_or(|w| item.ordinal > w) {
+            self.history.latest_local_turn_ordinal = Some(item.ordinal);
+        }
+        if let Some(index) = held {
+            keep_deferred_work(&self.items[index], &mut item);
+            self.items[index] = item;
+            return;
+        }
+        if let Some(index) = retained {
+            self.retained.remove(index);
         }
         let index = self
             .items
@@ -323,6 +446,44 @@ impl ThreadDetail {
             })
             .unwrap_or(self.items.len());
         self.items.insert(index, item);
+    }
+
+    /// `shouldDropMissingPartialTurnItem` for an item the rows do not hold.
+    fn below_partial_window(&self, item: &TurnItem) -> bool {
+        if let Some(run) = item.run_id.as_deref() {
+            // A queued run keeps the ordinal it got when queued, so a later steer can raise
+            // the watermark past it: items of an unfinished run are new, not unloaded history.
+            if self.runs.iter().any(|r| {
+                r.id == run
+                    && matches!(
+                        r.status.as_str(),
+                        "preparing" | "queued" | "starting" | "running" | "waiting"
+                    )
+            }) {
+                return false;
+            }
+            if self
+                .items
+                .iter()
+                .any(|i| i.local && i.run_id.as_deref() == Some(run) && i.ordinal <= item.ordinal)
+            {
+                return false;
+            }
+        }
+        if self.history.latest_local_turn_ordinal.is_some_and(|w| item.ordinal <= w) {
+            return true;
+        }
+        self.items
+            .iter()
+            .filter(|i| i.local)
+            .map(|i| i.ordinal)
+            .min()
+            .is_some_and(|oldest| item.ordinal < oldest)
+    }
+
+    /// The timeline's items and those the window keeps outside it, for lookups by id or run.
+    pub fn all_items(&self) -> impl DoubleEndedIterator<Item = &TurnItem> {
+        self.retained.iter().chain(&self.items)
     }
 
     pub fn run(&self, id: &str) -> Option<&Run> {
@@ -383,7 +544,7 @@ impl ThreadDetail {
                 } else {
                     "approval_request"
                 };
-                let item = self.items.iter().rev().find(|i| {
+                let item = self.all_items().rev().find(|i| {
                     i.kind == item_kind && i.str("requestId") == Some(request.id.as_str())
                 });
                 PendingRequest { request, item }
@@ -400,6 +561,43 @@ impl ThreadDetail {
     }
 }
 
+/// What a message keeps as the thread's opening: enough for `resolveWorkflowOpening`.
+fn opening_fields(message: &Value) -> Value {
+    let mut fields = serde_json::Map::new();
+    for key in ["id", "role", "text", "workflowScript"] {
+        if let Some(value) = message.get(key) {
+            fields.insert(key.into(), value.clone());
+        }
+    }
+    Value::Object(fields)
+}
+
+/// An update to a collapsed work group's anchor keeps its wire-only cursor.
+fn keep_deferred_work(existing: &TurnItem, item: &mut TurnItem) {
+    if let (Some(deferred), Some(object)) = (existing.raw.get("deferredWork"), item.raw.as_object_mut())
+        && !object.contains_key("deferredWork")
+    {
+        object.insert("deferredWork".into(), deferred.clone());
+    }
+}
+
+impl super::history::Bodies for ThreadDetail {
+    fn message_text(&self, id: &str) -> Option<&Value> {
+        self.messages.get(id)
+    }
+    fn checkpoint_files(&self, id: &str) -> Option<&Value> {
+        self.entities
+            .checkpoints
+            .iter()
+            .rev()
+            .find(|c| str_field(c, "id") == Some(id))
+            .and_then(|c| c.get("files"))
+    }
+    fn subagent(&self, id: &str) -> Option<&Value> {
+        self.entities.subagents.iter().rev().find(|s| str_field(s, "id") == Some(id))
+    }
+}
+
 /// Projection entities kept as the server sends them.
 #[derive(Default, Clone, Debug)]
 pub struct Entities {
@@ -411,6 +609,8 @@ pub struct Entities {
     pub checkpoint_scopes: Vec<Value>,
     pub subagents: Vec<Value>,
     pub context_transfers: Vec<Value>,
+    /// Execution nodes: a provider-native subagent thread's runless root turn is its status.
+    pub nodes: Vec<Value>,
 }
 
 impl Entities {
@@ -431,6 +631,7 @@ impl Entities {
             checkpoint_scopes: list("checkpointScopes"),
             subagents: list("subagents"),
             context_transfers: list("contextTransfers"),
+            nodes: list("nodes"),
         }
     }
 }

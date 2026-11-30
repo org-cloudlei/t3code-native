@@ -2,6 +2,8 @@
 //! `chat/MessagesTimeline.tsx` with its row components.
 
 mod embeds;
+mod history;
+mod workflow;
 
 use super::composer::ComposerView;
 use super::details::{self, DetailsView};
@@ -142,6 +144,12 @@ pub struct ChatView {
     minimap_active: Option<usize>,
     list: ListState,
     rows: Vec<Row>,
+    /// What each row stands for, apart from where its items sit (`history::row_ids`).
+    row_ids: Vec<u64>,
+    /// Loads that page the bounded window.
+    paging: history::Paging,
+    /// The parent a workflow coordinator's thread reads its plan from.
+    opening_parent: Option<workflow::OpeningParent>,
     expanded_entries: HashSet<usize>,
     composer: Entity<ComposerView>,
     details: Option<Entity<DetailsView>>,
@@ -242,7 +250,7 @@ impl ChatView {
             cx.observe(&stores.shell, |this, _, cx| {
                 // The divider and the timeline's end follow the shell, which can land after
                 // the detail.
-                if this.has_divider(cx) != matches!(this.rows.first(), Some(Row::ContextDivider))
+                if this.has_divider(cx) != this.shows_divider()
                     || this.footer_row(cx) != this.rows.last().filter(|r| matches!(r, Row::Footer { .. })).cloned()
                 {
                     this.sync_rows(cx);
@@ -257,6 +265,7 @@ impl ChatView {
             cx.observe(&stores.layout, |_, _, cx| cx.notify()),
             // The draft hero sits on the stash badge (`data-composer-shoulder-tab`).
             cx.observe_global::<super::composer::stash::Stash>(|_, cx| cx.notify()),
+            cx.on_release(|this, cx| this.release_opening_parent(cx)),
         ];
         if let (Some(store), Some(bar)) = (&find_store, &find_bar) {
             subscriptions.push(cx.observe(store, |this, _, cx| this.sync_find(cx)));
@@ -317,6 +326,9 @@ impl ChatView {
                 list
             },
             rows: Vec::new(),
+            row_ids: Vec::new(),
+            paging: Default::default(),
+            opening_parent: None,
             expanded_entries: HashSet::new(),
             composer,
             details,
@@ -394,7 +406,7 @@ impl ChatView {
                 label: if side_chat { "Context from" } else { "Subagent of" },
                 detail: title(parent),
                 icon: if side_chat { Lucide::MessagesSquare } else { Lucide::Bot },
-                open: (!self.embedded).then(|| parent.to_owned()),
+                open: (!self.embedded).then(|| ParentOpen::Thread(parent.to_owned())),
                 action: "Open parent thread",
             });
         }
@@ -409,11 +421,13 @@ impl ChatView {
         };
         if let Some(run) = field("workflowRun") {
             let part = |key: &str| run.get(key).and_then(Value::as_str).unwrap_or("").to_owned();
+            // An agent step leads back to the run, which is where its work is read.
+            let environment_id = run.get("environmentId").and_then(Value::as_str).map(str::to_owned);
             return Some(ParentLink {
                 label: "Step of the workflow run",
                 detail: format!("{} · {}", part("workflow"), part("step")),
                 icon: Lucide::Bot,
-                open: None,
+                open: Some(ParentOpen::Run { environment_id, run_id: part("runId") }),
                 action: "Open run",
             });
         }
@@ -437,13 +451,22 @@ impl ChatView {
         })
     }
 
+    /// The parent thread's divider leads the rows (after the history control).
+    fn shows_divider(&self) -> bool {
+        self.rows.iter().take(2).any(|r| matches!(r, Row::ContextDivider))
+    }
+
     /// Re-measures only rows that changed, so streaming a reply does not lay out the thread.
     fn sync_rows(&mut self, cx: &mut Context<Self>) {
+        self.sync_opening_parent(cx);
         let mut rows = Vec::new();
+        // `listHeader`: the history control, then the divider that stands in for the top fade.
+        rows.extend(self.history_row(cx));
         if self.has_divider(cx) {
             rows.push(Row::ContextDivider);
         }
         rows.extend(self.thread.read(cx).rows.iter().cloned());
+        self.mark_work_errors(&mut rows);
         self.sync_worktree(cx);
         if let Some((row, after)) = self.worktree_row(&rows, cx) {
             rows.insert(after, row);
@@ -457,7 +480,10 @@ impl ChatView {
             }
         }
         rows.extend(self.footer_row(cx));
-        if rows.len() != self.rows.len() || self.rows.is_empty() {
+        let ids = history::row_ids(&rows, &self.thread.read(cx).detail);
+        if !self.rows.is_empty() && self.prepend_rows(&rows, &ids) {
+            // Older rows arrived above the ones in view; `prepend_rows` spliced them in.
+        } else if rows.len() != self.rows.len() || self.rows.is_empty() {
             let reset = self.rows.is_empty()
                 || rows.len() < self.rows.len()
                 || self.rows.iter().zip(&rows).any(|(a, b)| a != b);
@@ -496,6 +522,8 @@ impl ChatView {
             }
         }
         self.rows = rows;
+        self.row_ids = ids;
+        self.load_deferred_work(cx);
         // Streamed text changes none of what rewinding reads, so a token skips this.
         let detail = &self.thread.read(cx).detail;
         let entities = &detail.entities;
@@ -698,7 +726,7 @@ impl ChatView {
 
     /// The list's top padding, which `ListState::bounds_for_item` leaves out of a row's top.
     fn list_top_padding(&self) -> Pixels {
-        if matches!(self.rows.first(), Some(Row::ContextDivider)) {
+        if self.shows_divider() {
             px(0.)
         } else {
             px(TOP_FADE)
@@ -737,8 +765,10 @@ impl ChatView {
             return;
         }
         let detail = self.thread.read(cx).detail.clone();
-        // A fold opening for the match, or history the snapshot has not delivered yet.
+        // A fold opening for the match, or history the window has not loaded yet.
         let Some(row) = self.find_row(&active.entry_id, &detail) else {
+            let entry = active.entry_id.clone();
+            self.find_in_history(&key, &entry, cx);
             return;
         };
         let viewport = self.list.viewport_bounds();
@@ -1143,10 +1173,21 @@ impl ChatView {
         let thread_id = self.thread.read(cx).thread_id.clone().unwrap_or_default();
         match row {
             Row::ContextDivider => self.render_context_divider(cx),
+            Row::History { loading, error } => self.render_history(loading, error, cx),
             Row::User { item, agent } => {
                 let Some(turn) = detail.items.get(item) else {
                     return div().into_any_element();
                 };
+                // `UserMessageContent`: the message a workflow's thread opens with is its plan.
+                if let Some(opening) = self
+                    .workflow_opening(cx)
+                    .filter(|o| turn.str("messageId") == Some(o.message_id.as_str()))
+                {
+                    let preamble = tl::lifecycle::user_preamble(turn, cx);
+                    let find = self.find_marks(turn, cx);
+                    let block = tl::workflow::opening_block(&self.timeline_ctx(cx), &opening, find, cx);
+                    return Self::lane(v_flex().children(preamble).child(block), 16.);
+                }
                 let text = turn.text().to_owned();
                 if agent {
                     let chip = h_flex().justify_end().child(
@@ -1496,47 +1537,56 @@ impl ChatView {
                 label,
                 expanded,
                 at_ms,
+                deferred,
+                work_error,
             } => {
-                // `TurnFoldTimelineRow`: a `px-1` button under a hairline, `pt-1 pb-2`.
+                // `TurnFoldTimelineRow`: a `px-1` button under a hairline, `pt-1 pb-2`, and the
+                // skeleton while the work it opened loads.
                 let foreground = theme.foreground;
-                let fold = h_flex()
-                    .id(SharedString::from(format!("fold-{run_id}")))
+                let label = if work_error {
+                    format!("{label} · Couldn't load work. Click to retry.")
+                } else {
+                    label
+                };
+                let loading = expanded && !deferred.is_empty() && !work_error;
+                let view = cx.entity().downgrade();
+                let fold = v_flex()
                     .pt_1()
                     .pb_2()
                     .pr_0p5()
-                    .gap_1()
                     .border_b_1()
                     .border_color(theme.border.opacity(0.6))
                     .child(
                         h_flex()
-                            .px_1()
+                            .id(SharedString::from(format!("fold-{run_id}")))
                             .gap_1()
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .tw_sm()
-                            .line_height(relative(1.625))
-                            .text_color(theme.muted_foreground)
-                            .hover(move |f| f.text_color(foreground))
-                            .child(label)
                             .child(
-                                lucide(if expanded {
-                                    Lucide::ChevronDown
-                                } else {
-                                    Lucide::ChevronRight
-                                })
-                                .size(px(14.)),
-                            ),
+                                h_flex()
+                                    .px_1()
+                                    .gap_1()
+                                    .rounded(px(6.))
+                                    .cursor_pointer()
+                                    .tw_sm()
+                                    .line_height(relative(1.625))
+                                    .text_color(theme.muted_foreground)
+                                    .hover(move |f| f.text_color(foreground))
+                                    .child(label)
+                                    .child(
+                                        lucide(if expanded {
+                                            Lucide::ChevronDown
+                                        } else {
+                                            Lucide::ChevronRight
+                                        })
+                                        .size(px(14.)),
+                                    ),
+                            )
+                            .child(div().flex_1())
+                            .when(expanded, |f| f.child(div().tw_xs().child(short_time(at_ms))))
+                            .on_click(move |_, _, cx: &mut App| {
+                                let _ = view.update(cx, |this, cx| this.click_fold(&run_id, expanded, cx));
+                            }),
                     )
-                    .child(div().flex_1())
-                    .when(expanded, |f| {
-                        f.child(div().tw_xs().child(short_time(at_ms)))
-                    })
-                    .on_click(move |_, _, cx: &mut App| {
-                        let stores = Stores::get(cx);
-                        stores
-                            .thread
-                            .update(cx, |store, cx| store.toggle_fold(&run_id, cx));
-                    });
+                    .when(loading, |f| f.child(Self::work_skeleton(cx)));
                 Self::lane(fold, 6.)
             }
         }
@@ -1782,11 +1832,19 @@ impl ChatView {
         let mut divider = tl::Divider::new("open-parent-thread", link.label)
             .icon(link.icon)
             .detail(tl::Detail::Text(link.detail));
-        if let Some(parent) = link.open {
-            let stores = self.stores.clone();
-            divider = divider.action(link.action, move |_, cx| {
-                stores.navigate(Route::Thread(parent.clone()), cx)
-            });
+        match link.open {
+            Some(ParentOpen::Thread(parent)) => {
+                let stores = self.stores.clone();
+                divider = divider.action(link.action, move |_, cx| {
+                    stores.navigate(Route::Thread(parent.clone()), cx)
+                });
+            }
+            Some(ParentOpen::Run { environment_id, run_id }) => {
+                divider = divider.action(link.action, move |_, cx| {
+                    super::pages::workflows::open_run(environment_id.clone(), &run_id, cx)
+                });
+            }
+            None => {}
         }
         Self::lane(div().pt_2().child(divider.render(cx)), 0.)
     }
@@ -2740,7 +2798,7 @@ impl Render for ChatView {
             )
         }));
         // The divider stands in for the header-height fade (`listHeaderLeadingContent`).
-        let divider = matches!(self.rows.first(), Some(Row::ContextDivider));
+        let divider = self.shows_divider();
         // `MessagesTimeline`: the list runs under the composer, which floats over its end, and
         // starts below a header-height fade (`topbar-scroll-fade`).
         let timeline = self.render_empty_state(cx).unwrap_or_else(|| {
@@ -2927,9 +2985,15 @@ struct ParentLink {
     label: &'static str,
     detail: String,
     icon: Lucide,
-    /// The parent to open, when it opens from here.
-    open: Option<String>,
+    /// What the divider's action opens, when it opens something from here.
+    open: Option<ParentOpen>,
     action: &'static str,
+}
+
+enum ParentOpen {
+    Thread(String),
+    /// The workflow run the thread is a step of, on its environment.
+    Run { environment_id: Option<String>, run_id: String },
 }
 
 /// What "Edit from here" targets depend on: items, the latest run, checkpoints and the
