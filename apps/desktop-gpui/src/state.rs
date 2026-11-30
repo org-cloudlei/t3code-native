@@ -184,60 +184,35 @@ impl Nav {
 
 pub use crate::model::toast::{Toast, ToastId, ToastKind};
 
-/// The open folder's diff (`review.getDiffPreview`), shared by the details card and the
-/// right panel. Refetched when the folder's VCS status changes.
+/// The open folder's branch changes (`review.getDiffPreview`, metadata only), for the details
+/// card's totals. Refetched when the folder's VCS status changes. The Diff panel reads its own
+/// selection and patches (`ui::diff`).
 #[derive(Default)]
 pub struct DiffStore {
     pub cwd: Option<String>,
     pub preview: Option<crate::model::diff::DiffPreview>,
-    pub full: bool,
     pub loading: bool,
-    pub expanded: std::collections::HashSet<String>,
-    /// The Diff toolbar's whitespace toggle; the web hides whitespace changes by default.
-    pub show_whitespace: bool,
-    /// The scope menu's "Uncommitted" (`working-tree`) instead of "Changes" (`branch-range`).
-    pub uncommitted: bool,
     status: Option<Value>,
     request: u64,
 }
 
 impl DiffStore {
-    /// Fetches again when the folder, its status, or the needed detail changed.
+    /// Fetches again when the folder or its status changed.
     pub fn sync(
         &mut self,
         cwd: Option<String>,
         status: Option<Value>,
-        full: bool,
+        _full: bool,
         cx: &mut Context<Self>,
     ) {
-        let changed = cwd != self.cwd || status != self.status || (full && !self.full);
-        if !changed {
+        if cwd == self.cwd && status == self.status {
             return;
         }
         if cwd != self.cwd {
             self.preview = None;
-            self.expanded.clear();
         }
         self.cwd = cwd;
         self.status = status;
-        self.full = full;
-        self.fetch(cx);
-    }
-
-    /// The scope and whitespace toggles read the folder again.
-    pub fn set_options(&mut self, uncommitted: bool, show_whitespace: bool, cx: &mut Context<Self>) {
-        if (uncommitted, show_whitespace) == (self.uncommitted, self.show_whitespace) {
-            return;
-        }
-        if uncommitted != self.uncommitted {
-            self.preview = None;
-        }
-        self.uncommitted = uncommitted;
-        self.show_whitespace = show_whitespace;
-        self.fetch(cx);
-    }
-
-    pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.fetch(cx);
     }
 
@@ -246,26 +221,19 @@ impl DiffStore {
         self.loading = true;
         self.request += 1;
         let request = self.request;
-        let source = if self.uncommitted {
-            "working-tree"
-        } else {
-            "branch-range"
-        };
-        let mut input = serde_json::json!({
+        let input = serde_json::json!({
             "cwd": cwd,
-            "ignoreWhitespace": !self.show_whitespace,
-            "sourceKind": source,
+            "ignoreWhitespace": true,
+            "sourceKind": "branch-range",
+            "metadataOnly": true,
         });
-        if !self.full {
-            input["metadataOnly"] = serde_json::json!(true);
-        }
         let reply = Stores::get(cx)
             .client
             .call_with_reply("review.getDiffPreview", input);
         cx.spawn(async move |this, cx| {
             let result = reply.recv().await;
             let _ = this.update(cx, |store, cx| {
-                // Only the newest request lands; an older one would undo a toggle.
+                // Only the newest request lands.
                 if store.request != request {
                     return;
                 }
@@ -277,31 +245,6 @@ impl DiffStore {
             });
         })
         .detach();
-        cx.notify();
-    }
-
-    pub fn toggle(&mut self, path: &str, cx: &mut Context<Self>) {
-        if !self.expanded.remove(path) {
-            self.expanded.insert(path.to_owned());
-        }
-        cx.notify();
-    }
-
-    /// `allDiffFilesCollapsed`.
-    pub fn all_collapsed(&self) -> bool {
-        self.preview
-            .as_ref()
-            .is_none_or(|p| p.files.iter().all(|f| !self.expanded.contains(&f.path)))
-    }
-
-    /// `toggleDiffFileCollapse`: expands every file while all are collapsed, else collapses all.
-    pub fn toggle_all(&mut self, cx: &mut Context<Self>) {
-        if self.all_collapsed() {
-            let files = self.preview.iter().flat_map(|p| p.files.iter());
-            self.expanded = files.map(|f| f.path.clone()).collect();
-        } else {
-            self.expanded.clear();
-        }
         cx.notify();
     }
 }

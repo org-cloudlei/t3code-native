@@ -981,6 +981,7 @@ impl Render for Workspace {
             })
             .children(details::overlay::views(cx))
             .children(settings::theme_editor::views(cx))
+            .children(right_panel::search::views(window, cx))
             .child(self.toasts.clone())
     }
 }

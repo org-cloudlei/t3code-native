@@ -515,6 +515,19 @@ impl PaletteView {
                 super::thread_find::open_shown(cx);
             }
             Action::ThemeEditor => super::settings::theme_editor::toggle(window, cx),
+            Action::FilePicker | Action::ProjectSearch => {
+                let mode = if matches!(action, Action::FilePicker) {
+                    super::right_panel::search::Mode::Files
+                } else {
+                    super::right_panel::search::Mode::Content
+                };
+                super::right_panel::search::toggle(
+                    mode,
+                    Some(super::keys::back_to_palette()),
+                    window,
+                    cx,
+                );
+            }
             Action::Unavailable(feature) => stores.notify_error(
                 format!("{feature} not available in the native desktop client yet."),
                 cx,

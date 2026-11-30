@@ -60,9 +60,12 @@ Debian and Ubuntu, `alsa-lib-devel` on Fedora), as Zed's do. The app version com
   its pull requests and issues, git actions, changes, repositories, servers, automations,
   lineage and side chats, agent tasks, usage limits, context window, machine load; choosing and
   reordering what it shows) and the terminal drawer on the server PTYs.
-- **Right panel:** tabs saved per thread, Files and read-only file tabs, Diff, terminals, side
-  chats, the thread's pull request and linked items, Browser tabs in the platform web view, and
-  Device setup.
+- **Right panel:** tabs saved per thread (dragged to reorder, closed ones reopened), Files and
+  file tabs (an editor that saves as it types, read-only and large files, and previews of
+  images, PDFs, fonts, notebooks and ZIP, TAR and gzip archives, with their passwords), Diff
+  (branch changes against any ref, uncommitted changes, commits and turns, large changes read
+  file by file), terminals, side chats, the thread's pull request and linked items, Browser tabs
+  in the platform web view, and Device setup; the file picker and project content search.
 - **Pages:** Pull requests and Issues with their detail panels (summary, timeline, code, checks,
   merge and the other actions, comments), Usage, and the Welcome page with first-run setup.
 - **App:** the command palette, every Settings pane, the server's keybindings (custom bindings,
@@ -87,8 +90,10 @@ Debian and Ubuntu, `alsa-lib-devel` on Fedora), as Zed's do. The app version com
   source licenses, source control accounts and tokens, issue trackers, project settings pages,
   SnapShots, the voice dictionary and models; custom theme CSS, interface size, contrast and
   chat width are saved but not applied.
-- **Files:** PDF, Office, EPUB and font previews, editing files; turn diffs and comparison refs
-  in the Diff panel, dragging tabs to reorder.
+- **Files:** Word, Excel, PowerPoint, OpenDocument, RTF, EPUB and SQLite previews, WOFF2 fonts,
+  rendered Markdown, Mermaid, HTML and CSV views of a file, notebook HTML outputs, searching
+  inside a PDF, line comments on a file, playing video and audio (they open outside the app);
+  the Diff panel's tool-call diffs and its pickers for a thread's tracked repositories.
 - **Everything else:** keyboard navigation inside the sidebar list, the Workflows page, the
   notification badge on Linux and Windows, auto-update and installers, and translations.
 

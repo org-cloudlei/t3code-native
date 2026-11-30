@@ -165,9 +165,15 @@ pub enum Surface {
         vertical: bool,
     },
     Files,
+    /// `file:<path>`; a link to a line asks the viewer to reveal it (`revealLine`), each request
+    /// counted so the same line can be asked for again.
     #[serde(rename_all = "camelCase")]
     File {
         relative_path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reveal_line: Option<u32>,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        reveal_request: u32,
     },
     Diff,
     /// `pull-request:<project>:<host>:<repository>:<number>`: one pull request's detail. The
@@ -224,7 +230,7 @@ impl Surface {
             } => format!("browser:{tab_id}"),
             Surface::Terminal { resource_id, .. } => format!("terminal:{resource_id}"),
             Surface::Files => "files".into(),
-            Surface::File { relative_path } => format!("file:{relative_path}"),
+            Surface::File { relative_path, .. } => format!("file:{relative_path}"),
             Surface::Diff => "diff".into(),
             Surface::PullRequest { number: 0, .. } => "pull-request".into(),
             Surface::PullRequest {
@@ -298,7 +304,7 @@ impl Surface {
                 active_terminal_id, ..
             } => terminal_label(active_terminal_id),
             Surface::Files => "Files".into(),
-            Surface::File { relative_path } => relative_path
+            Surface::File { relative_path, .. } => relative_path
                 .rsplit(['/', '\\'])
                 .next()
                 .unwrap_or(relative_path)
@@ -320,6 +326,10 @@ impl Surface {
             Surface::Thread { .. } => "Side chat".into(),
         }
     }
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// `ThreadRightPanelState`, plus the width the web keeps under `t3code:preview-panel-width:<thread>`.
@@ -380,22 +390,61 @@ impl PanelState {
 
     /// `openFile`: a file tab replaces the standalone explorer, which the viewer carries.
     pub fn open_file(&mut self, relative_path: &str) {
+        self.open_file_at(relative_path, None);
+    }
+
+    /// `openFile(…, revealLine)`: the tab, asked to bring `line` into view when there is one.
+    pub fn open_file_at(&mut self, relative_path: &str, line: Option<u32>) {
         if relative_path == "." {
             self.open(Launcher::Files);
             return;
         }
         let path = relative_path.trim_end_matches('/');
         let path = if path.is_empty() { relative_path } else { path };
-        let surface = Surface::File {
-            relative_path: path.to_owned(),
-        };
-        let id = surface.id();
+        let id = format!("file:{path}");
         self.surfaces.retain(|s| *s != Surface::Files);
-        if self.index(&id).is_none() {
-            self.surfaces.push(surface);
+        match self.surfaces.iter_mut().find(|s| s.id() == id) {
+            Some(Surface::File {
+                reveal_line,
+                reveal_request,
+                ..
+            }) => {
+                if line.is_some() {
+                    *reveal_line = line;
+                    *reveal_request += 1;
+                }
+            }
+            Some(_) => {}
+            None => self.surfaces.push(Surface::File {
+                relative_path: path.to_owned(),
+                reveal_line: line,
+                reveal_request: u32::from(line.is_some()),
+            }),
         }
         self.is_open = true;
         self.active_surface_id = Some(id);
+    }
+
+    /// `moveSurfaces`: the dragged tabs land before the target, or after it when they came from
+    /// its left.
+    pub fn move_surfaces(&mut self, ids: &[String], target: &str) {
+        if ids.iter().any(|id| id == target) {
+            return;
+        }
+        let first = self.surfaces.iter().position(|s| ids.contains(&s.id()));
+        let target_index = self.index(target);
+        let (Some(first), Some(target_index)) = (first, target_index) else {
+            return;
+        };
+        let (moving, mut rest): (Vec<Surface>, Vec<Surface>) = std::mem::take(&mut self.surfaces)
+            .into_iter()
+            .partition(|s| ids.contains(&s.id()));
+        let insert = rest
+            .iter()
+            .position(|s| s.id() == target)
+            .map_or(rest.len(), |i| i + usize::from(first < target_index));
+        rest.splice(insert..insert, moving);
+        self.surfaces = rest;
     }
 
     /// `openBrowser`: a session's tab, which takes the place of the `browser:new` placeholder.
@@ -550,6 +599,62 @@ impl PanelState {
     }
 }
 
+/// One closed tab (`ClosedViewEntry`): its panel's key and surface, and for a browser tab the
+/// page it showed and its profile (`PreviewSessionSnapshot`), which a new session reopens.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClosedTab {
+    pub key: String,
+    pub surface: Surface,
+    pub url: Option<String>,
+    pub profile: Option<String>,
+}
+
+/// `useClosedViewStore`: the tabs closed most recently, newest first. Terminal tabs are not
+/// kept: their sessions end with the tab.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ClosedTabs {
+    entries: Vec<ClosedTab>,
+}
+
+/// The entries the web keeps.
+const CLOSED_TABS_LIMIT: usize = 20;
+
+impl ClosedTabs {
+    /// `remember`: newest first, replacing an older entry for the same tab.
+    pub fn remember(&mut self, tab: ClosedTab) {
+        if matches!(tab.surface, Surface::Terminal { .. }) {
+            return;
+        }
+        let id = tab.surface.id();
+        self.entries
+            .retain(|entry| !(entry.key == tab.key && entry.surface.id() == id));
+        self.entries.insert(0, tab);
+        self.entries.truncate(CLOSED_TABS_LIMIT);
+    }
+
+    /// `planNextReopen`: the newest tab whose owner still exists and whose panel does not show
+    /// it already. Entries passed over on the way are dropped, as the web drops them.
+    pub fn take_next(
+        &mut self,
+        owner_exists: impl Fn(&str) -> bool,
+        panel: impl Fn(&str) -> Option<PanelState>,
+    ) -> Option<ClosedTab> {
+        while !self.entries.is_empty() {
+            let tab = self.entries.remove(0);
+            if !owner_exists(&tab.key) {
+                continue;
+            }
+            let open = panel(&tab.key).is_some_and(|panel| {
+                panel.is_open && panel.surfaces.iter().any(|s| s.id() == tab.surface.id())
+            });
+            if !open {
+                return Some(tab);
+            }
+        }
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -683,6 +788,70 @@ mod tests {
         let old: PanelState =
             serde_json::from_str(r#"{"isOpen":true,"surfaces":[{"kind":"side-chat"}]}"#).unwrap();
         assert_eq!(old.surfaces, [Surface::Thread { thread_id: String::new() }]);
+    }
+
+    #[test]
+    fn dragged_tabs_land_beside_their_target() {
+        let mut state = PanelState::default();
+        state.open(Launcher::Files);
+        state.open(Launcher::Diff);
+        state.open_terminal("term-2");
+        state.open(Launcher::LinkedItems);
+        state.move_surfaces(&["files".into()], "terminal:term-2");
+        assert_eq!(ids(&state), ["diff", "terminal:term-2", "files", "pull-requests"]);
+        state.move_surfaces(&["pull-requests".into()], "diff");
+        assert_eq!(ids(&state), ["pull-requests", "diff", "terminal:term-2", "files"]);
+        state.move_surfaces(&["diff".into()], "diff");
+        assert_eq!(ids(&state), ["pull-requests", "diff", "terminal:term-2", "files"]);
+    }
+
+    #[test]
+    fn file_links_ask_the_tab_to_reveal_their_line() {
+        let mut state = PanelState::default();
+        state.open_file_at("src/a.ts", Some(12));
+        state.open_file_at("src/a.ts", Some(12));
+        assert_eq!(
+            state.surfaces,
+            [Surface::File {
+                relative_path: "src/a.ts".into(),
+                reveal_line: Some(12),
+                reveal_request: 2,
+            }]
+        );
+        // A plain open keeps the last request.
+        state.open_file("src/a.ts");
+        assert!(matches!(state.surfaces[0], Surface::File { reveal_request: 2, .. }));
+        let old: PanelState = serde_json::from_str(
+            r#"{"isOpen":true,"surfaces":[{"kind":"file","relativePath":"a.ts"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(old.surfaces[0].id(), "file:a.ts");
+    }
+
+    #[test]
+    fn reopening_skips_tabs_that_are_open_or_whose_thread_is_gone() {
+        let tab = |key: &str, surface: Surface| ClosedTab {
+            key: key.into(),
+            surface,
+            url: None,
+            profile: None,
+        };
+        let mut closed = ClosedTabs::default();
+        closed.remember(tab("t1", Surface::Diff));
+        closed.remember(tab("gone", Surface::Files));
+        closed.remember(tab("t1", Surface::terminal("term-1")));
+        closed.remember(tab("t1", Surface::LinkedItems));
+        closed.remember(tab("t1", Surface::Diff));
+        let mut showing = PanelState::default();
+        showing.open(Launcher::LinkedItems);
+        let next = closed.take_next(
+            |key| key != "gone",
+            |_| Some(showing.clone()),
+        );
+        assert_eq!(next, Some(tab("t1", Surface::Diff)));
+        // Linked items were open, and the gone thread's tab is dropped on the way.
+        assert_eq!(closed.take_next(|key| key != "gone", |_| Some(showing.clone())), None);
+        assert_eq!(closed, ClosedTabs::default());
     }
 
     #[test]

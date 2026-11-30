@@ -529,7 +529,7 @@ pub fn start_with(local: bool, default: EnvId) -> ClientHandle {
         events_tx: event_tx,
         runtime,
         routing: Arc::new(RwLock::new(routing)),
-        http: reqwest::Client::new(),
+        http: server_http(),
         pinned: None,
         live: true,
     }
@@ -559,7 +559,7 @@ pub fn fake(
         events_tx,
         runtime: runtime_rx.recv().expect("runtime"),
         routing: Arc::new(RwLock::new(routing)),
-        http: reqwest::Client::new(),
+        http: server_http(),
         pinned: None,
         live: false,
     }
@@ -628,7 +628,7 @@ struct Durable {
 /// The primary: restarts the session with capped backoff; the server is restarted only when it
 /// exits.
 async fn supervise(commands: async_channel::Receiver<Command>, events: Emitter) {
-    let http = reqwest::Client::new();
+    let http = server_http();
     let mut durable = Durable::default();
     let mut backend: Option<backend::Backend> = None;
     let mut delay = Duration::from_millis(250);
@@ -1345,6 +1345,13 @@ pub async fn pair(
         enabled: true,
         descriptor: Some(descriptor),
     })
+}
+
+/// The HTTP client for T3 Code servers. Like the Electron app's Node `fetch`, it ignores the
+/// environment's proxy variables, which would otherwise route even the bundled server's loopback
+/// traffic through a proxy.
+pub fn server_http() -> reqwest::Client {
+    reqwest::Client::builder().no_proxy().build().unwrap_or_default()
 }
 
 pub fn new_id() -> String {

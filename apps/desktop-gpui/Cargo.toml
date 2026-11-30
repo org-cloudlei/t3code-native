@@ -11,6 +11,12 @@ path = "src/main.rs"
 
 [dependencies]
 gpui-kit = { version = "0.11.0", features = ["tree-sitter-languages"] }
+# WOFF fonts, gzip and ZIP archives in file previews; the version GPUI's PNG decoder builds.
+flate2 = "1"
+# PDF previews: a pure-Rust PDF rasterizer, so no PDFium library ships per platform.
+hayro = "0.9"
+# The file editor hands its edits to gpui-kit's tree-sitter highlighter; the version it builds.
+tree-sitter = "0.26"
 tokio = { version = "1", features = [
   "rt-multi-thread",
   "macros",

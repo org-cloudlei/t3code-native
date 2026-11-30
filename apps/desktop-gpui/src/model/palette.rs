@@ -216,6 +216,9 @@ pub enum Action {
     FindInThread,
     /// `toggleThemeEditorForTheme`.
     ThemeEditor,
+    /// `openChildSearch("files" | "content")`: the file picker or the content search.
+    FilePicker,
+    ProjectSearch,
     /// A feature this client does not have yet; running it says so.
     Unavailable(&'static str),
 }
@@ -1391,7 +1394,7 @@ pub fn build(input: &Input) -> Catalog {
             "action:open-file-picker",
             "Go to file",
             Lucide::FileSearch,
-            unavailable("The file picker is"),
+            Action::FilePicker,
         )
         .terms(&[
             "go to file",
@@ -1407,7 +1410,7 @@ pub fn build(input: &Input) -> Catalog {
             "action:search-project-contents",
             "Search project contents",
             Lucide::TextSearch,
-            unavailable("Project content search is"),
+            Action::ProjectSearch,
         )
         .terms(&[
             "search project",

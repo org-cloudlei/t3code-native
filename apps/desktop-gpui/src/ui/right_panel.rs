@@ -6,8 +6,11 @@
 
 pub mod browser;
 pub mod device;
+pub mod editor;
 pub mod files;
 pub mod linked_items;
+pub mod preview;
+pub mod search;
 pub mod side_chat;
 pub mod surfaces;
 pub mod webview;
@@ -23,7 +26,8 @@ use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -232,6 +236,112 @@ pub fn launch(stores: &Stores, launcher: Launcher, window: &mut Window, cx: &mut
     update(stores, &key, cx, |panel| panel.open(launcher));
 }
 
+/// The tabs closed this session, for `view.reopenClosed`.
+#[derive(Default)]
+struct Closed(model::ClosedTabs);
+
+impl Global for Closed {}
+
+/// `remember` for each closing tab; a browser tab keeps the page it showed.
+fn remember_closed(key: &str, surfaces: &[Surface], cx: &mut App) {
+    let pages: Vec<(Option<String>, Option<String>)> = surfaces
+        .iter()
+        .map(|surface| match surface {
+            Surface::Browser {
+                tab_id: Some(tab_id),
+            } => cx
+                .try_global::<browser::Global_>()
+                .map(|store| store.0.read(cx).reopen_target(&(key.to_owned(), tab_id.clone())))
+                .unwrap_or_default(),
+            _ => (None, None),
+        })
+        .collect();
+    let closed = &mut cx.default_global::<Closed>().0;
+    for (surface, (url, profile)) in surfaces.iter().zip(pages) {
+        closed.remember(model::ClosedTab {
+            key: key.to_owned(),
+            surface: surface.clone(),
+            url,
+            profile,
+        });
+    }
+}
+
+/// The route that shows a panel key's panel.
+fn route_for_key(key: &str) -> Option<Route> {
+    if key == crate::state::PULL_REQUESTS_PANEL {
+        return Some(Route::Page(Page::PullRequests));
+    }
+    if key == crate::state::ISSUES_PANEL {
+        return Some(Route::Page(Page::Issues));
+    }
+    if let Some(project) = key.strip_prefix("draft:") {
+        return Some(Route::Draft {
+            project_id: (!project.is_empty()).then(|| project.to_owned()),
+        });
+    }
+    (!key.is_empty()).then(|| Route::Thread(key.to_owned()))
+}
+
+/// `view.reopenClosed`: the newest closed tab whose thread is still there comes back, and the
+/// app goes to that thread. False when there is nothing to reopen.
+pub fn reopen_closed(stores: &Stores, cx: &mut App) -> bool {
+    let Some(mut closed) = cx.try_global::<Closed>().map(|c| c.0.clone()) else {
+        return false;
+    };
+    let next = {
+        let shell = &stores.shell.read(cx).shell;
+        let layout = stores.layout.read(cx);
+        closed.take_next(
+            |key| match route_for_key(key) {
+                Some(Route::Thread(id)) => shell.thread(&id).is_some(),
+                Some(Route::Draft { project_id }) => project_id
+                    .as_deref()
+                    .map_or(shell.default_project().is_some(), |id| shell.project(id).is_some()),
+                Some(_) => true,
+                None => false,
+            },
+            |key| layout.panel(key).cloned(),
+        )
+    };
+    cx.set_global(Closed(closed));
+    let Some(tab) = next else { return false };
+    if let Some(route) = route_for_key(&tab.key)
+        && stores.nav.read(cx).view().panel_key() != tab.key
+    {
+        stores.navigate(route, cx);
+    }
+    let key = tab.key.clone();
+    match tab.surface {
+        Surface::Browser { .. } => match route_for_key(&key) {
+            Some(Route::Thread(thread_id)) => {
+                let store = browser::store(cx);
+                store.update(cx, |store, cx| {
+                    store.open_tab(&thread_id, tab.url, tab.profile, cx)
+                });
+            }
+            _ => update(stores, &key, cx, |panel| {
+                panel.upsert(Surface::Browser { tab_id: None })
+            }),
+        },
+        Surface::File {
+            relative_path,
+            reveal_line,
+            ..
+        } => update(stores, &key, cx, |panel| {
+            panel.open_file_at(&relative_path, reveal_line)
+        }),
+        Surface::Device {
+            target: Some(target),
+        } => update(stores, &key, cx, |panel| panel.open_device(target)),
+        Surface::Thread { thread_id } => {
+            update(stores, &key, cx, |panel| panel.open_thread(&thread_id))
+        }
+        surface => update(stores, &key, cx, |panel| panel.upsert(surface)),
+    }
+    true
+}
+
 /// `useRightPanelSurfaceClose`: terminal tabs ask first (unless Settings turned that off) and
 /// end their sessions; the rest close at once.
 pub fn close_surfaces(
@@ -262,6 +372,7 @@ pub fn close_surfaces(
         let terminal_ids = terminal_ids.clone();
         let closing = surfaces.clone();
         move |cx: &mut App| {
+            remember_closed(&key, &closing, cx);
             update(&stores, &key, cx, |panel| panel.close(&ids));
             browser::close(&key, &tabs, cx);
             for terminal_id in &terminal_ids {
@@ -630,6 +741,44 @@ struct Resize {
     key: String,
 }
 
+/// `PointerSensor` `activationConstraint: { distance: 6 }`.
+const TAB_DRAG_DISTANCE: f32 = 6.;
+
+/// A tab pressed for `SortableTabList`: it follows the pointer along the strip once it moved
+/// past the activation distance.
+struct TabDrag {
+    key: String,
+    id: String,
+    start: Point<Pixels>,
+    dx: f32,
+    active: bool,
+}
+
+/// Where the dragged tab sits and which tab it is over (`closestCenter`), from the tabs'
+/// positions in the last frame.
+struct DragLayout {
+    active: usize,
+    over: usize,
+    stride: f32,
+    dx: f32,
+}
+
+impl DragLayout {
+    /// `horizontalListSortingStrategy`: the tabs between the dragged one and its target make
+    /// room for it.
+    fn shift(&self, index: usize) -> f32 {
+        if index == self.active {
+            self.dx
+        } else if self.active < self.over && index > self.active && index <= self.over {
+            -self.stride
+        } else if self.over < self.active && index >= self.over && index < self.active {
+            self.stride
+        } else {
+            0.
+        }
+    }
+}
+
 pub struct RightPanelView {
     stores: Stores,
     surfaces: surfaces::Surfaces,
@@ -640,10 +789,17 @@ pub struct RightPanelView {
     menu_highlight: Option<usize>,
     /// The add menu's "Browser" submenu of profiles, and the picker's profile menu.
     profile_submenu: bool,
+    /// The pointer is over that submenu.
+    in_profiles: Rc<Cell<bool>>,
     picker_profiles: MenuState,
     picker_focus: FocusHandle,
     picker_highlight: Option<usize>,
     resize: Option<Resize>,
+    tab_drag: Option<TabDrag>,
+    /// Each tab's bounds as the last frame laid them out, by surface id.
+    tab_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
+    /// A drag ended on the tab it started on; its click must not activate it.
+    suppress_click: bool,
     /// The active tab last rendered, to scroll a newly active tab into view.
     shown: Option<(String, Option<String>)>,
     /// The panel key that was open, so a panel opening on the picker can take the keyboard.
@@ -684,10 +840,14 @@ impl RightPanelView {
             menu_focus: cx.focus_handle(),
             menu_highlight: None,
             profile_submenu: false,
+            in_profiles: Rc::default(),
             picker_profiles: MenuState::default(),
             picker_focus: cx.focus_handle(),
             picker_highlight: None,
             resize: None,
+            tab_drag: None,
+            tab_bounds: Rc::default(),
+            suppress_click: false,
             shown: None,
             open_key: None,
             focus_picker: false,
@@ -750,6 +910,7 @@ impl RightPanelView {
     fn launch(&mut self, launcher: Launcher, window: &mut Window, cx: &mut Context<Self>) {
         self.menu.dismiss();
         self.profile_submenu = false;
+        self.in_profiles.set(false);
         self.picker_profiles.dismiss();
         self.picker_highlight = None;
         self.focus_panel = true;
@@ -761,6 +922,7 @@ impl RightPanelView {
     fn launch_browser(&mut self, profile: String, cx: &mut Context<Self>) {
         self.menu.dismiss();
         self.profile_submenu = false;
+        self.in_profiles.set(false);
         self.picker_profiles.dismiss();
         self.focus_panel = true;
         browser::add(&self.stores, Some(profile), cx);
@@ -790,6 +952,7 @@ impl RightPanelView {
             .children(rows)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_tab(
         &self,
         key: &str,
@@ -797,11 +960,17 @@ impl RightPanelView {
         index: usize,
         active: bool,
         count: usize,
+        shift: f32,
+        pending: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let id = surface.id();
         let title = self.title(key, surface, cx);
+        let dragging = self
+            .tab_drag
+            .as_ref()
+            .is_some_and(|drag| drag.active && drag.id == id);
         let group: SharedString = format!("panel-tab-{id}").into();
         let (fg, muted, accent) = (theme.foreground, theme.muted_foreground, theme.accent);
         let icon_slot = |hidden_on_hover: bool, child: AnyElement| {
@@ -834,6 +1003,19 @@ impl RightPanelView {
             .cursor_pointer()
             .hover(move |s| s.bg(theme.muted))
             .child(icon_slot(true, surface_icon(&self.stores, key, surface, cx)))
+            // The file's unsaved edits (`pending`): a dot on the icon's corner.
+            .when(pending, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .right(px(-2.))
+                        .bottom(px(-2.))
+                        .size(px(6.))
+                        .rounded_full()
+                        .bg(fg)
+                        .group_hover(group.clone(), |s| s.invisible()),
+                )
+            })
             .child(icon_slot(
                 false,
                 lucide(Lucide::X).size(px(12.)).into_any_element(),
@@ -848,9 +1030,12 @@ impl RightPanelView {
                     cx,
                 )
             });
-        let activate_stores = self.stores.clone();
         let activate_key = key.to_owned();
         let activate_id = id.clone();
+        let drag_key = key.to_owned();
+        let drag_id = id.clone();
+        let measured = self.tab_bounds.clone();
+        let measured_id = id.clone();
         let aux_stores = self.stores.clone();
         let aux_key = key.to_owned();
         let aux_surface = surface.clone();
@@ -860,6 +1045,8 @@ impl RightPanelView {
         let tab = h_flex()
             .id(group.clone())
             .group(group.clone())
+            .relative()
+            .when(shift != 0., |d| d.left(px(shift)))
             .h(px(24.))
             .max_w(px(144.))
             .flex_none()
@@ -870,7 +1057,7 @@ impl RightPanelView {
             .cursor_pointer()
             .tw_xs()
             .map(|d| {
-                if active {
+                if active || dragging {
                     d.bg(accent).text_color(fg)
                 } else {
                     let hover = accent.opacity(0.6);
@@ -888,12 +1075,38 @@ impl RightPanelView {
                     .tooltip(tip(title.clone()))
                     .child(title.clone()),
             )
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        measured.borrow_mut().insert(measured_id.clone(), bounds);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .block_mouse_except_scroll()
-            .on_click(move |_, _, cx| {
-                update(&activate_stores, &activate_key, cx, |panel| {
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    this.tab_drag = Some(TabDrag {
+                        key: drag_key.clone(),
+                        id: drag_id.clone(),
+                        start: event.position,
+                        dx: 0.,
+                        active: false,
+                    });
+                    cx.notify();
+                }),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if std::mem::take(&mut this.suppress_click) {
+                    return;
+                }
+                update(&this.stores, &activate_key, cx, |panel| {
                     panel.activate(&activate_id)
                 })
-            })
+            }))
             .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
                 cx.stop_propagation();
                 close_surfaces(&aux_stores, &aux_key, vec![aux_surface.clone()], window, cx)
@@ -941,7 +1154,7 @@ impl RightPanelView {
         let index = panel.surfaces.iter().position(|s| s.id() == id);
         let closing: Vec<Surface> = match action {
             TabAction::CopyPath => {
-                if let Surface::File { relative_path } = surface {
+                if let Surface::File { relative_path, .. } = surface {
                     cx.write_to_clipboard(ClipboardItem::new_string(relative_path.clone()));
                 }
                 return;
@@ -1035,6 +1248,7 @@ impl RightPanelView {
                                 let submenu = launcher == Launcher::Browser;
                                 if *hovered && this.profile_submenu != submenu {
                                     this.profile_submenu = submenu;
+                                    this.in_profiles.set(false);
                                     cx.notify();
                                 }
                             }))
@@ -1065,20 +1279,32 @@ impl RightPanelView {
                     }))
                     .children(rows)
                     .when(self.profile_submenu, |d| {
+                        let pointer = self.in_profiles.clone();
                         d.child(
                             div()
                                 .absolute()
                                 .top(px(0.))
                                 .left(relative(1.))
                                 .ml_1()
-                                .child(self.render_profiles("add-browser-profiles", cx)),
+                                .child(
+                                    self.render_profiles("add-browser-profiles", cx)
+                                        .occlude()
+                                        .on_hover(move |hovered, _, _| pointer.set(*hovered)),
+                                ),
                         )
                     }),
-                move |_, cx| {
-                    let _ = view.update(cx, |this, cx| {
-                        this.menu.dismiss();
-                        cx.notify();
-                    });
+                {
+                    // The submenu sits outside the menu's box; a press on it is not outside.
+                    let inside = self.in_profiles.clone();
+                    move |_, cx| {
+                        if inside.get() {
+                            return;
+                        }
+                        let _ = view.update(cx, |this, cx| {
+                            this.menu.dismiss();
+                            cx.notify();
+                        });
+                    }
                 },
             )
         });
@@ -1392,6 +1618,125 @@ impl RightPanelView {
         }
     }
 
+    /// The dragged tab's place and target, once it moved past the activation distance.
+    fn drag_layout(&self, key: &str, surfaces: &[Surface]) -> Option<DragLayout> {
+        let drag = self.tab_drag.as_ref().filter(|d| d.active && d.key == key)?;
+        let bounds = self.tab_bounds.borrow();
+        let rects: Vec<Bounds<Pixels>> = surfaces
+            .iter()
+            .map(|s| bounds.get(&s.id()).copied())
+            .collect::<Option<_>>()?;
+        let active = surfaces.iter().position(|s| s.id() == drag.id)?;
+        let rect = rects[active];
+        // `restrictToFirstScrollableAncestor`: the tab stays inside the strip.
+        let strip = self.tabs.bounds();
+        let dx = drag
+            .dx
+            .max(f32::from(strip.left() - rect.left()))
+            .min(f32::from(strip.right() - rect.right()).max(0.));
+        let center = f32::from(rect.center().x) + dx;
+        let over = rects
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                let a = (f32::from(a.center().x) - center).abs();
+                let b = (f32::from(b.center().x) - center).abs();
+                a.total_cmp(&b)
+            })
+            .map_or(active, |(index, _)| index);
+        // Neighbors move by the tab's width and the strip's gap.
+        let gap = rects
+            .get(active + 1)
+            .map(|next| f32::from(next.left() - rect.right()))
+            .or_else(|| active.checked_sub(1).map(|i| f32::from(rect.left() - rects[i].right())))
+            .unwrap_or(4.);
+        Some(DragLayout {
+            active,
+            over,
+            stride: f32::from(rect.size.width) + gap,
+            dx,
+        })
+    }
+
+    /// Window-wide pointer listeners while a tab is pressed.
+    fn render_tab_drag(&self, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.entity().downgrade();
+        let dragging = self.tab_drag.as_ref().is_some_and(|d| d.active);
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                if dragging {
+                    window.set_window_cursor_style(CursorStyle::PointingHand);
+                }
+                let moved = view.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Bubble {
+                        return;
+                    }
+                    let _ = moved.update(cx, |this, cx| {
+                        let Some(drag) = this.tab_drag.as_mut() else {
+                            return;
+                        };
+                        if !event.dragging() {
+                            this.tab_drag = None;
+                            cx.notify();
+                            return;
+                        }
+                        let delta = event.position - drag.start;
+                        if !drag.active
+                            && f32::from(delta.x).hypot(f32::from(delta.y)) >= TAB_DRAG_DISTANCE
+                        {
+                            drag.active = true;
+                        }
+                        if drag.active {
+                            drag.dx = f32::from(delta.x);
+                            cx.notify();
+                        }
+                    });
+                });
+                let released = view.clone();
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        let _ = released.update(cx, |this, cx| this.end_tab_drag(cx));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full()
+        .into_any_element()
+    }
+
+    /// `handleDragEnd`: the tab moves to where it was dropped.
+    fn end_tab_drag(&mut self, cx: &mut Context<Self>) {
+        let Some(drag) = self.tab_drag.as_ref() else {
+            return;
+        };
+        if !drag.active {
+            self.tab_drag = None;
+            return;
+        }
+        let (key, id) = (drag.key.clone(), drag.id.clone());
+        let panel = state(&self.stores, &key, cx);
+        let layout = self.drag_layout(&key, &panel.surfaces);
+        self.tab_drag = None;
+        if let Some(layout) = layout
+            && layout.over != layout.active
+            && let Some(target) = panel.surfaces.get(layout.over).map(Surface::id)
+        {
+            update(&self.stores, &key, cx, |panel| {
+                panel.move_surfaces(std::slice::from_ref(&id), &target)
+            });
+        }
+        // This release runs before the tab's own click handler, which it must not activate.
+        self.suppress_click = true;
+        let view = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let _ = view.update(cx, |this, _| this.suppress_click = false);
+        });
+        cx.notify();
+    }
+
     /// The bar keeps its own toggles in the sheet, which sits below the window's controls.
     fn render_sheet_controls(&self, cx: &mut Context<Self>) -> AnyElement {
         let [terminal, right] = terminal_and_panel_toggles(&self.stores, cx);
@@ -1465,7 +1810,7 @@ pub fn launcher_icon(launcher: Launcher) -> gpui_kit::component::Icon {
 /// `SurfaceIcon`: 12px, the file's own icon for a file tab and the page's for a browser tab.
 fn surface_icon(stores: &Stores, key: &str, surface: &Surface, cx: &App) -> AnyElement {
     let launcher = match surface {
-        Surface::File { relative_path } => {
+        Surface::File { relative_path, .. } => {
             return super::file_icon::file_icon_sized(relative_path, false, 12., cx);
         }
         Surface::Thread { thread_id } => return side_chat::tab_icon(stores, thread_id, cx),
@@ -1525,13 +1870,22 @@ impl Render for RightPanelView {
 
         let overflow = self.overflow.get();
         let count = panel.surfaces.len();
+        let drag = self.drag_layout(&key, &panel.surfaces);
+        let cwd = surfaces::SurfaceContext::resolve(&self.stores, cx).cwd;
         let tabs: Vec<AnyElement> = panel
             .surfaces
             .iter()
             .enumerate()
             .map(|(index, surface)| {
                 let is_active = active_id.as_deref() == Some(surface.id().as_str());
-                self.render_tab(&key, surface, index, is_active, count, cx)
+                let shift = drag.as_ref().map_or(0., |drag| drag.shift(index));
+                let pending = match (surface, &cwd) {
+                    (Surface::File { relative_path, .. }, Some(cwd)) => {
+                        self.surfaces.file_pending(cwd, relative_path, cx)
+                    }
+                    _ => false,
+                };
+                self.render_tab(&key, surface, index, is_active, count, shift, pending, cx)
             })
             .collect();
         let can_add = Launcher::ALL.iter().any(|l| available.get(*l));
@@ -1611,6 +1965,7 @@ impl Render for RightPanelView {
                 d.child(self.render_resize(width, &key, cx))
             })
             .when(self.resize.is_some(), |d| d.child(self.render_drag(cx)))
+            .when(self.tab_drag.is_some(), |d| d.child(self.render_tab_drag(cx)))
             .children(setup)
             .into_any_element()
     }

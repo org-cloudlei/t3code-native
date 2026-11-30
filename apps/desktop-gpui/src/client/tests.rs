@@ -188,6 +188,19 @@ fn saved(fake: &Fake, id: &str, token: &str) -> SavedEnvironment {
     }
 }
 
+/// The next client event, or a failure once `deadline` passes with none.
+fn next_event(client: &ClientHandle, deadline: std::time::Instant, waiting_for: &str) -> (EnvId, Event) {
+    let left = deadline.saturating_duration_since(std::time::Instant::now());
+    let timer = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    timer
+        .block_on(async { tokio::time::timeout(left, client.events.recv()).await })
+        .unwrap_or_else(|_| panic!("no matching event from {waiting_for}"))
+        .expect("client events")
+}
+
 /// Waits for an event from `env` that `pick` accepts.
 fn expect<T>(
     client: &ClientHandle,
@@ -196,12 +209,7 @@ fn expect<T>(
 ) -> T {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
-        assert!(!left.is_zero(), "no matching event from {env}");
-        let (from, event) = client
-            .events
-            .recv_blocking()
-            .expect("client events");
+        let (from, event) = next_event(client, deadline, env);
         if from.as_str() == env
             && let Some(value) = pick(&event)
         {
@@ -210,11 +218,23 @@ fn expect<T>(
     }
 }
 
+/// Waits until every one of `envs` sent an event `pick` accepts, in any order.
+fn expect_each(client: &ClientHandle, envs: &[&str], pick: impl Fn(&Event) -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut missing: Vec<&str> = envs.to_vec();
+    while !missing.is_empty() {
+        let (from, event) = next_event(client, deadline, &missing.join(", "));
+        if pick(&event) {
+            missing.retain(|env| *env != from.as_str());
+        }
+    }
+}
+
 #[test]
 fn pairing_spends_the_code_for_a_saved_route() {
     let rt = runtime();
     let fake = rt.block_on(fake("env-box", "Box", "p", vec![]));
-    let http = reqwest::Client::new();
+    let http = super::server_http();
     let saved = rt
         .block_on(pair(&http, &fake.http_base, "GOODCODE", None))
         .unwrap();
@@ -277,9 +297,7 @@ fn commands_follow_the_environment_that_listed_their_thread() {
     let client = start_with(false, EnvId::new("env-a"));
     client.connect(&saved(&a, "env-a", "tok-1"));
     client.connect(&saved(&b, "env-b", "tok-1"));
-    for env in ["env-a", "env-b"] {
-        expect(&client, env, |e| matches!(e, Event::Shell(_)).then_some(()));
-    }
+    expect_each(&client, &["env-a", "env-b"], |e| matches!(e, Event::Shell(_)));
     let (env_a, env_b) = (EnvId::new("env-a"), EnvId::new("env-b"));
     // Stores records the non-default environments' rows as their shells arrive.
     client.own(&env_b, ["tb".to_owned(), "pb".to_owned()]);

@@ -7,6 +7,7 @@ pub mod change_request;
 pub mod config;
 pub mod device;
 pub mod diff;
+pub mod file_preview;
 pub mod host_pressure;
 pub mod issue_detail;
 pub mod issues;

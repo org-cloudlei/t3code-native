@@ -229,6 +229,11 @@ impl HighlightStyleResolver for Palette {
     }
 }
 
+/// The palette as an editor's style resolver, for the file editor's code colors.
+pub fn resolver(dark: bool) -> std::sync::Arc<dyn HighlightStyleResolver> {
+    std::sync::Arc::new(Palette { dark })
+}
+
 pub type Highlights = Rc<Vec<(Range<usize>, HighlightStyle)>>;
 
 const MAX_HIGHLIGHTED_BYTES: usize = 256 * 1024;

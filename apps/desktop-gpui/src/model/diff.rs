@@ -1,7 +1,10 @@
-//! `review.getDiffPreview` results flattened into display lines for a virtualized list.
+//! `review.getDiffPreview` results flattened into display lines for a virtualized list, and the
+//! Diff panel's choices (`diffPanelStore`): which changes it shows, the thread's turns
+//! (`ThreadCheckpointSummary`), the branch's commits and the comparison targets
+//! (`baseRefChoices.ts`).
 
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Change {
@@ -100,16 +103,69 @@ pub struct DiffPreview {
     /// Unified diff text per file path.
     pub patches: Vec<(String, String)>,
     pub truncated: bool,
+    /// The source's own facts the panel reads (`ReviewDiffPreviewSource`).
+    pub source: SourceInfo,
+}
+
+/// What the Diff panel needs from a `ReviewDiffPreviewSource` beyond its files.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SourceInfo {
+    /// `working-tree`, `branch-range` or `commit`.
+    pub kind: String,
+    pub id: String,
+    pub commit_subject: Option<String>,
+    pub merge_base: Option<String>,
+    /// `patchesDeferred`: the files come without their patches, read one by one.
+    pub deferred: bool,
+    /// `ReviewDiffPreviewResult.incomplete`: untracked files are still being listed.
+    pub incomplete: bool,
+    pub cwd: Option<String>,
+    /// Each file's `previousPath` and raw `changeType`, for reading its patch.
+    pub previous: HashMap<String, (Option<String>, Option<String>)>,
 }
 
 impl DiffPreview {
     /// Reads the branch-range source (the web's "Changes" view), else the first source.
     pub fn parse(result: &Value) -> Option<Self> {
+        Self::parse_kind(result, "branch-range")
+    }
+
+    /// Reads the source of `kind`, else the first source.
+    pub fn parse_kind(result: &Value, kind: &str) -> Option<Self> {
         let sources = result.get("sources")?.as_array()?;
         let source = sources
             .iter()
-            .find(|s| s.get("kind").and_then(Value::as_str) == Some("branch-range"))
+            .find(|s| s.get("kind").and_then(Value::as_str) == Some(kind))
             .or_else(|| sources.first())?;
+        let text = |key: &str| source.get(key).and_then(Value::as_str).map(str::to_owned);
+        let previous = source
+            .get("files")
+            .and_then(Value::as_array)
+            .map(|files| {
+                files
+                    .iter()
+                    .filter_map(|f| {
+                        Some((
+                            f.get("path")?.as_str()?.to_owned(),
+                            (
+                                f.get("previousPath").and_then(Value::as_str).map(str::to_owned),
+                                f.get("changeType").and_then(Value::as_str).map(str::to_owned),
+                            ),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let info = SourceInfo {
+            kind: text("kind").unwrap_or_default(),
+            id: text("id").unwrap_or_default(),
+            commit_subject: text("commitSubject"),
+            merge_base: text("mergeBase"),
+            deferred: source.get("patchesDeferred").and_then(Value::as_bool) == Some(true),
+            incomplete: result.get("incomplete").and_then(Value::as_bool) == Some(true),
+            cwd: result.get("cwd").and_then(Value::as_str).map(str::to_owned),
+            previous,
+        };
         let files = source
             .get("files")
             .and_then(Value::as_array)
@@ -142,7 +198,13 @@ impl DiffPreview {
             files,
             patches: split_patches(diff),
             truncated: source.get("truncated").and_then(Value::as_bool) == Some(true),
+            source: info,
         })
+    }
+
+    /// The patches come file by file (`lazySource`): deferred, or cut short while files list.
+    pub fn lazy(&self) -> bool {
+        (self.source.deferred || self.truncated) && !self.files.is_empty()
     }
 
     /// A pull request's unified patch (`PullRequestDiffResult.patch`) as files with their counts,
@@ -192,6 +254,7 @@ impl DiffPreview {
             files,
             patches: split_patches(patch),
             truncated,
+            source: SourceInfo::default(),
         }
     }
 
@@ -202,13 +265,41 @@ impl DiffPreview {
     }
 
     pub fn lines(&self, expanded: &HashSet<String>) -> Vec<DiffLine> {
+        self.lines_with(expanded, None)
+    }
+
+    /// The lines with each lazily read file's patch (`useReviewFilePatches`) in place of the
+    /// preview's own; a file whose patch has not arrived shows as its header alone.
+    pub fn lines_with(
+        &self,
+        expanded: &HashSet<String>,
+        loaded: Option<&HashMap<String, FilePatch>>,
+    ) -> Vec<DiffLine> {
         let mut lines = Vec::new();
-        if self.truncated {
+        if self.truncated && loaded.is_none() {
             lines.push(DiffLine::Note(
                 "This diff is too large to show in full.".into(),
             ));
         }
         for (index, file) in self.files.iter().enumerate() {
+            let patch = match loaded {
+                Some(loaded) => match loaded.get(&file.path) {
+                    Some(FilePatch::Ready { patch, .. }) => Some(patch.as_str()),
+                    // Still on its way, or failed: the header carries the state.
+                    _ => {
+                        lines.push(DiffLine::File {
+                            index,
+                            expanded: false,
+                        });
+                        continue;
+                    }
+                },
+                None => self
+                    .patches
+                    .iter()
+                    .find(|(path, _)| *path == file.path)
+                    .map(|(_, patch)| patch.as_str()),
+            };
             let open = expanded.contains(&file.path);
             lines.push(DiffLine::File {
                 index,
@@ -217,8 +308,8 @@ impl DiffPreview {
             if !open {
                 continue;
             }
-            match self.patches.iter().find(|(path, _)| *path == file.path) {
-                Some((_, patch)) => {
+            match patch.filter(|patch| !patch.is_empty()) {
+                Some(patch) => {
                     for line in patch.lines() {
                         lines.push(if line.starts_with("@@") {
                             DiffLine::Hunk(line.to_owned())
@@ -236,6 +327,323 @@ impl DiffPreview {
         }
         lines
     }
+}
+
+/// One lazily read file's patch (`fileStates`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum FilePatch {
+    Loading,
+    Ready { patch: String, truncated: bool },
+    Failed,
+}
+
+/// `INITIAL_FILE_COUNT`, and the batch the loading boundary asks for.
+pub const FILE_BATCH: usize = 4;
+
+/// `sortedReviewFiles`: paths in numeric, case-blind order, numbers before letters as
+/// `Intl.Collator(…, { numeric: true, sensitivity: "base" })` puts them.
+pub fn sort_files(files: &mut [FileStat]) {
+    /// Runs of digits by their value (kind 0), and of other characters lowercased (kind 1).
+    fn key(path: &str) -> Vec<(u8, u64, String)> {
+        let mut parts = Vec::new();
+        let mut digits = String::new();
+        let mut text = String::new();
+        for c in path.chars() {
+            if c.is_ascii_digit() {
+                if !text.is_empty() {
+                    parts.push((1, 0, std::mem::take(&mut text)));
+                }
+                digits.push(c);
+            } else {
+                if !digits.is_empty() {
+                    parts.push((0, digits.parse().unwrap_or(0), String::new()));
+                    digits.clear();
+                }
+                text.extend(c.to_lowercase());
+            }
+        }
+        if !text.is_empty() {
+            parts.push((1, 0, text));
+        }
+        if !digits.is_empty() {
+            parts.push((0, digits.parse().unwrap_or(0), String::new()));
+        }
+        parts
+    }
+    files.sort_by_cached_key(|file| key(&file.path));
+}
+
+/// `CHECKPOINT_DIFF_TRUNCATED_MARKER`.
+pub const TRUNCATED_MARKER: &str = "\n\n[truncated]";
+
+/// What the Diff panel shows (`DiffPanelSelection`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Selection {
+    /// "Changes": the branch against its base (`Automatic` when `None`).
+    Branch { base: Option<String> },
+    /// "Uncommitted": the working tree.
+    Unstaged,
+    /// One of the branch's commits.
+    Commit { sha: String, base: Option<String> },
+    /// A turn's checkpoint diff.
+    Turn { run_id: String },
+}
+
+impl Default for Selection {
+    fn default() -> Self {
+        Selection::Branch { base: None }
+    }
+}
+
+impl Selection {
+    pub fn is_git(&self) -> bool {
+        !matches!(self, Selection::Turn { .. })
+    }
+
+    /// The comparison target the branch scopes keep (`branchBaseRefByThreadKey`).
+    pub fn base(&self) -> Option<&str> {
+        match self {
+            Selection::Branch { base } | Selection::Commit { base, .. } => base.as_deref(),
+            _ => None,
+        }
+    }
+}
+
+/// A completed turn's checkpoint (`ThreadCheckpointSummary`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TurnSummary {
+    pub run_id: String,
+    pub turn_count: u64,
+    pub completed_at: String,
+}
+
+/// `deriveThreadCheckpointSummaries`, newest turn first (`orderedTurnDiffSummaries`).
+pub fn turn_summaries(checkpoints: &[Value]) -> Vec<TurnSummary> {
+    let mut turns: Vec<TurnSummary> = checkpoints
+        .iter()
+        .filter_map(|checkpoint| {
+            Some(TurnSummary {
+                run_id: checkpoint.get("runId")?.as_str()?.to_owned(),
+                turn_count: checkpoint.get("appRunOrdinal")?.as_u64()?,
+                completed_at: checkpoint
+                    .get("capturedAt")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            })
+        })
+        .collect();
+    turns.sort_by(|a, b| {
+        b.turn_count
+            .cmp(&a.turn_count)
+            .then_with(|| b.completed_at.cmp(&a.completed_at))
+    });
+    // One summary per run: the newest checkpoint of a turn stands for it.
+    let mut seen = HashSet::new();
+    turns.retain(|turn| seen.insert(turn.run_id.clone()));
+    turns
+}
+
+/// One of the branch's commits (`ReviewBranchCommitsResult`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Commit {
+    pub sha: String,
+    pub subject: String,
+    pub committed_at: String,
+}
+
+pub fn parse_commits(value: &Value) -> (Vec<Commit>, bool) {
+    let commits = value
+        .get("commits")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|c| {
+                    Some(Commit {
+                        sha: c.get("sha")?.as_str()?.to_owned(),
+                        subject: c.get("subject")?.as_str()?.to_owned(),
+                        committed_at: c
+                            .get("committedAt")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    (
+        commits,
+        value.get("truncated").and_then(Value::as_bool) == Some(true),
+    )
+}
+
+/// A `VcsRef` as the comparison picker reads it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ref {
+    pub name: String,
+    pub remote_name: Option<String>,
+}
+
+impl Ref {
+    pub fn parse(value: &Value) -> Option<Self> {
+        Some(Self {
+            name: value.get("name")?.as_str()?.to_owned(),
+            remote_name: value
+                .get("remoteName")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        })
+    }
+
+    /// `remoteBranchName`: `origin/main` is `main`.
+    fn branch(&self) -> &str {
+        self.remote_name
+            .as_deref()
+            .and_then(|remote| self.name.strip_prefix(remote)?.strip_prefix('/'))
+            .unwrap_or(&self.name)
+    }
+}
+
+/// A branch the diff can compare against (`BaseRefChoice`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RefChoice {
+    pub id: String,
+    pub label: String,
+    pub local: Option<Ref>,
+    pub remote: Option<Ref>,
+}
+
+/// `buildBaseRefChoices`: each local branch with its remote (origin first), then remotes alone.
+pub fn ref_choices(local: &[Ref], remote: &[Ref]) -> Vec<RefChoice> {
+    let mut unused: Vec<bool> = vec![true; remote.len()];
+    let mut choices: Vec<RefChoice> = local
+        .iter()
+        .map(|local| {
+            let matches: Vec<usize> = (0..remote.len())
+                .filter(|&i| unused[i] && remote[i].branch() == local.name)
+                .collect();
+            let pick = matches
+                .iter()
+                .copied()
+                .find(|&i| remote[i].remote_name.as_deref() == Some("origin"))
+                .or_else(|| matches.first().copied());
+            if let Some(i) = pick {
+                unused[i] = false;
+            }
+            RefChoice {
+                id: format!("local:{}", local.name),
+                label: local.name.clone(),
+                local: Some(local.clone()),
+                remote: pick.map(|i| remote[i].clone()),
+            }
+        })
+        .collect();
+    choices.extend(remote.iter().enumerate().filter(|(i, _)| unused[*i]).map(|(_, r)| {
+        RefChoice {
+            id: format!("remote:{}", r.name),
+            label: r.name.clone(),
+            local: None,
+            remote: Some(r.clone()),
+        }
+    }));
+    choices
+}
+
+/// `filterBaseRefChoices`.
+pub fn filter_choices<'a>(choices: &'a [RefChoice], query: &str) -> Vec<&'a RefChoice> {
+    let query = query.trim().to_lowercase();
+    choices
+        .iter()
+        .filter(|choice| {
+            query.is_empty()
+                || choice.label.to_lowercase().contains(&query)
+                || choice
+                    .local
+                    .as_ref()
+                    .is_some_and(|r| r.name.to_lowercase().contains(&query))
+                || choice
+                    .remote
+                    .as_ref()
+                    .is_some_and(|r| r.name.to_lowercase().contains(&query))
+        })
+        .collect()
+}
+
+/// `MOCK_PREFIX`: `Mock`, `Fixtures`, `stub`… then a separator, a capital or the end.
+fn mock_prefix(name: &str) -> bool {
+    let boundary = |rest: &str| {
+        rest.chars()
+            .next()
+            .is_none_or(|c| matches!(c, '-' | '_' | '.') || c.is_ascii_uppercase())
+    };
+    ["mock", "fixture", "stub", "fake"].iter().any(|word| {
+        let mut chars = name.chars();
+        let Some(first) = chars.next() else {
+            return false;
+        };
+        if first.to_ascii_lowercase() != word.chars().next().unwrap_or(' ') {
+            return false;
+        }
+        let Some(after) = chars.as_str().strip_prefix(&word[1..]) else {
+            return false;
+        };
+        boundary(after) || after.strip_prefix('s').is_some_and(boundary)
+    })
+}
+
+/// `isTestChangedFile`: tests and their mocks, fixtures and snapshots, by their path.
+pub fn is_test_file(path: &str) -> bool {
+    let mut segments: Vec<&str> = path.split('/').collect();
+    let name = segments.pop().unwrap_or("");
+    let dirs: Vec<String> = segments.iter().map(|s| s.to_lowercase()).collect();
+    let lower = name.to_lowercase();
+    let in_dir = |set: &[&str]| dirs.iter().any(|d| set.contains(&d.as_str()));
+    let generated_files = [
+        "bun.lock", "bun.lockb", "cargo.lock", "composer.lock", "deno.lock", "flake.lock",
+        "gemfile.lock", "go.sum", "gradle.lockfile", "mix.lock", "npm-shrinkwrap.json",
+        "package-lock.json", "packages.lock.json", "pipfile.lock", "pnpm-lock.yaml",
+        "podfile.lock", "poetry.lock", "pubspec.lock", "uv.lock", "yarn.lock",
+    ];
+    let generated = generated_files.contains(&lower.as_str())
+        || [".generated.", ".gen."].iter().any(|m| lower.contains(m))
+        || [".g.dart", ".pb.go", ".pb.cc", ".pb.h", ".min.js", ".min.css", ".js.map", ".css.map"]
+            .iter()
+            .any(|e| lower.ends_with(e))
+        || lower.ends_with("_pb2.py")
+        || lower.ends_with("_pb2_grpc.py")
+        || in_dir(&["__generated__", "_generated", "generated"]);
+    if generated {
+        return false;
+    }
+    // `name.ext` with a dotted second-to-last part, as `x.test.ts`.
+    let inner = |words: &[&str]| {
+        let parts: Vec<&str> = lower.split('.').collect();
+        parts.len() >= 3 && words.contains(&parts[parts.len() - 2])
+    };
+    let mock_prefix = mock_prefix(name);
+    if lower.ends_with(".snap")
+        || inner(&["mock", "mocks", "fixture", "fixtures", "stub", "stubs", "fake", "fakes"])
+        || mock_prefix
+        || in_dir(&["__fixtures__", "__mocks__", "__snapshots__", "fakes", "fixture", "fixtures", "mock", "mocks", "stubs", "testdata"])
+    {
+        return true;
+    }
+    let stem_suffix = lower.rsplit_once('.').map(|(stem, _)| stem).unwrap_or("");
+    let class_test = ["java", "kt", "kts", "scala", "groovy", "cs", "php", "swift", "m"]
+        .iter()
+        .any(|ext| {
+            name.strip_suffix(&format!(".{ext}")).is_some_and(|stem| {
+                stem.ends_with("Test") || stem.ends_with("Tests") || stem.ends_with("Spec")
+            })
+        });
+    inner(&["test", "spec", "e2e", "eval", "stories"])
+        || ["_test", "_tests", "_spec"].iter().any(|s| stem_suffix.ends_with(s))
+        || (lower.starts_with("test_") && lower.ends_with(".py"))
+        || lower == "conftest.py"
+        || ((lower.starts_with("vitest.setup.") || lower.starts_with("jest.setup.")) && lower.split('.').count() == 3)
+        || class_test
+        || in_dir(&["__tests__", "__test__", "cypress", "e2e", "evals", "spec", "specs", "test", "tests"])
 }
 
 /// Splits a multi-file unified diff into per-file hunks, keyed by the new path.
@@ -355,6 +763,93 @@ mod tests {
                 context: false
             }
         );
+    }
+
+    #[test]
+    fn lazy_files_show_their_headers_until_their_patches_land() {
+        let mut preview = DiffPreview::from_patch(DIFF, false);
+        preview.source.deferred = true;
+        assert!(preview.lazy());
+        let expanded: HashSet<String> = ["src/a.ts".to_owned(), "README.md".to_owned()].into();
+        let mut loaded = HashMap::new();
+        loaded.insert("src/a.ts".to_owned(), FilePatch::Loading);
+        loaded.insert(
+            "README.md".to_owned(),
+            FilePatch::Ready {
+                patch: "@@ -0,0 +1 @@\n+# demo\n".into(),
+                truncated: false,
+            },
+        );
+        let lines = preview.lines_with(&expanded, Some(&loaded));
+        assert_eq!(
+            lines,
+            [
+                DiffLine::File {
+                    index: 0,
+                    expanded: false
+                },
+                DiffLine::File {
+                    index: 1,
+                    expanded: true
+                },
+                DiffLine::Hunk("@@ -0,0 +1 @@".into()),
+                DiffLine::Added("# demo".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_files_follow_changed_file_kind() {
+        for path in ["src/a.test.ts", "src/__tests__/b.ts", "x_test.go", "FooTest.java", "test_x.py", "__snapshots__/a.snap", "MockClock.ts", "a.fixtures.json", "conftest.py"] {
+            assert!(is_test_file(path), "{path}");
+        }
+        for path in ["src/a.ts", "Latest.java", "Mockup.ts", "pnpm-lock.yaml", "README.md"] {
+            assert!(!is_test_file(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn turns_read_newest_first() {
+        let turns = turn_summaries(&[
+            json!({"runId": "r1", "appRunOrdinal": 1, "capturedAt": "2026-11-30T08:00:00Z"}),
+            json!({"runId": "r2", "appRunOrdinal": 2, "capturedAt": "2026-11-30T09:00:00Z"}),
+            json!({"runId": null, "appRunOrdinal": null}),
+        ]);
+        assert_eq!(turns.iter().map(|t| t.turn_count).collect::<Vec<_>>(), [2, 1]);
+    }
+
+    #[test]
+    fn base_refs_pair_local_branches_with_their_remote() {
+        let r = |name: &str, remote: Option<&str>| Ref {
+            name: name.into(),
+            remote_name: remote.map(str::to_owned),
+        };
+        let choices = ref_choices(
+            &[r("main", None), r("feature", None)],
+            &[
+                r("upstream/main", Some("upstream")),
+                r("origin/main", Some("origin")),
+                r("origin/release", Some("origin")),
+            ],
+        );
+        assert_eq!(choices.len(), 4);
+        assert_eq!(choices[0].remote.as_ref().unwrap().name, "origin/main");
+        assert!(choices[1].remote.is_none());
+        assert_eq!(choices[2].label, "upstream/main");
+        assert_eq!(filter_choices(&choices, "REL").len(), 1);
+        let mut files = vec![
+            FileStat { path: "b10.ts".into(), additions: 0, deletions: 0, change: Change::Modified },
+            FileStat { path: "B2.ts".into(), additions: 0, deletions: 0, change: Change::Modified },
+            FileStat { path: "a.ts".into(), additions: 0, deletions: 0, change: Change::Modified },
+        ];
+        sort_files(&mut files);
+        assert_eq!(files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["a.ts", "B2.ts", "b10.ts"]);
+        let mut numbered = vec![
+            FileStat { path: "a.ts".into(), additions: 0, deletions: 0, change: Change::Modified },
+            FileStat { path: "1.ts".into(), additions: 0, deletions: 0, change: Change::Modified },
+        ];
+        sort_files(&mut numbered);
+        assert_eq!(numbered[0].path, "1.ts");
     }
 
     #[test]

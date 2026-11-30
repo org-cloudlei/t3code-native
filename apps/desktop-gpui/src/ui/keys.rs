@@ -36,7 +36,10 @@ actions!(
         ToggleThemeEditor,
         AppearanceCycle,
         ComposerHost,
-        ComposerCycleHost
+        ComposerCycleHost,
+        ReopenClosed,
+        ToggleFilePicker,
+        ToggleProjectSearch
     ]
 );
 
@@ -144,6 +147,9 @@ fn action_for(command: &str) -> Box<dyn Action> {
         "thread.regenerateTitle" => Box::new(ThreadRegenerateTitle),
         "thread.undo" => Box::new(ThreadUndo),
         "composer.stash" => Box::new(super::composer::stash::StashPrompt),
+        "view.reopenClosed" => Box::new(ReopenClosed),
+        "filePicker.toggle" => Box::new(ToggleFilePicker),
+        "projectSearch.toggle" => Box::new(ToggleProjectSearch),
         other => Box::new(NotPorted {
             command: other.to_owned(),
         }),
@@ -154,9 +160,6 @@ fn action_for(command: &str) -> Box<dyn Action> {
 fn missing_feature(command: &str) -> &'static str {
     match command {
         "workspace.focusNext" | "workspace.focusPrevious" => "Workspace area focus is",
-        "view.reopenClosed" => "Reopening closed tabs is",
-        "filePicker.toggle" => "The file picker is",
-        "projectSearch.toggle" => "Project content search is",
         "composer.dictation" => "Voice input is",
         "composer.effort" | "composer.increaseEffort" | "composer.decreaseEffort" => {
             "The composer's effort control is"
@@ -551,6 +554,18 @@ impl super::Workspace {
                 cx.propagate();
             }
         }))
+        // `ReopenClosedViewShortcut`: nothing to reopen leaves the chord to whatever else has it.
+        .on_action(cx.listener(|this, _: &ReopenClosed, _, cx| {
+            if !super::right_panel::reopen_closed(&this.stores, cx) {
+                cx.propagate();
+            }
+        }))
+        .on_action(cx.listener(|this, _: &ToggleFilePicker, window, cx| {
+            this.toggle_search(super::right_panel::search::Mode::Files, window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &ToggleProjectSearch, window, cx| {
+            this.toggle_search(super::right_panel::search::Mode::Content, window, cx)
+        }))
         .on_action(cx.listener(|this, action: &NotPorted, _, cx| {
             this.stores.notify_error(
                 format!(
@@ -562,10 +577,31 @@ impl super::Workspace {
         }))
     }
 
+    /// `toggleOverlay`: the file picker or content search, in the palette's place.
+    pub(super) fn toggle_search(
+        &mut self,
+        mode: super::right_panel::search::Mode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let from_palette = self.palette_open;
+        if from_palette {
+            self.palette.update(cx, |palette, cx| palette.dismiss(cx));
+            self.palette_open = false;
+        }
+        super::right_panel::search::toggle(mode, from_palette.then(back_to_palette), window, cx);
+        cx.notify();
+    }
+
     /// `thread.jump.N`: the Nth row the sidebar shows.
     fn jump_thread(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
         self.sidebar.update(cx, |sidebar, cx| sidebar.jump(index, cx))
     }
+}
+
+/// A search opened from the palette goes back to it (`escapeLabel` "Back").
+pub(super) fn back_to_palette() -> super::right_panel::search::Back {
+    Rc::new(|window, cx| window.dispatch_action(Box::new(super::TogglePalette), cx))
 }
 
 /// `appearance.cycle`: System, Light, Dark, with the web's brief notice.

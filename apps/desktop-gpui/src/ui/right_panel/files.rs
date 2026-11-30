@@ -1,10 +1,16 @@
 //! The Files surface (`files/FileBrowserPanel.tsx`) and a file tab (`files/FilePreviewPanel.tsx`):
 //! the project's tree from `projects.listEntries`, path search through `projects.searchEntries`,
-//! and a read-only view of `projects.readFile` with line numbers and syntax colors. One view per
-//! workspace serves the explorer tab and every file tab, so the tree keeps its folders open.
+//! and the file: an editor for a workspace text file (`EditableFileSurface`, saved as it is
+//! typed), a read-only view of a linked, read-only or larger-than-1 MB one, or the preview its
+//! kind has (`preview`). One view per workspace serves the explorer tab and every file tab, so
+//! the tree keeps its folders open and an unsaved edit outlives its tab.
 
+use super::editor::{self, Next, Save};
+use super::preview::{self, Target};
+use crate::model::file_preview::{self as kinds, Kind};
 use crate::model::right_panel::Surface;
 use crate::state::Stores;
+use gpui_kit::base::input::EditorState;
 use crate::theme;
 use crate::ui::markdown::syntax;
 use crate::ui::widgets::{Typography, lucide, tip};
@@ -137,38 +143,64 @@ fn search_tree(matches: &[Entry]) -> (HashMap<String, Vec<Entry>>, HashSet<Strin
     (children, expanded)
 }
 
-/// A read file, split into lines for the virtualized view.
+/// `LARGE_TEXT_MAX_BYTES`: a file past its first megabyte reads in full up to this.
+const LARGE_TEXT_MAX_BYTES: u64 = 256 * 1024 * 1024;
+
+/// A read file (`ProjectReadFileResult`), split into lines for the virtualized view. Its colors
+/// are worked out the first time a line shows, so an edited file never pays for them.
 struct FileText {
     text: SharedString,
     lines: Vec<Range<usize>>,
-    highlights: syntax::Highlights,
+    lang: SharedString,
+    dark: bool,
+    highlights: std::cell::OnceCell<syntax::Highlights>,
     truncated: bool,
+    byte_length: u64,
+    read_only: bool,
+}
+
+/// Each line's byte range, without its line break.
+fn split_lines(text: &str) -> Vec<Range<usize>> {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    for (index, byte) in text.bytes().enumerate() {
+        if byte == b'\n' {
+            lines.push(start..index);
+            start = index + 1;
+        }
+    }
+    lines.push(start..text.len());
+    lines
 }
 
 impl FileText {
     fn new(path: &str, text: String, truncated: bool, dark: bool) -> Self {
-        let mut lines = Vec::new();
-        let mut start = 0;
-        for (index, byte) in text.bytes().enumerate() {
-            if byte == b'\n' {
-                lines.push(start..index);
-                start = index + 1;
-            }
-        }
-        lines.push(start..text.len());
-        let name = path.rsplit('/').next().unwrap_or(path);
-        let lang: SharedString = name
-            .rsplit_once('.')
-            .map_or(name, |(_, extension)| extension)
-            .to_ascii_lowercase()
-            .into();
-        let highlights = syntax::highlight(&lang, &text, dark);
+        let lines = split_lines(&text);
+        Self::from_lines(path, text, lines, truncated, dark)
+    }
+
+    fn from_lines(
+        path: &str,
+        text: String,
+        lines: Vec<Range<usize>>,
+        truncated: bool,
+        dark: bool,
+    ) -> Self {
         Self {
+            byte_length: text.len() as u64,
             text: text.into(),
             lines,
-            highlights,
+            lang: editor::language(path),
+            dark,
+            highlights: std::cell::OnceCell::new(),
             truncated,
+            read_only: false,
         }
+    }
+
+    fn highlights(&self) -> &syntax::Highlights {
+        self.highlights
+            .get_or_init(|| syntax::highlight(&self.lang, &self.text, self.dark))
     }
 
     /// The line's text and its colors, relative to the line.
@@ -179,10 +211,9 @@ impl FileText {
             .to_owned()
             .into();
         let len = text.len();
-        let first = self
-            .highlights
-            .partition_point(|(r, _)| r.end <= range.start);
-        let styles = self.highlights[first..]
+        let highlights = self.highlights();
+        let first = highlights.partition_point(|(r, _)| r.end <= range.start);
+        let styles = highlights[first..]
             .iter()
             .take_while(|(r, _)| r.start < range.end)
             .filter_map(|(r, style)| {
@@ -195,11 +226,41 @@ impl FileText {
     }
 }
 
+/// Why `projects.readFile` gave no text (`ProjectReadFileError`).
+#[derive(Clone, Debug, PartialEq)]
+struct ReadFailure {
+    message: String,
+    /// `binary_file`: the file shows in the document frame instead.
+    binary: bool,
+    /// `resolvedPath ?? operationPath`.
+    attempted: Option<String>,
+}
+
 enum Contents {
+    Loading,
+    Ready(Rc<FileText>),
+    Failed(ReadFailure),
+}
+
+/// A truncated file read again in full through its asset (`WorkspaceLargeTextPreview`).
+enum Large {
     Loading,
     Ready(Rc<FileText>),
     Failed(String),
 }
+
+/// A file tab's preview for what is not text.
+#[derive(Clone)]
+enum PreviewView {
+    Image(Entity<preview::image::ImagePreview>),
+    Pdf(Entity<preview::pdf::PdfPreview>),
+    Document(Entity<preview::document::DocumentPreview>),
+    /// Video and audio, which this client opens outside the app.
+    Media(Kind),
+}
+
+/// A file's edits started or finished being written; the tab strip shows the dot.
+pub struct PendingChanged;
 
 pub struct FilesView {
     stores: Stores,
@@ -234,8 +295,21 @@ pub struct FilesView {
     status: Option<Value>,
     /// The status changed while no tab showed this workspace.
     stale: bool,
+    /// Editors of the workspace's open text files, made when each first shows.
+    editors: HashMap<String, (Entity<EditorState>, Subscription)>,
+    /// `fileSaveSessions`: each file's write queue, kept until its last edit is written.
+    saves: HashMap<String, Save>,
+    large: HashMap<String, (Large, Option<Task<()>>)>,
+    previews: HashMap<String, PreviewView>,
+    /// The file tab's `revealLine` request still to bring into view, and the last one handled.
+    reveal: Option<(String, u32, u32)>,
+    revealed: HashMap<String, u32>,
+    /// Editors whose file changed on disk while they had no unsaved edits.
+    outdated: HashSet<String>,
     _subscriptions: Vec<Subscription>,
 }
+
+impl EventEmitter<PendingChanged> for FilesView {}
 
 impl FilesView {
     pub fn new(
@@ -298,6 +372,13 @@ impl FilesView {
             editor_menu: super::MenuState::default(),
             status: None,
             stale: false,
+            editors: HashMap::new(),
+            saves: HashMap::new(),
+            large: HashMap::new(),
+            previews: HashMap::new(),
+            reveal: None,
+            revealed: HashMap::new(),
+            outdated: HashSet::new(),
             _subscriptions: subscriptions,
         };
         this.load("", cx);
@@ -319,18 +400,37 @@ impl FilesView {
             panel.is_open.then(|| panel.active().cloned()).flatten()
         });
         let selected = match &active {
-            Some(Surface::File { relative_path }) => Some(relative_path.clone()),
+            Some(Surface::File { relative_path, .. }) => Some(relative_path.clone()),
             _ => None,
         };
+        // `revealLine`: a new request for the shown file brings its line into view.
+        if let Some(Surface::File {
+            relative_path,
+            reveal_line: Some(line),
+            reveal_request,
+        }) = &active
+            && self.revealed.get(relative_path) != Some(reveal_request)
+            && self.reveal.as_ref().is_none_or(|(_, _, r)| r != reveal_request)
+        {
+            self.reveal = Some((relative_path.clone(), *line, *reveal_request));
+            cx.notify();
+        }
         if selected != self.selected {
+            // `useFileSaveSession`'s release: leaving a file writes its edits now.
+            if let Some(previous) = self.selected.take() {
+                self.flush(&previous, cx);
+            }
             self.selected = selected.clone();
             if let Some(path) = selected {
-                self.reveal(&path, cx);
-                self.read(&path, false, cx);
+                self.reveal_in_tree(&path, cx);
+                if kinds::kind(&path).reads_text() {
+                    self.read(&path, false, cx);
+                }
             }
             self.sync_code(cx);
             cx.notify();
         }
+        self.prune(cx);
         let shown = key.map(|key| (key, active.as_ref().map(Surface::id)));
         if shown != self.shown {
             self.focus_search = active == Some(Surface::Files);
@@ -350,6 +450,37 @@ impl FilesView {
                 .as_deref()
                 .is_some_and(|id| id == "files" || id.starts_with("file:"))
         })
+    }
+
+    /// Drops the editors and previews of files no tab holds; unsaved edits are written first.
+    fn prune(&mut self, cx: &mut Context<Self>) {
+        let open: HashSet<String> = self
+            .stores
+            .layout
+            .read(cx)
+            .panels
+            .values()
+            .flat_map(|panel| panel.surfaces.iter())
+            .filter_map(|surface| match surface {
+                Surface::File { relative_path, .. } => Some(relative_path.clone()),
+                _ => None,
+            })
+            .collect();
+        let closed: Vec<String> = self
+            .editors
+            .keys()
+            .chain(self.previews.keys())
+            .chain(self.large.keys())
+            .filter(|path| !open.contains(*path))
+            .cloned()
+            .collect();
+        for path in closed {
+            self.flush(&path, cx);
+            self.editors.remove(&path);
+            self.previews.remove(&path);
+            self.large.remove(&path);
+            self.contents.remove(&path);
+        }
     }
 
     fn load(&mut self, directory: &str, cx: &mut Context<Self>) {
@@ -467,7 +598,7 @@ impl FilesView {
     }
 
     /// Opens the folders above a file so its row shows.
-    fn reveal(&mut self, path: &str, cx: &mut Context<Self>) {
+    fn reveal_in_tree(&mut self, path: &str, cx: &mut Context<Self>) {
         let mut folder = parent_of(path);
         let mut folders = Vec::new();
         while !folder.is_empty() {
@@ -533,20 +664,266 @@ impl FilesView {
                             .to_owned();
                         let truncated =
                             value.get("truncated").and_then(Value::as_bool) == Some(true);
-                        Contents::Ready(Rc::new(FileText::new(&path, text, truncated, dark)))
+                        let mut file = FileText::new(&path, text, truncated, dark);
+                        file.byte_length = value
+                            .get("byteLength")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(file.byte_length);
+                        file.read_only = value.get("readOnly").and_then(Value::as_bool) == Some(true);
+                        Contents::Ready(Rc::new(file))
                     }
-                    Ok(Err(error)) => Contents::Failed(read_error(&error.to_string())),
-                    Err(_) => Contents::Failed("Could not read this file.".into()),
+                    Ok(Err(error)) => Contents::Failed(read_failure(&error)),
+                    Err(_) => Contents::Failed(ReadFailure {
+                        message: "Could not read this file.".into(),
+                        binary: false,
+                        attempted: None,
+                    }),
                 };
-                this.contents.insert(path.clone(), contents);
+                this.received(&path, contents, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// A read landed. Unsaved edits win over it (`getOptimisticProjectFileQueryData`); an editor
+    /// with none takes the file's new contents (`setExternalFile`).
+    fn received(&mut self, path: &str, contents: Contents, cx: &mut Context<Self>) {
+        if self.saves.get(path).is_some_and(Save::pending) {
+            return;
+        }
+        if let Contents::Ready(file) = &contents {
+            if !self.editable(path, file) {
+                self.editors.remove(path);
+            } else if self
+                .editors
+                .get(path)
+                .is_some_and(|(editor, _)| editor.read(cx).value().as_ref() != file.text.as_ref())
+            {
+                // Replacing needs the window; the editor takes it when it next draws.
+                self.outdated.insert(path.to_owned());
+            }
+        }
+        if let Contents::Ready(file) = &contents
+            && file.truncated
+            && !self.large.contains_key(path)
+        {
+            self.load_large(path, cx);
+        }
+        self.contents.insert(path.to_owned(), contents);
+        if self.selected.as_deref() == Some(path) {
+            self.code_path = None;
+            self.sync_code(cx);
+        }
+        cx.notify();
+    }
+
+    /// `mayOpenEditor`: a whole workspace text file that is not read-only.
+    fn editable(&self, path: &str, file: &FileText) -> bool {
+        !file.truncated && !file.read_only && !is_host_path(path)
+    }
+
+    /// The target the file's previews and downloads read through.
+    fn target(&self, path: &str, cx: &App) -> Target {
+        Target {
+            thread_id: super::surfaces::SurfaceContext::resolve(&self.stores, cx).thread_id,
+            cwd: self.cwd.clone(),
+            relative_path: path.to_owned(),
+        }
+    }
+
+    /// `WorkspaceLargeTextPreview`: the whole file, after the first megabyte showed.
+    fn load_large(&mut self, path: &str, cx: &mut Context<Self>) {
+        let reply = preview::fetch::bytes(
+            self.target(path, cx).resource(false, true),
+            LARGE_TEXT_MAX_BYTES,
+            cx,
+        );
+        let path_owned = path.to_owned();
+        let dark = cx.theme().is_dark();
+        let task = cx.spawn(async move |this, cx| {
+            let result = reply.recv().await;
+            let path = path_owned;
+            let decode_path_main = path.clone();
+            let decoded = match result {
+                Ok(Ok(bytes)) => {
+                    cx.background_executor()
+                        .spawn(async move {
+                            String::from_utf8(bytes)
+                                .map(|text| {
+                                    let lines = split_lines(&text);
+                                    (text, lines)
+                                })
+                                .map_err(|_| {
+                                    "This file is not UTF-8 text. Open it in another app to view its contents."
+                                        .to_owned()
+                                })
+                        })
+                        .await
+                }
+                Ok(Err(error)) => Err(error),
+                Err(_) => return,
+            };
+            let _ = this.update(cx, |this, cx| {
+                let state = match decoded {
+                    Ok((text, lines)) => {
+                        Large::Ready(Rc::new(FileText::from_lines(&decode_path_main, text, lines, false, dark)))
+                    }
+                    Err(error) => Large::Failed(error),
+                };
+                this.large.insert(path.clone(), (state, None));
                 if this.selected.as_deref() == Some(path.as_str()) {
                     this.code_path = None;
                     this.sync_code(cx);
                 }
                 cx.notify();
             });
+        });
+        self.large
+            .insert(path.to_owned(), (Large::Loading, Some(task)));
+    }
+
+    /// The editor for an editable file, made the first time it shows.
+    fn editor(
+        &mut self,
+        path: &str,
+        file: &FileText,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<EditorState> {
+        if let Some((editor, _)) = self.editors.get(path) {
+            return editor.clone();
+        }
+        let text = self
+            .saves
+            .get(path)
+            .filter(|save| save.pending())
+            .map_or_else(|| file.text.to_string(), |save| save.latest.clone());
+        let editor = editor::new_editor(path, &text, self.wrap, window, cx);
+        let edited = path.to_owned();
+        let subscription = cx.subscribe(&editor, move |this, editor, event: &InputEvent, cx| {
+            if let InputEvent::Change = event {
+                let value = editor.read(cx).value().to_string();
+                this.edited(&edited, value, cx);
+            }
+        });
+        self.editors
+            .insert(path.to_owned(), (editor.clone(), subscription));
+        editor
+    }
+
+    /// `handleEditChange`: the newest contents, written after the debounce.
+    fn edited(&mut self, path: &str, contents: String, cx: &mut Context<Self>) {
+        let current = match self.saves.get(path) {
+            Some(save) if save.pending() => Some(save.latest.as_str()),
+            _ => match self.contents.get(path) {
+                Some(Contents::Ready(file)) => Some(file.text.as_ref()),
+                _ => None,
+            },
+        };
+        if current == Some(contents.as_str()) {
+            return;
+        }
+        let was_pending = self.is_pending(path);
+        let save = self.saves.entry(path.to_owned()).or_default();
+        save.change(contents);
+        self.schedule(path, editor::SAVE_DEBOUNCE, cx);
+        if !was_pending {
+            cx.emit(PendingChanged);
+        }
+    }
+
+    fn schedule(&mut self, path: &str, delay: Duration, cx: &mut Context<Self>) {
+        let Some(save) = self.saves.get_mut(path) else {
+            return;
+        };
+        let path = path.to_owned();
+        save.timer = Some(cx.spawn(async move |this, cx| {
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
+            }
+            let _ = this.update(cx, |this, cx| this.persist(&path, cx));
+        }));
+    }
+
+    /// `persistLatest`: one `projects.writeFile` at a time, the newest contents last.
+    fn persist(&mut self, path: &str, cx: &mut Context<Self>) {
+        let Some(save) = self.saves.get_mut(path) else {
+            return;
+        };
+        save.timer = None;
+        let (contents, revision) = match save.begin() {
+            Next::Write(contents, revision) => (contents, revision),
+            Next::Busy => return,
+            Next::Settled => {
+                self.saves.remove(path);
+                cx.emit(PendingChanged);
+                cx.notify();
+                return;
+            }
+        };
+        let reply = self.stores.client.call_with_reply(
+            "projects.writeFile",
+            json!({"cwd": self.cwd, "relativePath": path, "contents": contents}),
+        );
+        let path = path.to_owned();
+        let dark = cx.theme().is_dark();
+        cx.spawn(async move |this, cx| {
+            let ok = matches!(reply.recv().await, Ok(Ok(_)));
+            let _ = this.update(cx, |this, cx| {
+                let Some(save) = this.saves.get_mut(&path) else {
+                    return;
+                };
+                let next = save.finish(revision, ok);
+                if ok {
+                    // `confirmProjectFileQueryData`: the written contents are the file's now.
+                    let previous = match this.contents.get(&path) {
+                        Some(Contents::Ready(file)) => Some(file.read_only),
+                        _ => None,
+                    };
+                    let mut file = FileText::new(&path, contents, false, dark);
+                    file.read_only = previous.unwrap_or(false);
+                    this.contents.insert(path.clone(), Contents::Ready(Rc::new(file)));
+                }
+                match next {
+                    Some(delay) => this.schedule(&path, delay, cx),
+                    None if !this.saves.get(&path).is_some_and(Save::pending) => {
+                        this.saves.remove(&path);
+                    }
+                    None => {}
+                }
+                cx.emit(PendingChanged);
+                cx.notify();
+            });
         })
         .detach();
+    }
+
+    /// `flush`: writes a file's edits now instead of after the debounce.
+    fn flush(&mut self, path: &str, cx: &mut Context<Self>) {
+        if let Some(save) = self.saves.get_mut(path)
+            && save.pending()
+        {
+            save.flush();
+            self.persist(path, cx);
+        }
+    }
+
+    /// `pendingSurfaceIds`: the file has edits not written yet.
+    pub fn is_pending(&self, path: &str) -> bool {
+        self.saves.get(path).is_some_and(Save::pending)
+    }
+
+    /// The text the read-only viewer shows: a truncated file's whole text once it arrived.
+    fn shown_text(&self, path: &str) -> Option<Rc<FileText>> {
+        let Some(Contents::Ready(file)) = self.contents.get(path) else {
+            return None;
+        };
+        if file.truncated
+            && let Some((Large::Ready(full), _)) = self.large.get(path)
+        {
+            return Some(full.clone());
+        }
+        Some(file.clone())
     }
 
     /// Resets the code list when another file, or another wrap mode, shows.
@@ -554,13 +931,10 @@ impl FilesView {
         let Some(path) = self.selected.clone() else {
             return;
         };
-        if self.code_path.as_deref() == Some(path.as_str()) {
+        let count = self.shown_text(&path).map_or(0, |file| file.lines.len());
+        if self.code_path.as_deref() == Some(path.as_str()) && self.code.item_count() == count {
             return;
         }
-        let count = match self.contents.get(&path) {
-            Some(Contents::Ready(file)) => file.lines.len(),
-            _ => 0,
-        };
         self.code.reset(count);
         self.code_path = Some(path);
     }
@@ -569,12 +943,27 @@ impl FilesView {
         super::open_file(&self.stores, path, cx);
     }
 
+    /// The file's text as it stands: the editor's, a whole large file's, or the read.
+    fn current_text(&self, path: &str, cx: &App) -> Option<String> {
+        if let Some((editor, _)) = self.editors.get(path) {
+            return Some(editor.read(cx).value().to_string());
+        }
+        let file = self.shown_text(path)?;
+        (!file.truncated).then(|| file.text.to_string())
+    }
+
     fn copy(&mut self, cx: &mut Context<Self>) {
-        let Some(Contents::Ready(file)) = self.selected.as_ref().and_then(|p| self.contents.get(p))
-        else {
+        let Some(path) = self.selected.clone() else {
             return;
         };
-        cx.write_to_clipboard(ClipboardItem::new_string(file.text.to_string()));
+        let Some(text) = self.current_text(&path, cx) else {
+            // `LargeFileActions`: the whole file is still on its way.
+            let toast = crate::state::Toast::error("Could not read file")
+                .description("The file is still loading. Try again in a moment.");
+            self.stores.show_toast(toast, cx);
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.copied = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(2)).await;
             let _ = this.update(cx, |this, cx| {
@@ -585,30 +974,19 @@ impl FilesView {
         cx.notify();
     }
 
-    /// `useFileDownload`: the file's contents to a path the user picks.
+    /// `useFileDownload`: the file to a path the user picks. Text as it stands; anything else,
+    /// or a file too large to hold, from the server.
     fn save(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self.selected.clone() else {
             return;
         };
-        let Some(Contents::Ready(file)) = self.contents.get(&path) else {
-            return;
-        };
-        let text = file.text.clone();
-        let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
-        let directory = dirs::download_dir().unwrap_or_else(std::env::temp_dir);
-        let target = cx.prompt_for_new_path(&directory, Some(&name));
-        let stores = self.stores.clone();
-        cx.spawn(async move |_, cx| {
-            let Ok(Ok(Some(target))) = target.await else {
-                return;
-            };
-            if let Err(error) = std::fs::write(&target, text.as_bytes()) {
-                let toast = crate::state::Toast::error("Could not save file")
-                    .description(error.to_string());
-                cx.update(|cx| stores.show_toast(toast, cx));
+        match self.current_text(&path, cx) {
+            Some(text) => {
+                let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
+                preview::save_as(name, Rc::new(text.into_bytes()), cx);
             }
-        })
-        .detach();
+            None => preview::download(&self.target(&path, cx), cx),
+        }
     }
 
     fn open_in_editor(&self, editor: &str, cx: &mut App) {
@@ -1028,9 +1406,43 @@ impl FilesView {
             .into_any_element()
     }
 
-    /// The file tab's subheader (`FILE_SURFACE_SUBHEADER_CLASS`): breadcrumbs and actions.
+    /// The file tab's subheader (`FILE_SURFACE_SUBHEADER_CLASS`): breadcrumbs and the actions
+    /// the file's kind has.
     fn render_viewer_header(&self, path: &str, cx: &mut Context<Self>) -> AnyElement {
-        let ready = matches!(self.contents.get(path), Some(Contents::Ready(_)));
+        let kind = kinds::kind(path);
+        let ready = match self.contents.get(path) {
+            Some(Contents::Ready(file)) if kind.reads_text() => Some(file.clone()),
+            _ => None,
+        };
+        let binary =
+            matches!(self.contents.get(path), Some(Contents::Failed(f)) if f.binary);
+        let truncated = ready.as_ref().is_some_and(|file| file.truncated);
+        // `showsRawText`, `copyableContents`, `showsLargeText`.
+        let raw = ready.is_some();
+        let copyable = ready
+            .as_ref()
+            .is_some_and(|file| !file.truncated && (!file.text.is_empty() || self.editors.contains_key(path)));
+        // `rendersOwnSave`: PDFs, large text and documents put Save in their own bars.
+        let own_save = kind == Kind::Pdf || kind.is_document() || binary;
+        let host = is_host_path(path);
+        let copy = |cx: &mut Context<Self>| {
+            action(
+                "file-copy",
+                if self.copied.is_some() {
+                    Lucide::Check
+                } else {
+                    Lucide::Copy
+                },
+                None,
+                cx,
+            )
+            .tooltip(tip(if self.copied.is_some() {
+                "Copied"
+            } else {
+                "Copy contents"
+            }))
+            .on_click(cx.listener(|this, _, _, cx| this.copy(cx)))
+        };
         h_flex()
             .h(px(28.))
             .mb_3()
@@ -1039,7 +1451,7 @@ impl FilesView {
             .gap_2()
             .child(self.render_breadcrumbs(path, cx))
             .child(self.render_open_in(cx))
-            .when(ready, |d| {
+            .when(raw, |d| {
                 d.child(
                     action("file-wrap", Lucide::TextWrap, Some(self.wrap), cx)
                         .tooltip(tip(if self.wrap {
@@ -1047,54 +1459,45 @@ impl FilesView {
                         } else {
                             "Enable word wrap"
                         }))
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, window, cx| {
                             this.wrap = !this.wrap;
+                            let wrap = this.wrap;
+                            for (editor, _) in this.editors.values() {
+                                editor.update(cx, |state, cx| state.set_soft_wrap(wrap, window, cx));
+                            }
                             this.code_path = None;
                             this.sync_code(cx);
                             cx.notify();
                         })),
                 )
-                .child(
-                    action(
-                        "file-copy",
-                        if self.copied.is_some() {
-                            Lucide::Check
-                        } else {
-                            Lucide::Copy
-                        },
-                        None,
-                        cx,
-                    )
-                    .tooltip(tip(if self.copied.is_some() {
-                        "Copied"
-                    } else {
-                        "Copy contents"
-                    }))
-                    .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
-                )
-                .child(
+            })
+            .when(copyable || truncated, |d| d.child(copy(cx)))
+            .when(!own_save, |d| {
+                d.child(
                     action("file-save", Lucide::Download, None, cx)
                         .tooltip(tip("Save file"))
                         .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                 )
             })
-            .child(
-                action(
-                    "file-explorer",
-                    Lucide::FolderTree,
-                    Some(self.explorer_open),
-                    cx,
+            .when(!host, |d| {
+                d.child(
+                    action(
+                        "file-explorer",
+                        Lucide::FolderTree,
+                        Some(self.explorer_open),
+                        cx,
+                    )
+                    .tooltip(tip(if self.explorer_open {
+                        "Hide file explorer"
+                    } else {
+                        "Show file explorer"
+                    }))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.explorer_open = !this.explorer_open;
+                        cx.notify();
+                    })),
                 )
-                .tooltip(tip(if self.explorer_open {
-                    "Hide file explorer"
-                } else {
-                    "Show file explorer"
-                }))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.explorer_open = !this.explorer_open;
-                    cx.notify();
-                })),
-            )
+            })
             .into_any_element()
     }
 
@@ -1164,65 +1567,210 @@ impl FilesView {
             .into_any_element()
     }
 
-    fn render_code(&self, path: &str, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let message = |text: String| {
-            div()
-                .p_4()
-                .tw_sm()
-                .text_color(theme.muted_foreground)
-                .child(text)
-                .into_any_element()
-        };
-        match self.contents.get(path) {
-            None | Some(Contents::Loading) => message("Loading file…".into()),
-            Some(Contents::Failed(error)) => message(error.clone()),
-            Some(Contents::Ready(file)) => {
-                let file = file.clone();
-                let digits = file.lines.len().to_string().len().max(2);
-                let gutter = (digits as f32 * CODE_SIZE * 0.6 + 17.).round();
-                let view = cx.entity().downgrade();
-                let path = path.to_owned();
-                let truncated = file.truncated;
-                let lines = list(self.code.clone(), move |index, _, cx| {
-                    let Some(view) = view.upgrade() else {
-                        return div().into_any_element();
-                    };
-                    view.update(cx, |this, cx| {
-                        this.render_line(&path, &file, index, gutter, cx)
-                    })
-                })
-                .flex_1()
-                .min_h_0()
-                .w_full();
-                v_flex()
-                    .relative()
-                    .size_full()
-                    .min_h_0()
-                    .when(truncated, |d| {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .px_3()
-                                .py(px(6.))
-                                .tw_2xs()
-                                .text_color(theme::extra(cx).warning_foreground)
-                                .child("Preview limited to the first 1 MB of this file."),
-                        )
-                    })
-                    .child(div().h(px(8.)).flex_none())
-                    .child(lines)
-                    .child(crate::ui::widgets::scrollbar(
-                        "file-code-scrollbar",
-                        &self.code,
-                        cx,
-                    ))
-                    .into_any_element()
-            }
-        }
+    /// `SourceFilePreview`: the read-only, virtualized lines.
+    fn render_lines(&self, path: &str, file: Rc<FileText>, cx: &mut Context<Self>) -> AnyElement {
+        let digits = file.lines.len().to_string().len().max(2);
+        let gutter = (digits as f32 * CODE_SIZE * 0.6 + 17.).round();
+        let view = cx.entity().downgrade();
+        let path = path.to_owned();
+        let lines = list(self.code.clone(), move |index, _, cx| {
+            let Some(view) = view.upgrade() else {
+                return div().into_any_element();
+            };
+            view.update(cx, |this, cx| this.render_line(&path, &file, index, gutter, cx))
+        })
+        .flex_1()
+        .min_h_0()
+        .w_full();
+        v_flex()
+            .relative()
+            .size_full()
+            .min_h_0()
+            .child(div().h(px(8.)).flex_none())
+            .child(lines)
+            .child(crate::ui::widgets::scrollbar("file-code-scrollbar", &self.code, cx))
+            .into_any_element()
     }
 
-    fn render_viewer(&self, path: &str, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The `readFile` failure (`role="alert"`): the reason, the path tried and the workspace.
+    fn render_failure(&self, path: &str, failure: &ReadFailure, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let mono = theme.mono_font_family.clone();
+        v_flex()
+            .id("file-read-failure")
+            .size_full()
+            .overflow_y_scroll()
+            .child(
+                v_flex()
+                    .my_auto()
+                    .flex_none()
+                    .gap_3()
+                    .px_6()
+                    .py_6()
+                    .items_center()
+                    .text_center()
+                    .tw(12., 19.5)
+                    .child(div().text_color(theme.danger).child(failure.message.clone()))
+                    .when_some(failure.attempted.clone(), |d, attempted| {
+                        d.child(
+                            v_flex()
+                                .text_color(theme.muted_foreground)
+                                .child("Attempted path")
+                                .child(
+                                    div()
+                                        .font_family(mono.clone())
+                                        .text_color(theme.foreground)
+                                        .child(attempted),
+                                ),
+                        )
+                    })
+                    .when(!is_host_path(path), |d| {
+                        d.child(
+                            div()
+                                .text_color(theme.muted_foreground)
+                                .child(format!(
+                                    "Workspace folder: {}. Check the link's path or locate the file in Files.",
+                                    self.cwd
+                                )),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// Video and audio, which this client opens in the system's player.
+    fn render_media(&self, path: &str, kind: Kind, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let target = self.target(path, cx);
+        let client = self.stores.client.clone();
+        let label = if kind == Kind::Video {
+            "Videos play outside this app."
+        } else {
+            "Audio plays outside this app."
+        };
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .px_6()
+            .text_center()
+            .child(
+                lucide(if kind == Kind::Video { Lucide::Video } else { Lucide::Music })
+                    .size(px(24.))
+                    .text_color(theme.muted_foreground),
+            )
+            .child(div().tw_sm().font_weight(FontWeight::MEDIUM).child(target.name()))
+            .child(div().tw(12., 19.5).text_color(theme.muted_foreground).child(label))
+            .child(
+                crate::ui::dialog::button(
+                    "file-media-open",
+                    Some(Lucide::ExternalLink),
+                    "Open",
+                    crate::ui::dialog::Variant::Outline,
+                    cx,
+                )
+                .on_click(move |_, _, cx| {
+                    let (client, resource) = (client.clone(), target.resource(false, false));
+                    cx.spawn(async move |cx| {
+                        if let Ok(url) = preview::fetch::url(&client, &resource).await {
+                            cx.update(|cx| cx.open_url(&url));
+                        }
+                    })
+                    .detach();
+                }),
+            )
+            .into_any_element()
+    }
+
+    /// What the file tab shows under its subheader.
+    fn render_content(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let kind = kinds::kind(path);
+        let binary =
+            matches!(self.contents.get(path), Some(Contents::Failed(f)) if f.binary);
+        if !kind.reads_text() || binary {
+            let target = self.target(path, cx);
+            let view = self
+                .previews
+                .entry(path.to_owned())
+                .or_insert_with(|| match kind {
+                    Kind::Image => PreviewView::Image(cx.new(|_| {
+                        preview::image::ImagePreview::new(
+                            crate::ui::media::store::Source::asset(target.resource(true, false)),
+                            target.name(),
+                            crate::ui::media::is_vector(path),
+                        )
+                    })),
+                    Kind::Pdf => PreviewView::Pdf(cx.new(|cx| preview::pdf::PdfPreview::new(target, cx))),
+                    Kind::Video | Kind::Audio => PreviewView::Media(kind),
+                    _ => PreviewView::Document(cx.new(|cx| {
+                        preview::document::DocumentPreview::new(target, kind, binary, cx)
+                    })),
+                })
+                .clone();
+            return match view {
+                PreviewView::Image(view) => view.into_any_element(),
+                PreviewView::Pdf(view) => view.into_any_element(),
+                PreviewView::Document(view) => view.into_any_element(),
+                PreviewView::Media(kind) => self.render_media(path, kind, cx),
+            };
+        }
+        let file = match self.contents.get(path) {
+            None | Some(Contents::Loading) => return preview::loading(cx),
+            Some(Contents::Failed(failure)) => {
+                let failure = failure.clone();
+                return self.render_failure(path, &failure, cx);
+            }
+            Some(Contents::Ready(file)) => file.clone(),
+        };
+        let reveal = self
+            .reveal
+            .clone()
+            .filter(|(reveal_path, _, _)| reveal_path == path);
+        if self.editable(path, &file) {
+            let editor = self.editor(path, &file, window, cx);
+            if self.outdated.remove(path) {
+                editor::replace(&editor, &file.text, window, cx);
+            }
+            if let Some((_, line, request)) = reveal {
+                editor::reveal(&editor, line, window, cx);
+                self.revealed.insert(path.to_owned(), request);
+                self.reveal = None;
+            }
+            return editor::render(&editor, cx);
+        }
+        if file.truncated
+            && let Some((Large::Failed(error), _)) = self.large.get(path)
+        {
+            let view = cx.entity().downgrade();
+            let retry_path = path.to_owned();
+            return preview::failure(
+                error.clone(),
+                Some(Rc::new(move |cx: &mut App| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.large.remove(&retry_path);
+                        this.load_large(&retry_path, cx);
+                        cx.notify();
+                    });
+                })),
+                cx,
+            );
+        }
+        let shown = self.shown_text(path).unwrap_or(file);
+        if let Some((_, line, request)) = reveal {
+            let row = (line as usize).saturating_sub(1).min(shown.lines.len().saturating_sub(1));
+            self.active_line.insert(path.to_owned(), row);
+            self.code.scroll_to(ListOffset {
+                item_ix: row.saturating_sub(10),
+                offset_in_item: px(0.),
+            });
+            self.revealed.insert(path.to_owned(), request);
+            self.reveal = None;
+        }
+        self.render_lines(path, shown, cx)
+    }
+
+    fn render_viewer(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let row = f32::from(window.viewport_size().width)
             .min(super::inline_width(&self.stores, window, cx).max(1.))
@@ -1274,7 +1822,9 @@ impl FilesView {
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .child(self.render_code(path, cx)),
+                            .flex()
+                            .flex_col()
+                            .child(self.render_content(path, window, cx)),
                     )
                     .when(self.explorer_open, |d| {
                         d.child(
@@ -1337,14 +1887,73 @@ impl FilesView {
     }
 }
 
-/// `readFile` failures in the web's words.
-fn read_error(error: &str) -> String {
-    if error.contains("binary_file") {
-        "This file is binary and cannot be previewed.".into()
-    } else if error.contains("path_not_file") {
-        "This path is not a file.".into()
-    } else {
-        format!("Could not read this file. {error}")
+/// `isHostPath`: an absolute path, which a link can open read-only outside the workspace.
+fn is_host_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    path.starts_with('/')
+        || path.starts_with('\\')
+        || (bytes.len() > 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/'))
+}
+
+/// The `ProjectReadFileError` inside an RPC failure's cause.
+fn find_read_error(value: &Value) -> Option<&Value> {
+    match value {
+        Value::Object(map) => {
+            if map.get("_tag").and_then(Value::as_str) == Some("ProjectReadFileError")
+                || map.contains_key("failure")
+            {
+                return Some(value);
+            }
+            map.values().find_map(find_read_error)
+        }
+        Value::Array(items) => items.iter().find_map(find_read_error),
+        _ => None,
+    }
+}
+
+/// `filePreviewReadErrorMessage`: a `readFile` failure in the web's words.
+fn read_failure(error: &str) -> ReadFailure {
+    let cause = error
+        .find('{')
+        .and_then(|start| serde_json::from_str::<Value>(&error[start..]).ok());
+    let detail = cause.as_ref().and_then(find_read_error);
+    let field = |key: &str| {
+        detail
+            .and_then(|d| d.get(key))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    let failure = field("failure").or_else(|| {
+        [
+            "binary_file",
+            "path_not_file",
+            "workspace_path_outside_root",
+            "resolved_path_outside_root",
+            "operation_failed",
+        ]
+        .into_iter()
+        .find(|code| error.contains(code))
+        .map(str::to_owned)
+    });
+    let message = match failure.as_deref() {
+        Some("path_not_file") => "The path is a directory or special file, not a regular file.".into(),
+        Some("binary_file") => "The file is binary and cannot be displayed as text.".into(),
+        Some("workspace_path_outside_root") => "The requested path is outside the workspace.".into(),
+        Some("resolved_path_outside_root") => {
+            "The path resolves to a location outside the workspace.".into()
+        }
+        Some("operation_failed") if field("operation").as_deref() == Some("realpath-workspace-root") => {
+            "The workspace folder could not be accessed.".into()
+        }
+        Some("operation_failed") => {
+            "The file could not be accessed or read. It may be missing or inaccessible.".into()
+        }
+        _ => field("message").unwrap_or_else(|| format!("Could not read this file. {error}")),
+    };
+    ReadFailure {
+        message,
+        binary: failure.as_deref() == Some("binary_file"),
+        attempted: field("resolvedPath").or_else(|| field("operationPath")),
     }
 }
 
@@ -1430,7 +2039,7 @@ impl Render for FilesView {
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, FileText, flatten, search_tree, sort_entries};
+    use super::{Entry, FileText, flatten, is_host_path, read_failure, search_tree, sort_entries};
     use std::collections::{HashMap, HashSet};
 
     fn entry(path: &str, directory: bool) -> Entry {
@@ -1477,6 +2086,22 @@ mod tests {
             .map(|r| (r.entry.path.as_str(), r.depth))
             .collect();
         assert_eq!(paths, [("a", 0), ("a/b", 1), ("a/b/c.ts", 2), ("d.ts", 0)]);
+    }
+
+    #[test]
+    fn read_failures_read_like_the_web() {
+        let failure = read_failure(
+            r#"rpc failure: {"_tag":"Fail","error":{"_tag":"ProjectReadFileError","failure":"operation_failed","operation":"open","operationPath":"/repo/missing.ts","message":"x"}}"#,
+        );
+        assert_eq!(
+            failure.message,
+            "The file could not be accessed or read. It may be missing or inaccessible."
+        );
+        assert_eq!(failure.attempted.as_deref(), Some("/repo/missing.ts"));
+        assert!(read_failure("rpc failure: binary_file").binary);
+        assert!(is_host_path("/etc/hosts"));
+        assert!(is_host_path("C:\\x"));
+        assert!(!is_host_path("src/a.ts"));
     }
 
     #[test]

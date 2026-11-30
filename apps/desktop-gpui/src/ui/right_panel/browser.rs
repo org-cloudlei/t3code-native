@@ -190,6 +190,23 @@ impl BrowserStore {
         model::tab_title(&status)
     }
 
+    /// The page and profile a closed tab reopens with (`PreviewSessionSnapshot`'s `navStatus`).
+    pub fn reopen_target(&self, key: &TabKey) -> (Option<String>, Option<String>) {
+        let status = self
+            .pages
+            .get(key)
+            .map(|page| page.nav_status(self.snapshot(key)))
+            .or_else(|| self.snapshot(key).map(|s| s.nav_status.clone()))
+            .unwrap_or_default();
+        let profile = self
+            .pages
+            .get(key)
+            .map(|page| page.profile_id.clone())
+            .filter(|id| !id.is_empty())
+            .or_else(|| self.snapshot(key).and_then(|s| s.profile_id.clone()));
+        (status.url().map(str::to_owned), profile)
+    }
+
     pub fn tab_icon(&self, key: &TabKey) -> Option<Arc<Image>> {
         let page = self.pages.get(key)?;
         let (origin, image) = page.favicon.as_ref()?;

@@ -107,7 +107,15 @@ impl Surfaces {
                 let name = context.project_name.clone();
                 self.files
                     .entry(cwd.clone())
-                    .or_insert_with(|| cx.new(|cx| FilesView::new(cwd, name, window, cx)))
+                    .or_insert_with(|| {
+                        let view = cx.new(|cx| FilesView::new(cwd, name, window, cx));
+                        // The tab strip draws each file's unsaved-edit dot.
+                        cx.subscribe(&view, |_, _, _: &super::files::PendingChanged, cx| {
+                            cx.notify()
+                        })
+                        .detach();
+                        view
+                    })
                     .clone()
                     .cached(full())
                     .into_any_element()
@@ -250,6 +258,13 @@ impl Surfaces {
                     .into_any_element()
             }
         }
+    }
+
+    /// The workspace file has edits not written yet (`pendingSurfaceIds`).
+    pub fn file_pending(&self, cwd: &str, path: &str, cx: &App) -> bool {
+        self.files
+            .get(cwd)
+            .is_some_and(|view| view.read(cx).is_pending(path))
     }
 
     /// Drops the views of tabs no panel holds; a terminal tab detaches its sessions first.
