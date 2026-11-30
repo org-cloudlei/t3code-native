@@ -248,6 +248,29 @@ fn project_scripts(stores: &Stores, cx: &App) -> Option<(String, String, Vec<Val
     Some((project.id.clone(), project.workspace_root.clone(), scripts))
 }
 
+/// What the editor `ScriptEditor::open` was given edits: with `DEFAULT_SCRIPTS` for its project,
+/// the `defaultProjectScripts` setting (Settings > Projects with all projects chosen), else a
+/// project's own list.
+pub const DEFAULT_SCRIPTS: &str = "";
+
+fn editor_scripts(stores: &Stores, project_id: &str, cx: &App) -> Option<Vec<Value>> {
+    if project_id == DEFAULT_SCRIPTS {
+        let config = &stores.config.read(cx).config;
+        return Some(
+            config
+                .settings
+                .get("defaultProjectScripts")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+        );
+    }
+    let shell = &stores.shell.read(cx).shell;
+    let project = shell.project(project_id)?;
+    let settings = &stores.view_config(cx).read(cx).config.settings;
+    Some(resolve_scripts(settings, &project.id, &project.scripts))
+}
+
 /// Writes the project's script list, the way the server accepts it.
 fn save_scripts(
     stores: &Stores,
@@ -255,6 +278,12 @@ fn save_scripts(
     next: Vec<Value>,
     cx: &App,
 ) -> async_channel::Receiver<Result<Value, String>> {
+    if project_id == DEFAULT_SCRIPTS {
+        return stores.client.call_with_reply(
+            "server.updateSettings",
+            json!({"patch": {"defaultProjectScripts": next}}),
+        );
+    }
     let config = &stores.view_config(cx).read(cx).config;
     let patch = if config.capability("projectSettingsOverrides") {
         let mut entry = config
@@ -570,8 +599,7 @@ impl ScriptEditor {
         cx: &mut App,
     ) {
         let script = script_id.as_ref().and_then(|id| {
-            project_scripts(stores, cx)?
-                .2
+            editor_scripts(stores, project_id, cx)?
                 .into_iter()
                 .find(|s| text(s, "id") == id)
         });
@@ -669,7 +697,7 @@ impl ScriptEditor {
             cx.notify();
             return;
         }
-        let Some((_, _, scripts)) = project_scripts(&self.stores, cx) else {
+        let Some(scripts) = editor_scripts(&self.stores, &self.project_id, cx) else {
             return;
         };
         let (id, next) = match &self.script_id {
@@ -726,9 +754,10 @@ impl ScriptEditor {
     }
 
     fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(id), Some((_, _, scripts))) =
-            (self.script_id.clone(), project_scripts(&self.stores, cx))
-        else {
+        let (Some(id), Some(scripts)) = (
+            self.script_id.clone(),
+            editor_scripts(&self.stores, &self.project_id, cx),
+        ) else {
             return;
         };
         let name = scripts

@@ -64,6 +64,9 @@ pub enum Command {
     Retry,
     /// The saved routes changed (added, removed, reordered); the next attempt uses these.
     Routes(Vec<SavedRoute>),
+    /// Stops the bundled server and starts it again, with the network access saved since
+    /// (`setServerExposureMode`'s relaunch). Only the primary takes it.
+    RestartServer,
     Shutdown(std::sync::mpsc::Sender<()>),
 }
 
@@ -394,6 +397,11 @@ impl ClientHandle {
     }
 
     /// Forgets which rows `env` listed, once it is removed.
+    /// Restarts the bundled server so it binds as network access now says.
+    pub fn restart_server(&self) {
+        let _ = self.commands.try_send(Command::RestartServer);
+    }
+
     pub fn forget(&self, env: &EnvId) {
         self.routing
             .write()
@@ -595,6 +603,8 @@ impl Emitter {
 
 enum SessionEnd {
     Shutdown(std::sync::mpsc::Sender<()>),
+    /// `Command::RestartServer`.
+    Restart,
     SocketClosed,
     ServerExited(String),
     /// The environment was switched off or removed: its channel closed.
@@ -605,6 +615,8 @@ enum Wake {
     Elapsed,
     Retry,
     Stop,
+    /// `Command::RestartServer` while no session was up.
+    Restart,
 }
 
 /// What a session runs against: an address and a credential.
@@ -650,7 +662,7 @@ async fn supervise(commands: async_channel::Receiver<Command>, events: Emitter) 
                     let _ = events.send(Event::Error(format!("{error:#}"))).await;
                     if !matches!(
                         wait(&commands, Some(delay), &mut durable).await,
-                        Wake::Elapsed | Wake::Retry
+                        Wake::Elapsed | Wake::Retry | Wake::Restart
                     ) {
                         return;
                     }
@@ -705,6 +717,17 @@ async fn supervise(commands: async_channel::Receiver<Command>, events: Emitter) 
                 let _ = events.send(Event::State(lost(reason.clone()))).await;
                 let _ = events.send(Event::Disconnected(reason)).await;
             }
+            Ok(SessionEnd::Restart) => {
+                if let Some(server) = backend.take() {
+                    server.stop().await;
+                }
+                let _ = events
+                    .send(Event::Disconnected("Restarting the server…".into()))
+                    .await;
+                delay = Duration::from_millis(250);
+                attempt = 0;
+                continue;
+            }
             Ok(SessionEnd::SocketClosed | SessionEnd::Dropped) => {
                 let _ = events.send(Event::State(lost("Reconnecting…".into()))).await;
                 let _ = events
@@ -721,11 +744,19 @@ async fn supervise(commands: async_channel::Receiver<Command>, events: Emitter) 
             delay = Duration::from_millis(250);
             attempt = 0;
         }
-        if matches!(wait(&commands, Some(delay), &mut durable).await, Wake::Stop) {
-            if let Some(server) = backend.take() {
-                server.stop().await;
+        match wait(&commands, Some(delay), &mut durable).await {
+            Wake::Stop => {
+                if let Some(server) = backend.take() {
+                    server.stop().await;
+                }
+                return;
             }
-            return;
+            Wake::Restart => {
+                if let Some(server) = backend.take() {
+                    server.stop().await;
+                }
+            }
+            Wake::Elapsed | Wake::Retry => {}
         }
         delay = (delay * 2).min(Duration::from_secs(10));
     }
@@ -969,7 +1000,7 @@ async fn supervise_remote(
                 backoff_failures = 0;
                 approval_waits = 0;
             }
-            Wake::Elapsed => {}
+            Wake::Elapsed | Wake::Restart => {}
         }
     }
 }
@@ -993,6 +1024,7 @@ async fn wait(
                     return Wake::Stop;
                 }
                 Ok(Command::Retry) => return Wake::Retry,
+                Ok(Command::RestartServer) => return Wake::Restart,
                 Ok(Command::Routes(routes)) => durable.routes = Some(routes),
                 Ok(Command::Subscribe { key, tag, payload }) => {
                     durable.streams.insert(key, (tag, payload));
@@ -1095,6 +1127,7 @@ async fn session(
             )
         })
         .collect();
+    let owns_server = server.is_some();
     let exited = async {
         match server.as_mut() {
             Some(server) => server.exited().await,
@@ -1115,6 +1148,8 @@ async fn session(
             command = commands.recv() => match command {
                 Err(_) => break SessionEnd::Dropped,
                 Ok(Command::Shutdown(done)) => break SessionEnd::Shutdown(done),
+                Ok(Command::RestartServer) if owns_server => break SessionEnd::Restart,
+                Ok(Command::RestartServer) => {}
                 Ok(Command::Retry) => {}
                 Ok(Command::Routes(routes)) => durable.routes = Some(routes),
                 Ok(Command::OpenThread(thread_id)) => {

@@ -436,7 +436,7 @@ impl SidebarView {
                     commands::set_project_pinned(&project.id, pinned),
                 );
             }
-            ProjectChoice::Settings => cx.emit(SidebarEvent::Settings(Pane::Projects)),
+            ProjectChoice::Settings => cx.emit(SidebarEvent::ProjectSettings(project.id.clone())),
         }
     }
 

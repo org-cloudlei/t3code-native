@@ -75,7 +75,9 @@ fn run(client: ClientHandle, inbox: async_channel::Receiver<Request>) {
     else {
         return;
     };
+    // Server assets only: like `client::server_http`, it ignores the environment's proxy.
     let http = reqwest::Client::builder()
+        .no_proxy()
         .timeout(std::time::Duration::from_secs(120))
         .build()
         .unwrap_or_default();

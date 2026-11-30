@@ -331,7 +331,7 @@ impl AccessState {
         }
     }
 
-    fn can(&self, scope: &str) -> bool {
+    pub(super) fn can(&self, scope: &str) -> bool {
         self.session().is_some_and(|session| grants(session, scope))
     }
 
@@ -562,6 +562,8 @@ impl SettingsView {
                                 .credentials
                                 .insert(id.into(), credential.into());
                             this.panes.access.newest = Some(id.into());
+                            // `defaultShareOpen`: the link just made opens to its share panel.
+                            this.panes.network.share_open.insert(id.into());
                         }
                         if matches!(this.panes.dialog, Some(PaneDialog::CreateLink { .. })) {
                             this.close_pane_dialog(window, cx);
@@ -665,27 +667,10 @@ impl SettingsView {
                     )
                 })
                 .into_any_element(),
-            kit::row("access-network", "Network access")
-                .desc(pretty("Limited to this machine."))
-                .control(
-                    div()
-                        .id("access-network-tip")
-                        .tooltip(tip(
-                            "Network access is not available in the native desktop client yet.",
-                        ))
-                        .child(kit::switch(
-                            "access-network",
-                            false,
-                            false,
-                            |_, _, _| {},
-                            cx,
-                        )),
-                )
-                .into_any_element(),
-            kit::row("access-tailscale", "Tailscale HTTPS")
-                .desc(pretty("Turn on Network access to detect Tailscale."))
-                .into_any_element(),
         ];
+        if self.manages_local_backend() {
+            rows.extend(self.render_network_rows(cx));
+        }
         if let Some(base) = &base {
             let url = format!("{base}/mcp");
             let stores = self.stores.clone();
@@ -1181,13 +1166,40 @@ impl SettingsView {
         let expires = str_of(link, "expiresAt").unwrap_or_default();
         let created = str_of(link, "createdAt").unwrap_or_default();
         let label = str_of(link, "label").unwrap_or("Pairing link").to_owned();
-        let note = match &credential {
-            None => Some("Create a new link to share from this client."),
-            Some(_) => Some(
+        let shareable = credential
+            .as_deref()
+            .and_then(|credential| self.shareable_pairing_url(credential));
+        let note = match (&credential, &shareable) {
+            (None, _) => Some("Create a new link to share from this client."),
+            (Some(_), None) => Some(
                 "Copy the token and pair from another client using this backend's reachable host.",
             ),
+            (Some(_), Some(_)) => None,
         };
-        let copy = credential.map(|credential| {
+        let share_open = self.panes.network.share_open.contains(&id);
+        let share = shareable.as_ref().map(|_| {
+            let toggle = id.clone();
+            xs_button(
+                SharedString::from(format!("share-link-{id}")),
+                Some(Lucide::QrCode),
+                "Share",
+                Variant::Outline,
+                true,
+                cx,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let open = &mut this.panes.network.share_open;
+                if !open.remove(&toggle) {
+                    open.insert(toggle.clone());
+                }
+                cx.notify();
+            }))
+        });
+        let panel = credential
+            .as_deref()
+            .filter(|_| share_open && shareable.is_some())
+            .and_then(|credential| self.render_share_panel(&id, credential, cx));
+        let copy = credential.filter(|_| shareable.is_none()).map(|credential| {
             xs_button(
                 SharedString::from(format!("copy-code-{id}")),
                 None,
@@ -1202,9 +1214,7 @@ impl SettingsView {
         });
         let revoke_id = id.clone();
         let enabled = can_revoke && !revoking;
-        h_flex()
-            .px_4()
-            .py_3()
+        v_flex().px_4().py_3().child(h_flex()
             .gap_3()
             .justify_between()
             .child(
@@ -1255,7 +1265,7 @@ impl SettingsView {
                     })),
             )
             .child(
-                h_flex().flex_none().gap_2().children(copy).child(
+                h_flex().flex_none().gap_2().children(share).children(copy).child(
                     xs_button(
                         SharedString::from(format!("revoke-link-{id}")),
                         None,
@@ -1270,7 +1280,8 @@ impl SettingsView {
                         }))
                     }),
                 ),
-            )
+            ))
+            .children(panel)
             .into_any_element()
     }
 

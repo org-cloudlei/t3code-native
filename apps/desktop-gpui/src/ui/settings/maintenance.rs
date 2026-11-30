@@ -292,7 +292,7 @@ fn has_rules(settings: &Value) -> bool {
 }
 
 /// `formatBytes`: three significant figures, the unit picked after rounding.
-fn format_bytes(bytes: f64) -> String {
+pub(super) fn format_bytes(bytes: f64) -> String {
     fn scaled(value: f64) -> String {
         let two = format!("{value:.2}");
         if two.parse::<f64>().unwrap_or(0.) < 10. {
@@ -1030,8 +1030,11 @@ impl SettingsView {
                     kit::row("diagnostics", "Diagnostics")
                         .desc(pretty("Inspect processes, resource use, and logs on this environment."))
                         .control(
-                            sm_outline("view-diagnostics", "View diagnostics", false, cx)
-                                .tooltip(tip("Diagnostics are not available in the native desktop client yet.")),
+                            sm_outline("view-diagnostics", "View diagnostics", true, cx).on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.select(super::Pane::Diagnostics, window, cx)
+                                }),
+                            ),
                         ),
                 )
                 .into_any_element(),

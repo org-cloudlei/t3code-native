@@ -3,7 +3,7 @@
 //! mobile apps, the Welcome page, and the legal notices.
 
 use super::SettingsView;
-use super::kit::{self, choice};
+use super::kit;
 use super::panes::{pretty, sm_outline};
 use super::qr;
 use crate::ui::popup;
@@ -57,24 +57,7 @@ impl SettingsView {
         );
         let check = sm_outline("about-check-updates", "Check for Updates", false, cx)
             .tooltip(tip("Up to date"));
-        let track = kit::row("update-track", "Update track")
-            .desc(pretty("Switches this app and every connected machine whose database the target release supports."))
-            .control(
-                div()
-                    .id("update-track-tip")
-                    .tooltip(tip(
-                        "Switching update tracks is not available in the native desktop client yet.",
-                    ))
-                    .child(
-                        kit::select(
-                            "update-track",
-                            vec![choice("latest", "Stable"), choice("nightly", "Nightly")],
-                            "latest",
-                            |_, _, _| {},
-                        )
-                        .enabled(false),
-                    ),
-            );
+        let track = self.render_update_track_row(cx);
         let mobile = h_flex()
             .gap_2()
             .children(STORES.iter().map(|(label, store, url, icon)| {
@@ -137,9 +120,9 @@ impl SettingsView {
             }));
         let privacy = sm_outline("about-privacy-policy", "View policy", true, cx)
             .on_click(|_, _, cx| cx.open_url(PRIVACY_POLICY_URL));
-        let licenses = sm_outline("about-licenses", "View licenses", false, cx).tooltip(tip(
-            "Open source licenses are not available in the native desktop client yet.",
-        ));
+        let licenses = sm_outline("about-licenses", "View licenses", true, cx).on_click(
+            cx.listener(|this, _, window, cx| this.select(super::Pane::Licenses, window, cx)),
+        );
         let stores = self.stores.clone();
         let welcome = sm_outline("about-welcome", "Open", true, cx).on_click(move |_, _, cx| {
             stores.navigate(

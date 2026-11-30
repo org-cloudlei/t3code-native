@@ -102,62 +102,37 @@ impl SettingsView {
             .into_any_element()
     }
 
-    pub(super) fn render_projects(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn render_projects(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        if self.projects.selected.is_some() {
+            return self.render_project_page(window, cx);
+        }
         let theme = cx.theme().clone();
         let scripts = self
             .server("defaultProjectScripts", cx)
             .as_array()
             .cloned()
             .unwrap_or_default();
-        let count = |value: &Value| match value.as_array().map(Vec::len) {
-            Some(1) => "1 item".to_owned(),
-            Some(n) => format!("{n} items"),
-            None => "Not set".to_owned(),
-        };
-        let actions = kit::row("project-actions", "Actions")
-            .desc("Commands that run in this project's checkout or its worktree, with optional shortcuts.")
-            .marker(self.marker("project-actions", "defaultProjectScripts", &count, cx))
-            .control(
-                kit::outline_button_xs("add-action", Some(Lucide::Plus), "Add action", false, cx)
-                    .tooltip(tip("Editing actions is not available in the native desktop client yet.")),
-            );
-        let action_rows: Vec<AnyElement> = if scripts.is_empty() {
-            vec![
-                div()
-                    .px_4()
-                    .py_2()
-                    .tw_sm()
-                    .text_color(theme.muted_foreground)
-                    .child("No actions configured.")
-                    .into_any_element(),
-            ]
-        } else {
-            scripts
-                .iter()
-                .map(|script| {
-                    kit::row(
-                        format!("action-{}", str_field(script, "id").unwrap_or_default()),
-                        str_field(script, "name").unwrap_or("Action").to_owned(),
-                    )
-                    .desc(
-                        div()
-                            .font_family(theme.mono_font_family.clone())
-                            .truncate()
-                            .child(str_field(script, "command").unwrap_or_default().to_owned()),
-                    )
-                    .into_any_element()
-                })
-                .collect()
-        };
         let projects = self.stores.shell.read(cx).shell.projects.clone();
         let project_rows: Vec<AnyElement> = projects
             .iter()
             .filter(|p| p.archived_at.is_none())
             .map(|project| {
+                let id = project.id.clone();
+                let hover = theme.background.blend(crate::theme::extra(cx).card.opacity(0.4)).blend(theme.accent.opacity(0.5));
                 h_flex()
+                    .id(SharedString::from(format!("project-row-{id}")))
                     .px_4()
                     .py_3()
                     .gap_3()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_project(id.clone(), window, cx)
+                    }))
                     .child(project_badge(&project.title, 16., cx))
                     .child(
                         v_flex()
@@ -186,12 +161,11 @@ impl SettingsView {
                     .into_any_element()
             })
             .collect();
-        let mut sections = vec![
-            kit::section("Actions")
-                .child(actions)
-                .children(action_rows)
-                .into_any_element(),
-        ];
+        let mut sections = vec![self.render_actions_section(
+            crate::ui::details::scripts::DEFAULT_SCRIPTS,
+            &scripts,
+            cx,
+        )];
         if !project_rows.is_empty() {
             sections.push(
                 v_flex()
@@ -212,7 +186,28 @@ impl SettingsView {
         sections
     }
 
-    pub(super) fn render_source_control(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn render_source_control(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        // The open providers' panels, rendered first: they write into Settings' drafts.
+        let mut panels: std::collections::HashMap<String, AnyElement> = Default::default();
+        if let Some(Ok(result)) = self.discovery.clone() {
+            for item in result
+                .get("sourceControlProviders")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+            {
+                let kind = str_field(&item, "kind").unwrap_or_default().to_owned();
+                if self.integrations.expanded.contains(&kind)
+                    && let Some(panel) = self.render_host_panel(&item, window, cx)
+                {
+                    panels.insert(kind, panel);
+                }
+            }
+        }
         let theme = cx.theme().clone();
         let extra = theme::extra(cx);
         let merge_method = |value: &Value| {
@@ -293,7 +288,7 @@ impl SettingsView {
                         dot: Hsla,
                         item: &Value,
                         badge: Option<AnyElement>,
-                        summary: String,
+                        summary: AnyElement,
                         control: Option<AnyElement>,
                         dimmed: bool| {
             h_flex()
@@ -421,7 +416,8 @@ impl SettingsView {
                                 format!(
                                     "Support for {} is coming soon.",
                                     str_field(item, "label").unwrap_or_default()
-                                ),
+                                )
+                                .into_any_element(),
                                 None,
                                 true,
                             );
@@ -437,9 +433,9 @@ impl SettingsView {
                             item,
                             None,
                             if available {
-                                "Available".into()
+                                "Available".into_any_element()
                             } else {
-                                format!("Not available on this server: {hint}")
+                                format!("Not available on this server: {hint}").into_any_element()
                             },
                             Some(
                                 kit::switch(
@@ -464,25 +460,68 @@ impl SettingsView {
                         let auth = item.get("auth").cloned().unwrap_or(Value::Null);
                         let auth_status = str_field(&auth, "status");
                         let hint = str_field(item, "installHint").unwrap_or_default();
-                        let detail = str_field(&auth, "detail");
-                        let summary = if !available {
-                            format!("Not available on this server: {hint}")
+                        // `Schema.Option`s on the wire.
+                        let detail = super::diagnostics::some(auth.get("detail")).and_then(Value::as_str);
+                        let account = super::diagnostics::some(auth.get("account")).and_then(Value::as_str);
+                        let executable = str_field(item, "executable").filter(|e| !e.is_empty());
+                        let signed_in_elsewhere = auth
+                            .get("accounts")
+                            .and_then(Value::as_array)
+                            .is_some_and(|a| a.iter().any(|e| e.get("authenticated") == Some(&json!(true))));
+                        let muted = theme.muted_foreground.opacity(0.8);
+                        let summary: AnyElement = if !available {
+                            format!("Not available on this server: {hint}").into_any_element()
                         } else if auth_status == Some("authenticated") {
-                            let base = match str_field(&auth, "account") {
-                                Some(account) => format!("Authenticated as {account}"),
-                                None => "Authenticated".into(),
-                            };
-                            match detail {
-                                Some(detail) => format!("{base} · {detail}"),
-                                None => base,
-                            }
+                            let reveal = format!("{kind}-auth-account");
+                            let revealed = self.integrations_revealed(&reveal);
+                            h_flex()
+                                .flex_wrap()
+                                .gap_x_1()
+                                .child(if account.is_some() { "Authenticated as" } else { "Authenticated" })
+                                .children(account.map(|account| {
+                                    let view = cx.entity().downgrade();
+                                    div()
+                                        .id(SharedString::from(reveal.clone()))
+                                        .font_family(theme.mono_font_family.clone())
+                                        .tw_2xs()
+                                        .text_color(theme.muted_foreground)
+                                        .cursor_pointer()
+                                        .tooltip(tip(if revealed { "Click to hide account" } else { "Click to reveal account" }))
+                                        .on_click(move |_, _, cx| {
+                                            let reveal = reveal.clone();
+                                            let _ = view.update(cx, |this, cx| {
+                                                this.toggle_integrations_revealed(reveal);
+                                                cx.notify();
+                                            });
+                                        })
+                                        .child(if revealed {
+                                            account.to_owned()
+                                        } else {
+                                            super::integrations::redacted(account)
+                                        })
+                                }))
+                                .children(detail.map(|detail| format!("· {detail}")))
+                                .into_any_element()
+                        } else if executable.is_none() && auth_status == Some("unauthenticated") {
+                            format!("Available. {hint}").into_any_element()
+                        } else if auth_status == Some("unauthenticated") && signed_in_elsewhere {
+                            detail
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| format!("Every {label} host is turned off."))
+                                .into_any_element()
                         } else if auth_status == Some("unauthenticated") {
-                            format!(
-                                "{label} is not authenticated on this server. Sign in or configure credentials using the `{}` tool on the server host to enable change request features.",
-                                str_field(item, "executable").unwrap_or_default()
-                            )
+                            let tail = " tool on the server host to enable change request features.";
+                            let lead = format!("{label} is not authenticated on this server. Sign in or configure credentials using the ");
+                            div()
+                                .w_full()
+                                .child(super::integrations::prose(
+                                    &[(&lead, false), (executable.unwrap_or_default(), true), (tail, false)],
+                                    muted,
+                                    cx,
+                                ))
+                                .into_any_element()
                         } else {
-                            format!("Could not verify {label}. {}", detail.unwrap_or(hint))
+                            format!("Could not verify {label}. {}", detail.unwrap_or(hint)).into_any_element()
                         };
                         let is_offered = offered
                             .get(&kind)
@@ -493,7 +532,32 @@ impl SettingsView {
                         let badge = (auth_status == Some("unauthenticated")).then(|| {
                             kit::badge("Not authenticated", 11., theme.secondary_foreground, theme.secondary).into_any_element()
                         });
-                        tool_row(
+                        let expandable = super::integrations::has_host_settings(&kind);
+                        let expanded = self.integrations.expanded.contains(&kind);
+                        let panel = panels.remove(&kind);
+                        let view = cx.entity().downgrade();
+                        let expand_kind = kind.clone();
+                        let chevron = expandable.then(|| {
+                            kit::ghost_icon_button(
+                                SharedString::from(format!("provider-details-{kind}")),
+                                if expanded { Lucide::ChevronUp } else { Lucide::ChevronDown },
+                                24.,
+                                14.,
+                                cx,
+                            )
+                            .tooltip(tip(format!("Toggle {label} details")))
+                            .on_click(move |_, _, cx| {
+                                let kind = expand_kind.clone();
+                                let _ = view.update(cx, |this, cx| {
+                                    let open = &mut this.integrations.expanded;
+                                    if !open.remove(&kind) {
+                                        open.insert(kind);
+                                    }
+                                    cx.notify();
+                                });
+                            })
+                        });
+                        let row = tool_row(
                             format!("provider-{kind}"),
                             if kind == "github" { Lucide::Github } else { Lucide::GitMerge },
                             if available && auth_status == Some("authenticated") {
@@ -505,20 +569,30 @@ impl SettingsView {
                             badge,
                             summary,
                             Some(
-                                kit::switch(
-                                    format!("offer-{kind}"),
-                                    is_offered,
-                                    true,
-                                    move |on, _, _| {
-                                        patch(&stores, json!({"offeredSourceControlProviders": { toggle_kind.as_str(): on }}))
-                                    },
-                                    cx,
-                                )
-                                .tooltip(tip("Offer when adding or publishing a project"))
-                                .into_any_element(),
+                                h_flex()
+                                    .flex_none()
+                                    .gap_2()
+                                    .children(chevron)
+                                    .child(
+                                        kit::switch(
+                                            format!("offer-{kind}"),
+                                            is_offered,
+                                            true,
+                                            move |on, _, _| {
+                                                patch(&stores, json!({"offeredSourceControlProviders": { toggle_kind.as_str(): on }}))
+                                            },
+                                            cx,
+                                        )
+                                        .tooltip(tip("Offer when adding or publishing a project")),
+                                    )
+                                    .into_any_element(),
                             ),
                             false,
-                        )
+                        );
+                        v_flex()
+                            .child(row)
+                            .children(panel.map(|panel| div().px_4().pb_4().pt_1().child(panel)))
+                            .into_any_element()
                     })
                     .collect();
                 (vcs, providers)
@@ -633,6 +707,7 @@ impl SettingsView {
                     .into_any_element(),
             );
         }
+        sections.extend(self.render_issue_trackers(window, cx));
         sections.push(
             kit::section("Commits & pull requests")
                 .child(writing)

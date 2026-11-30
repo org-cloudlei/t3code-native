@@ -35,6 +35,11 @@ pub struct Project {
     pub updated_at: Option<String>,
     #[serde(default)]
     pub created_at: Option<String>,
+    /// `ProjectIconOverride` and the chosen favicon file, which Settings > Projects edits.
+    #[serde(default)]
+    pub project_icon: Option<Value>,
+    #[serde(default)]
+    pub favicon_path: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

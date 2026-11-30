@@ -63,6 +63,25 @@ pub fn http_base() -> Option<String> {
     HTTP_BASE.lock().ok()?.clone()
 }
 
+/// What the running server was started with: its bind host and Tailscale Serve choice.
+static BOUND: std::sync::Mutex<Option<(&'static str, bool, u16)>> = std::sync::Mutex::new(None);
+
+/// Whether the saved network access settings differ from the running server's
+/// (`requiresBackendRelaunch`), so applying them takes a restart.
+pub fn needs_restart(settings: &crate::exposure::Settings) -> bool {
+    let wanted = crate::exposure::resolve(settings, 0, &crate::exposure::interfaces()).0;
+    BOUND.lock().ok().and_then(|b| *b) != Some((
+        wanted.bind_host,
+        settings.tailscale_serve_enabled,
+        settings.tailscale_serve_port,
+    ))
+}
+
+/// The running server's port, which pairing links advertise.
+pub fn port() -> Option<u16> {
+    http_base()?.rsplit(':').next()?.parse().ok()
+}
+
 static CHILD_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// A panic skips `stop` and every drop, so the hook terminates the server it would orphan.
@@ -87,6 +106,12 @@ fn random_hex(bytes: usize) -> String {
 fn pick_port() -> Result<u16> {
     if let Ok(port) = std::env::var("T3CODE_PORT") {
         return port.parse().context("T3CODE_PORT");
+    }
+    // A restart for network access keeps the port that pairing links already name.
+    if let Some(previous) = port()
+        && TcpListener::bind(("127.0.0.1", previous)).is_ok()
+    {
+        return Ok(previous);
     }
     (DEFAULT_PORT..DEFAULT_PORT + 200)
         .find(|port| TcpListener::bind(("127.0.0.1", *port)).is_ok())
@@ -131,17 +156,21 @@ pub async fn launch(http: &reqwest::Client) -> Result<Backend> {
         std::sync::atomic::Ordering::Relaxed,
     );
 
+    // Network access binds every interface, while some address can reach it
+    // (`DesktopServerExposure.backendConfig`); Tailscale Serve is the server's to run.
+    let exposure = crate::exposure::Settings::load();
+    let (state, _) = crate::exposure::resolve(&exposure, port, &crate::exposure::interfaces());
     // The server reads this line with a 1s timeout, so write it immediately.
     let bootstrap = json!({
         "mode": "desktop",
         "noBrowser": true,
         "port": port,
-        "host": "127.0.0.1",
+        "host": state.bind_host,
         "desktopBootstrapToken": crate::auth::bootstrap_token(&secret, crate::auth::now_ms()),
         "desktopBootstrapSecret": secret,
         "desktopReadinessSecret": readiness_secret,
-        "tailscaleServeEnabled": false,
-        "tailscaleServePort": 443,
+        "tailscaleServeEnabled": exposure.tailscale_serve_enabled,
+        "tailscaleServePort": exposure.tailscale_serve_port,
         "t3Home": t3_home(),
     });
     let mut stdin = child.stdin.take().context("server stdin")?;
@@ -173,6 +202,9 @@ pub async fn launch(http: &reqwest::Client) -> Result<Backend> {
 
     if let Ok(mut base) = HTTP_BASE.lock() {
         *base = Some(http_base.clone());
+    }
+    if let Ok(mut bound) = BOUND.lock() {
+        *bound = Some((state.bind_host, exposure.tailscale_serve_enabled, exposure.tailscale_serve_port));
     }
     Ok(Backend {
         ws_base: format!("ws://127.0.0.1:{port}"),

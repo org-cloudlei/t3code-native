@@ -23,11 +23,24 @@ pub(super) enum PaneDialog {
     },
     UseInAnotherApp,
     BackgroundActivity,
+    /// `dialogs.confirm`, such as Diagnostics' SIGKILL.
+    Confirm(dialog::Confirm),
+    /// Turning network access on or off.
+    NetworkAccess(crate::exposure::Mode),
+    /// "Set up Tailscale HTTPS?" for this MagicDNS endpoint.
+    TailscaleSetup(Value),
+    TailscaleDisable,
+    /// `ProjectFaviconPickerDialog`.
+    FaviconPicker,
+    /// `UpdateTrackSwitchDialog` toward this track.
+    UpdateTrack(String),
 }
 
 pub(super) struct Panes {
     pub access: AccessState,
     pub cleanup: CleanupState,
+    pub diagnostics: super::diagnostics::DiagnosticsState,
+    pub network: super::network::NetworkState,
     pub dialog: Option<PaneDialog>,
     pub dialog_focus: FocusHandle,
     pub pairing_label: Entity<InputState>,
@@ -108,9 +121,13 @@ impl Panes {
                 }),
             );
         }
+        let export = super::diagnostics::ExportState::new(window, cx);
+        let network = super::network::NetworkState::new(window, cx);
         Self {
+            network,
             access: AccessState::default(),
             cleanup: CleanupState::default(),
+            diagnostics: super::diagnostics::DiagnosticsState::new(export),
             dialog: None,
             dialog_focus: cx.focus_handle(),
             pairing_label,
@@ -128,6 +145,8 @@ impl Panes {
         let mut inputs = vec![self.pairing_label.clone(), self.skipped_runs.clone()];
         inputs.extend(self.retention.iter().cloned());
         inputs.extend(self.intervals.iter().cloned());
+        inputs.extend(self.diagnostics.export.inputs.iter().cloned());
+        inputs.push(self.network.port_input.clone());
         inputs
     }
 }
@@ -135,8 +154,14 @@ impl Panes {
 impl SettingsView {
     /// Fetches what a newly opened pane shows beyond the settings and its stream.
     pub(super) fn load_pane(&mut self, cx: &mut Context<Self>) {
-        if let super::Pane::Access = self.pane {
-            self.load_session(cx);
+        match self.pane {
+            super::Pane::Access => {
+                self.load_session(cx);
+                self.load_network(cx);
+            }
+            super::Pane::Diagnostics => self.load_diagnostics(cx),
+            super::Pane::Licenses => self.load_licenses(cx),
+            _ => {}
         }
     }
 
@@ -152,6 +177,24 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if let Some(PaneDialog::Confirm(confirm)) = self.panes.dialog.as_ref() {
+            let view = cx.entity().downgrade();
+            return Some(
+                dialog::confirm(
+                    confirm,
+                    &self.panes.dialog_focus,
+                    move |window, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            this.panes.diagnostics.signaling = None;
+                            this.panes.diagnostics.signaling_tree.clear();
+                            this.close_pane_dialog(window, cx);
+                        });
+                    },
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
         let popup = match self.panes.dialog.as_ref()? {
             PaneDialog::CreateLink { scopes, creating } => {
                 let (scopes, creating) = (scopes.clone(), *creating);
@@ -159,6 +202,21 @@ impl SettingsView {
             }
             PaneDialog::UseInAnotherApp => self.render_use_in_another_app(cx),
             PaneDialog::BackgroundActivity => self.render_background_dialog(window, cx),
+            PaneDialog::NetworkAccess(mode) => {
+                let mode = *mode;
+                self.render_network_dialog(mode, cx)
+            }
+            PaneDialog::TailscaleSetup(endpoint) => {
+                let endpoint = endpoint.clone();
+                self.render_tailscale_setup_dialog(&endpoint, cx)
+            }
+            PaneDialog::TailscaleDisable => self.render_tailscale_disable_dialog(cx),
+            PaneDialog::FaviconPicker => self.render_favicon_picker(cx),
+            PaneDialog::UpdateTrack(channel) => {
+                let channel = channel.clone();
+                self.render_track_switch(&channel, cx)
+            }
+            PaneDialog::Confirm(_) => return None,
         };
         let close =
             cx.listener(|this, _: &ClickEvent, window, cx| this.close_pane_dialog(window, cx));

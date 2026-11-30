@@ -6,19 +6,26 @@ mod access;
 mod agents;
 mod appearance;
 mod code;
+mod diagnostics;
+mod integrations;
+mod issue_trackers;
 mod keybindings;
 pub(crate) mod kit;
 mod labs;
+mod licenses;
 mod maintenance;
 mod more;
+mod network;
 mod panes;
 mod preferences;
+mod projects;
 pub(crate) mod providers;
 mod qr;
 mod row_layout;
 pub mod theme_editor;
 mod threads;
 mod typography;
+mod update_track;
 mod writing;
 
 use crate::prefs::Prefs;
@@ -59,6 +66,10 @@ pub enum Pane {
     Labs,
     About,
     Archive,
+    /// Reached from Maintenance; the nav keeps Maintenance selected.
+    Diagnostics,
+    /// Reached from About.
+    Licenses,
 }
 
 /// `ALL_SETTINGS_NAV_GROUPS` in `settings/settingsSearch.ts`; `None` headings are set apart by
@@ -125,6 +136,8 @@ impl Pane {
             Pane::Labs => "Labs",
             Pane::About => "About",
             Pane::Archive => "Archive",
+            Pane::Diagnostics => "Diagnostics",
+            Pane::Licenses => "Open source licenses",
         }
     }
 
@@ -153,8 +166,19 @@ impl Pane {
             Pane::Labs => Lucide::FlaskConical,
             Pane::About => Lucide::Info,
             Pane::Archive => Lucide::Archive,
+            Pane::Diagnostics => Lucide::Wrench,
+            Pane::Licenses => Lucide::Info,
         };
         lucide(icon)
+    }
+
+    /// The nav entry a page sits under (`SETTINGS_NAV_PARENT_PATHS`).
+    fn nav_parent(self) -> Pane {
+        match self {
+            Pane::Diagnostics => Pane::Maintenance,
+            Pane::Licenses => Pane::About,
+            pane => pane,
+        }
     }
 
     /// Pages without the scope sentence (`SETTINGS_DEVICE_ONLY_PATHS`).
@@ -179,6 +203,7 @@ impl Pane {
             Pane::Devices => Some(("settings:devices", "subscribeDeviceState")),
             Pane::Access => Some((access::STREAM_KEY, access::STREAM_TAG)),
             Pane::Maintenance => Some((maintenance::STREAM_KEY, maintenance::STREAM_TAG)),
+            Pane::Diagnostics => Some((diagnostics::TELEMETRY_KEY, diagnostics::TELEMETRY_TAG)),
             _ => None,
         }
     }
@@ -205,6 +230,11 @@ pub struct SettingsView {
     worktrees_dir: Entity<InputState>,
     branch_prefix: Entity<InputState>,
     panes: panes::Panes,
+    licenses: licenses::LicensesState,
+    integrations: integrations::IntegrationsState,
+    trackers: issue_trackers::TrackersState,
+    projects: projects::ProjectPageState,
+    track_switch: update_track::TrackSwitch,
     appearance: appearance::AppearancePane,
     /// Opening settings moves focus here so Escape and "/" reach the modal.
     pub focus: FocusHandle,
@@ -238,7 +268,10 @@ impl SettingsView {
                 if open && !this.open {
                     match this.pane {
                         Pane::Archive => this.load_archived(cx),
-                        Pane::SourceControl => this.discover(cx),
+                        Pane::SourceControl => {
+                            this.discover(cx);
+                            this.load_issue_trackers(cx);
+                        }
                         _ => this.load_pane(cx),
                     }
                 }
@@ -269,9 +302,17 @@ impl SettingsView {
             );
         }
         let panes = panes::Panes::new(window, cx);
+        let licenses = licenses::LicensesState::new(window, cx);
+        let integrations = integrations::IntegrationsState::new(focus.clone());
+        let projects = projects::ProjectPageState::new(window, cx);
         let providers = providers::ProvidersState::new(focus.clone(), window, cx);
         Self {
             panes,
+            licenses,
+            integrations,
+            trackers: issue_trackers::TrackersState::default(),
+            projects,
+            track_switch: update_track::TrackSwitch::default(),
             appearance: appearance::AppearancePane::default(),
             body_scroll: ScrollHandle::new(),
             stores,
@@ -306,7 +347,13 @@ impl SettingsView {
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.pane {
             Pane::Archive => self.load_archived(cx),
-            Pane::SourceControl if self.discovery.is_none() => self.discover(cx),
+            Pane::SourceControl => {
+                if self.discovery.is_none() {
+                    self.discover(cx);
+                }
+                self.load_issue_trackers(cx);
+                self.load_session(cx);
+            }
             Pane::Threads => self.fill(
                 &self.add_project_dir.clone(),
                 "addProjectBaseDirectory",
@@ -597,6 +644,7 @@ impl SettingsView {
         let theme = cx.theme().clone();
         let environment = self.environment_label(cx);
         let on_environment = self.on_environment || self.pane == Pane::Providers;
+        let projects = self.project_scope_menu(cx);
         let view = cx.entity().downgrade();
         let scope_menu = |id: &'static str,
                           icon: Option<Lucide>,
@@ -657,19 +705,6 @@ impl SettingsView {
                     ))
                 })
         };
-        let projects = scope_menu(
-            "scope-project",
-            None,
-            "All projects".into(),
-            vec![
-                ("All projects".into(), true, Some(self.on_environment)),
-                (
-                    "Project settings are not available in the native desktop client yet.".into(),
-                    false,
-                    None,
-                ),
-            ],
-        );
         let environments = scope_menu(
             "scope-environment",
             on_environment.then_some(Lucide::Cloud),
@@ -724,7 +759,7 @@ impl SettingsView {
                 );
             }
             for pane in visible {
-                let selected = pane == self.pane;
+                let selected = pane == self.pane.nav_parent();
                 let (hover_bg, foreground) = (extra.nav_row_hover, extra.nav_foreground);
                 group = group.child(
                     h_flex()
@@ -794,8 +829,8 @@ impl Render for SettingsView {
             Pane::Browser => self.render_browser(cx),
             Pane::Devices => self.render_devices(cx),
             Pane::ScheduledTasks => self.render_scheduled_tasks(cx),
-            Pane::Projects => self.render_projects(cx),
-            Pane::SourceControl => self.render_source_control(cx),
+            Pane::Projects => self.render_projects(window, cx),
+            Pane::SourceControl => self.render_source_control(window, cx),
             Pane::Worktrees => self.render_worktrees(cx),
             Pane::Environments => self.render_environments(window, cx),
             Pane::Archive => self.render_archive(cx),
@@ -804,12 +839,15 @@ impl Render for SettingsView {
             Pane::Maintenance => self.render_maintenance(window, cx),
             Pane::Labs => self.render_labs(window, cx),
             Pane::About => self.render_about(cx),
+            Pane::Diagnostics => self.render_diagnostics(window, cx),
+            Pane::Licenses => Vec::new(),
         };
         let pane_dialog = self
             .render_pane_dialog(window, cx)
             .or_else(|| self.render_provider_dialogs(window, cx))
             .or_else(|| self.render_secrets_dialog(window, cx));
-        let above = (self.pane == Pane::Projects).then(|| self.render_import_strip(cx));
+        let above = (self.pane == Pane::Projects && self.projects.selected.is_none())
+            .then(|| self.render_import_strip(cx));
         let scope = (!self.pane.device_only()).then(|| self.scope_sentence(cx));
         let nav = self.render_nav(cx);
         let stores = self.stores.clone();
@@ -863,6 +901,7 @@ impl Render for SettingsView {
                     }
                 })
         });
+        let mut licenses_body = (self.pane == Pane::Licenses).then(|| self.render_licenses(cx));
         let view = cx.entity().downgrade();
         let search = self.search.clone();
         let mut inputs = vec![
@@ -873,6 +912,10 @@ impl Render for SettingsView {
             self.branch_prefix.clone(),
         ];
         inputs.extend(self.panes.inputs());
+        inputs.push(self.licenses.search.clone());
+        inputs.extend(self.integrations.drafts.inputs());
+        inputs.push(self.projects.name.clone());
+        inputs.push(self.projects.favicon_query.clone());
         inputs.extend(self.providers.inputs(cx));
         div()
             .size_full()
@@ -986,7 +1029,21 @@ impl Render for SettingsView {
                                         ),
                                     ),
                             )
-                            .child(
+                            .when(self.pane == Pane::Licenses, |d| {
+                                d.child(
+                                    div()
+                                        .relative()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .child(licenses_body.take().unwrap_or_else(|| div().into_any_element()))
+                                        .child(super::widgets::scrollbar(
+                                            "settings-licenses-scrollbar",
+                                            &self.licenses.list,
+                                            cx,
+                                        )),
+                                )
+                            })
+                            .when(self.pane != Pane::Licenses, |d| d.child(
                                 div()
                                     .relative()
                                     .flex_1()
@@ -1002,7 +1059,18 @@ impl Render for SettingsView {
                                             .track_scroll(&self.body_scroll)
                                             .children(above)
                                             .child(div().px(px(6.)).child(
-                                                kit::page().children(scope).children(sections),
+                                                kit::page()
+                                                    .when(self.pane == Pane::Diagnostics, |page| {
+                                                        // `width="expanded"` with `gap-10`.
+                                                        page.max_w(px(1152.)).gap_10()
+                                                    })
+                                                    .when(
+                                                        self.pane == Pane::Projects
+                                                            && self.projects.selected.is_some(),
+                                                        |page| page.gap_6(),
+                                                    )
+                                                    .children(scope)
+                                                    .children(sections),
                                             )),
                                     )
                                     .child(super::widgets::scrollbar(
@@ -1010,7 +1078,7 @@ impl Render for SettingsView {
                                         &self.body_scroll,
                                         cx,
                                     )),
-                            ),
+                            )),
                     ),
             )
             .children(pane_dialog)
@@ -1180,3 +1248,4 @@ mod tests {
         assert_eq!(client_value(&prefs, "diffLayout"), json!("split"));
     }
 }
+

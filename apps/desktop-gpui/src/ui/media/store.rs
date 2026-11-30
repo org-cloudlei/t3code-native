@@ -253,13 +253,20 @@ fn fetch_loop(
         .timeout(std::time::Duration::from_secs(30))
         .build()
         .unwrap_or_default();
+    // The server's own asset routes skip the environment's proxy, as `client::server_http` does.
+    let server = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .unwrap_or_default();
     runtime.block_on(async move {
         while let Ok(key) = inbox.recv().await {
-            let (http, client, done) = (http.clone(), client.clone(), done.clone());
+            let (web, server, client, done) =
+                (http.clone(), server.clone(), client.clone(), done.clone());
             tokio::spawn(async move {
                 let result = async {
-                    let url = match &key.0 {
-                        Source::Url(url) => url.clone(),
+                    let (url, http) = match &key.0 {
+                        Source::Url(url) => (url.clone(), web),
                         Source::Asset(resource) => {
                             let resource: Value =
                                 serde_json::from_str(resource).map_err(|_| Failure::Unavailable)?;
@@ -267,7 +274,7 @@ fn fetch_loop(
                             if let Some(size) = minted.dimensions {
                                 let _ = done.send(Reply::Dimensions(key.clone(), size)).await;
                             }
-                            minted.url
+                            (minted.url, server)
                         }
                     };
                     let bytes = if url.starts_with("data:") {

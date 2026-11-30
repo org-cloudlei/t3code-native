@@ -1136,7 +1136,69 @@ impl ComposerView {
         self.replies.remove(&self.route_key);
     }
 
+    /// A send that creates a worktree first asks to run the project's own worktree commands
+    /// when nobody approved their text yet (`ensureWorktreeLayoutApproved`); the draft is
+    /// compared across the wait like any other.
     fn launch(
+        &mut self,
+        text: String,
+        attachments: Vec<Value>,
+        context: Option<Value>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project_id) = self.draft_project(cx) else {
+            return self.launch_now(text, attachments, context, window, cx);
+        };
+        let worktree = super::details::workspace::draft_strategy(&self.stores, &project_id, cx)
+            .is_ok_and(|strategy| strategy.get("type").and_then(Value::as_str) == Some("worktree"));
+        if !worktree {
+            return self.launch_now(text, attachments, context, window, cx);
+        }
+        let title = self
+            .stores
+            .shell
+            .read(cx)
+            .shell
+            .project(&project_id)
+            .map(|p| p.title.clone())
+            .unwrap_or_default();
+        let before = self.input.read(cx).value().to_string();
+        self.sending = true;
+        cx.notify();
+        let view = cx.entity().downgrade();
+        super::worktree_approval::ensure_approved(
+            &self.stores.clone(),
+            &project_id,
+            &title,
+            window,
+            cx,
+            move |outcome, window, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    this.sending = false;
+                    match outcome {
+                        super::worktree_approval::Outcome::Proceed => {
+                            if this.input.read(cx).value().as_ref() != before {
+                                this.stores.notify_error(
+                                    "Draft changed while preparing this message. Review it and send again.",
+                                    cx,
+                                );
+                            } else {
+                                this.launch_now(text, attachments, context, window, cx);
+                            }
+                        }
+                        super::worktree_approval::Outcome::Cancelled => {}
+                        super::worktree_approval::Outcome::Blocked(message) => {
+                            this.stores.notify_error(message, cx)
+                        }
+                    }
+                    cx.notify();
+                });
+            },
+        );
+    }
+
+    fn launch_now(
         &mut self,
         text: String,
         attachments: Vec<Value>,

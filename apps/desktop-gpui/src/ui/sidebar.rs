@@ -11,7 +11,6 @@ mod row;
 pub use drag::ThreadDrag;
 
 use super::dialog::Confirm;
-use super::settings::Pane;
 use super::thread_menu::{self, Choice, MenuState, Supports, ThreadMenu};
 use super::tracked::{TIGHT, tracked};
 use super::widgets::Typography;
@@ -80,7 +79,8 @@ pub enum SidebarEvent {
     /// `requestCustomSnooze`: the dialog hands its time to the sidebar, which snoozes and moves on.
     CustomSnooze(super::snooze_dialog::SnoozePick),
     Confirm(Confirm),
-    Settings(Pane),
+    /// "Project settings": that project's page on Settings > Projects.
+    ProjectSettings(String),
     /// Files dropped on a row: open its thread and attach them to the composer
     /// (`handleThreadFileDrop`).
     DropFiles {
@@ -961,7 +961,7 @@ impl SidebarView {
                 copy(hosted_thread_link(&environment, id), cx);
             }
             Choice::CopyThreadId => copy(thread.id.clone(), cx),
-            Choice::ProjectSettings => cx.emit(SidebarEvent::Settings(Pane::Projects)),
+            Choice::ProjectSettings => cx.emit(SidebarEvent::ProjectSettings(thread.project_id.clone())),
             Choice::Archive => self.archive(&thread, window, cx),
             Choice::Delete => self.delete(&thread, window, cx),
             Choice::Bulk(_) => {}

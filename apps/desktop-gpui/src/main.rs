@@ -5,6 +5,7 @@ mod client;
 mod commands;
 mod debug;
 mod environment;
+mod exposure;
 mod i18n;
 mod model;
 mod notifications;

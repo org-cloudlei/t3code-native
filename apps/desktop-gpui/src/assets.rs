@@ -127,6 +127,15 @@ const LOGOS: &[(&str, &[u8])] = &[
         "app-icons/OnePassword.svg",
         include_bytes!("../assets/icons/OnePassword.svg"),
     ),
+    // `LinearIcon` and `JiraIcon`, on Settings' issue trackers.
+    (
+        "app-icons/LinearIcon.svg",
+        include_bytes!("../assets/icons/LinearIcon.svg"),
+    ),
+    (
+        "app-icons/JiraIcon.svg",
+        include_bytes!("../assets/icons/JiraIcon.svg"),
+    ),
 ];
 
 pub struct Assets;

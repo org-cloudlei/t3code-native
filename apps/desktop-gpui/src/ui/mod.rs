@@ -33,6 +33,7 @@ pub mod theme_swatch;
 pub mod thread_find;
 pub mod thread_menu;
 pub mod timeline;
+mod worktree_approval;
 pub mod toast;
 pub mod tracked;
 pub mod widgets;
@@ -279,7 +280,13 @@ impl Workspace {
                         this.confirm_focus.focus(window, cx);
                         cx.notify();
                     }
-                    SidebarEvent::Settings(pane) => this.open_settings(*pane, window, cx),
+                    SidebarEvent::ProjectSettings(project_id) => {
+                        this.open_settings(Pane::Projects, window, cx);
+                        let project_id = project_id.clone();
+                        this.settings.update(cx, |settings, cx| {
+                            settings.open_project_page(project_id, window, cx)
+                        });
+                    }
                 },
             ),
             cx.subscribe_in(
