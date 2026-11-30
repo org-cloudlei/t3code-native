@@ -520,3 +520,27 @@ fn preview_circles_paint_like_electron() {
         }
     }
 }
+
+/// `--contrast-*` as Chromium resolves and paints them for the stock light theme at 50%, 150%
+/// and 200% (`applyAppearanceContrast`): text mixes toward the canvas, then toward black;
+/// borders fade, then take on the foreground.
+#[test]
+fn contrast_mixes_like_chromium() {
+    let cases = [
+        (50., "#808082", "#b4b4ba", "#f1f1f3"),
+        (150., "#040405", "#27272c", "#cbcbce"),
+        (200., "#000000", "#000000", "#b1b1b4"),
+    ];
+    for (percent, foreground, muted, border) in cases {
+        let t = palette::contrasted(standard(false), None, palette::Contrast::new(percent));
+        let white = Css::white(1.);
+        assert!(near(t.foreground.over(white), foreground), "{percent}: {}", hex(t.foreground));
+        assert!(near(t.muted_foreground.over(white), muted), "{percent}: {}", hex(t.muted_foreground));
+        assert!(near(t.border.over(white), border), "{percent}: {}", hex(t.border));
+    }
+    // 100% leaves every token as the palette made it.
+    assert_eq!(
+        palette::contrasted(standard(true), None, palette::Contrast::new(100.)),
+        standard(true)
+    );
+}

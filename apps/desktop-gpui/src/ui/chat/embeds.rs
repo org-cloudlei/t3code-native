@@ -36,11 +36,15 @@ impl ChatView {
     ) -> Option<AnyElement> {
         let reference = media::html_render::reference(&turn.raw)?;
         let thread = self.thread.read(cx).thread_id.clone();
+        let width = match self.html_lane.get() {
+            Some((width, _)) => px(width),
+            None => self.lane_width.get(),
+        };
         Some(media::html_render::frame(
             &turn.id,
             &reference,
             thread.as_deref(),
-            self.lane_width.get(),
+            width,
             window,
             cx,
         ))

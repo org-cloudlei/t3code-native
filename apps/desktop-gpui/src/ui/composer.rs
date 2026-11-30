@@ -16,7 +16,6 @@ mod system_notices;
 mod tokens;
 mod usage_limits;
 
-use super::chat::LANE;
 use super::model_picker;
 use super::widgets::{control, icon_button, lucide, tip};
 use crate::commands::{self, DispatchMode};
@@ -2240,6 +2239,20 @@ impl Render for ComposerView {
                 .child(self.measure())
                 .into_any_element();
         }
+        // Composer context: an active thread keeps its workspace and branch below the composer,
+        // and its permissions stay in the footer.
+        let workspace = super::details::strip::workspace_view(cx);
+        let branch = super::details::strip::branch_view(cx);
+        let strip = (workspace.is_some() || branch.is_some()).then(|| {
+            h_flex()
+                .w_full()
+                .px_2()
+                .pt_2()
+                .gap_2()
+                .children(workspace)
+                .child(div().flex_1())
+                .children(branch)
+        });
         self.accept_thread_drops(div(), cx)
             .relative()
             .w_full()
@@ -2252,9 +2265,10 @@ impl Render for ComposerView {
             .child(
                 v_flex()
                     .w_full()
-                    .max_w(px(LANE))
+                    .max_w(px(super::chat::lane_max(cx)))
                     .children(dock)
-                    .child(shell),
+                    .child(shell)
+                    .children(strip),
             )
             .child(self.measure())
             .into_any_element()

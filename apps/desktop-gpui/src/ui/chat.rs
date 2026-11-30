@@ -26,8 +26,37 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
-pub const TOP_BAR: f32 = super::chrome::TOP_BAR;
+pub use super::chrome::top_bar;
+/// `--chat-content-max-width` at its default, Comfortable (46rem).
 pub const LANE: f32 = 736.;
+/// `100%`: the lane fills the canvas between its gutters.
+const FULL_LANE: f32 = 1e6;
+
+thread_local! {
+    /// `lane_max` as of the last timeline render, for the rows' lanes.
+    static LANE_NOW: std::cell::Cell<f32> = const { std::cell::Cell::new(LANE) };
+}
+
+/// `--chat-content-max-width` for the Chat width setting: Comfortable, Wide (72rem), or Full.
+pub fn lane_max(cx: &App) -> f32 {
+    let prefs = &Stores::get(cx).prefs.read(cx).prefs;
+    match super::settings::client_value(prefs, "chatWidth").as_str() {
+        Some("wide") => 72. * 16.,
+        Some("full") => FULL_LANE,
+        _ => LANE,
+    }
+}
+
+/// `--html-preview-max-width` for the HTML preview width setting: the chat lane's, Wide
+/// (72rem), or Full.
+pub fn html_preview_max(cx: &App) -> f32 {
+    let prefs = &Stores::get(cx).prefs.read(cx).prefs;
+    match super::settings::client_value(prefs, "htmlPreviewWidth").as_str() {
+        Some("wide") => 72. * 16.,
+        Some("full") => FULL_LANE,
+        _ => lane_max(cx),
+    }
+}
 pub const LANE_GUTTER: f32 = 48.;
 
 /// `ToolActivityIconView muted`: `opacity-70`, and `brightness-60` in light mode, flattened onto
@@ -50,7 +79,7 @@ fn muted_tool_icon(color: Hsla, page: Hsla, dark: bool) -> Hsla {
 
 /// `.chat-composer-lane`: 0.75rem on narrow windows, 3rem from the `sm` breakpoint.
 pub fn lane_gutter(window: &Window) -> Pixels {
-    if window.viewport_size().width >= px(640.) {
+    if super::chrome::media_width(window) >= px(640.) {
         px(LANE_GUTTER)
     } else {
         px(12.)
@@ -104,6 +133,12 @@ pub struct ChatView {
     embedded: bool,
     /// The timeline lane's width as of this render, for rows that depend on what fits.
     lane_width: std::cell::Cell<Pixels>,
+    /// `--html-preview-lane-width` and `-offset`: an HTML preview's width and its start past the
+    /// chat lane's, while the preview runs wider than the lane.
+    html_lane: std::cell::Cell<Option<(f32, f32)>>,
+    /// Panel animations for the terminal drawer, with its last height so a closing one keeps it.
+    drawer_motion: super::motion::Presence,
+    drawer_height: Pixels,
     minimap_active: Option<usize>,
     list: ListState,
     rows: Vec<Row>,
@@ -270,6 +305,9 @@ impl ChatView {
             thread,
             embedded,
             lane_width: std::cell::Cell::new(px(LANE)),
+            html_lane: std::cell::Cell::new(None),
+            drawer_motion: super::motion::Presence::default(),
+            drawer_height: px(0.),
             minimap_active: None,
             stores,
             // Top-aligned like the web timeline, following the tail while it grows.
@@ -952,7 +990,7 @@ impl ChatView {
             .justify_center()
             .px(px(LANE_GUTTER))
             .pb(px(bottom))
-            .child(div().w_full().max_w(px(LANE)).child(child))
+            .child(div().w_full().max_w(px(LANE_NOW.get())).child(child))
             .into_any_element()
     }
 
@@ -1195,7 +1233,7 @@ impl ChatView {
                         div()
                             .tw_sm()
                             .line_height(relative(1.625))
-                            .text_color(theme.foreground.opacity(0.9))
+                            .text_color(theme.foreground.opacity(crate::theme::markdown_alpha(cx)))
                             .child(if text.trim().is_empty() && !turn.streaming() {
                                 div()
                                     .text_color(theme.muted_foreground)
@@ -1226,7 +1264,15 @@ impl ChatView {
                     .get(entry.item)
                     .and_then(|turn| self.html_render(turn, window, cx))
                 {
-                    return Self::lane(div().px_1().child(page), 16.);
+                    let page = div().px_1().child(page);
+                    return match self.html_lane.get() {
+                        // `.html-preview-lane`: wider than the lane, centered on it while that fits.
+                        Some((width, offset)) => Self::lane(
+                            div().w(px(width)).ml(px(offset)).child(page),
+                            16.,
+                        ),
+                        None => Self::lane(page, 16.),
+                    };
                 }
                 let element = self.render_entry(&entry, detail, false, window, cx);
                 Self::lane(element, 6.)
@@ -2005,7 +2051,7 @@ impl ChatView {
         // The header is the title bar: it drags the window, and its controls stop short of the
         // native caption buttons (`--workspace-controls-right`).
         super::chrome::drag_area(h_flex().id("chat-header"))
-            .h(px(TOP_BAR))
+            .h(px(top_bar()))
             .flex_none()
             .pl_5()
             .pr(px(if self.panel_owns_titlebar(window, cx) {
@@ -2235,7 +2281,7 @@ impl ChatView {
             canvas -= layout.sidebar_width;
         }
         canvas -= px(super::right_panel::inline_width(&self.stores, window, cx));
-        let lane = px(LANE).min(canvas - lane_gutter(window) * 2.);
+        let lane = px(lane_max(cx)).min(canvas - lane_gutter(window) * 2.);
         let side_gutter = (canvas - lane) / 2.;
         // A narrow gutter's minimap shows only while the pointer is over its hit strip.
         let visible = super::minimap::persistent(side_gutter) || self.minimap_active.is_some();
@@ -2277,7 +2323,7 @@ impl ChatView {
                 },
                 cx,
             )
-            .top(px(-TOP_BAR))
+            .top(px(-top_bar()))
             .into_any_element(),
         )
     }
@@ -2310,7 +2356,7 @@ impl ChatView {
                         div()
                             .id("details-popover")
                             .absolute()
-                            .top(px(TOP_BAR + 8.))
+                            .top(px(top_bar() + 8.))
                             .right(px(details::CARD_GAP))
                             .occlude()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -2395,9 +2441,9 @@ impl ChatView {
             return self.render_no_projects(cx);
         }
         let viewport = window.viewport_size();
-        let area = viewport.height - px(TOP_BAR);
+        let area = viewport.height - px(top_bar());
         // `[@media(max-height:34rem)]` drops the composer to 12rem above the bottom.
-        let lead = if viewport.height <= px(544.) {
+        let lead = if viewport.height * window.zoom() <= px(544.) {
             area - px(192.)
         } else {
             area / 2. - px(80.)
@@ -2418,7 +2464,7 @@ impl ChatView {
                         div()
                             .relative()
                             .w_full()
-                            .max_w(px(LANE))
+                            .max_w(px(lane_max(cx)))
                             .child(
                                 div()
                                     .absolute()
@@ -2474,8 +2520,8 @@ impl ChatView {
                     .is_some_and(|root| same_path(&p.workspace_root, root))
         });
         let viewport = window.viewport_size();
-        let short = viewport.height <= px(448.);
-        let (size, leading) = if viewport.width >= px(640.) {
+        let short = viewport.height * window.zoom() <= px(448.);
+        let (size, leading) = if super::chrome::media_width(window) >= px(640.) {
             (px(30.), px(36.))
         } else {
             (px(24.), px(32.))
@@ -2516,7 +2562,7 @@ impl ChatView {
                 .unwrap_or_else(|| "Choose a project".into())
                 .into();
             let lead = "What should we build in";
-            let inline = viewport.width >= px(1024.) && {
+            let inline = super::chrome::media_width(window) >= px(1024.) && {
                 let font = |weight| Font {
                     weight,
                     ..font(theme.font_family.clone())
@@ -2525,7 +2571,7 @@ impl ChatView {
                     + px(8.)
                     + super::tracked::width(&name, font(FontWeight::MEDIUM), size, TIGHT, window)
                     + super::tracked::width("?", font(FontWeight::NORMAL), size, TIGHT, window);
-                width <= px(LANE).min(viewport.width - px(TOP_BAR))
+                width <= px(lane_max(cx)).min(viewport.width - px(top_bar()))
             };
             if inline {
                 h_flex()
@@ -2674,14 +2720,25 @@ impl Render for ChatView {
         let composer_height = self.composer.read(cx).height.get() + self.child_approvals.height.get();
         let background = cx.theme().background;
         let inset = self.chat_inset(window, cx);
-        let canvas_width = if self.embedded {
-            embedded_width(&self.stores, window, cx)
-        } else {
-            details::Canvas::measure(&self.stores, window, cx).width
+        let canvas = (!self.embedded).then(|| details::Canvas::measure(&self.stores, window, cx));
+        let canvas_width = match canvas {
+            Some(canvas) => canvas.width,
+            None => embedded_width(&self.stores, window, cx),
         };
+        let lane_max = lane_max(cx);
+        LANE_NOW.set(lane_max);
         self.lane_width.set(
-            (px(canvas_width) - inset - px(2. * LANE_GUTTER)).clamp(px(0.), px(LANE)),
+            (px(canvas_width) - inset - px(2. * LANE_GUTTER)).clamp(px(0.), px(lane_max)),
         );
+        self.html_lane.set(canvas.and_then(|canvas| {
+            details::html_preview_lane(
+                canvas,
+                self.inline_card(window, cx),
+                f32::from(inset),
+                f32::from(self.lane_width.get()),
+                html_preview_max(cx),
+            )
+        }));
         // The divider stands in for the header-height fade (`listHeaderLeadingContent`).
         let divider = matches!(self.rows.first(), Some(Row::ContextDivider));
         // `MessagesTimeline`: the list runs under the composer, which floats over its end, and
@@ -2744,7 +2801,7 @@ impl Render for ChatView {
                             .flex()
                             .justify_center()
                             .px(lane_gutter(window))
-                            .child(div().w_full().max_w(px(LANE)).child(approvals))
+                            .child(div().w_full().max_w(px(lane_max)).child(approvals))
                     }))
                     .child(self.composer_slot(cx)),
             );
@@ -2759,16 +2816,42 @@ impl Render for ChatView {
                 .child(column)
                 .into_any_element();
         }
-        // `ChatTerminalDrawers` sits below the canvas, spanning the details card too.
-        let drawer = self.terminal.as_ref().and_then(|terminal| {
-            let composer = self.composer.read(cx).height.get();
-            let height = terminal.read(cx).height(window, composer, cx)?;
-            Some(
-                terminal
+        // `ChatTerminalDrawers` sits below the canvas, spanning the details card too. Panel
+        // animations ease its row open from nothing (`grid-rows-[0fr]`) and closed again.
+        let composer = self.composer.read(cx).height.get();
+        let open_height = self
+            .terminal
+            .as_ref()
+            .and_then(|terminal| terminal.read(cx).height(window, composer, cx));
+        if let Some(height) = open_height {
+            self.drawer_height = height;
+        }
+        let scope = self.thread.read(cx).thread_id.clone().map(SharedString::from);
+        let run = self.drawer_motion.update(
+            open_height.is_some(),
+            scope,
+            |this: &mut Self| &mut this.drawer_motion,
+            cx,
+        );
+        let drawer_height = self.drawer_height;
+        let drawer = self
+            .terminal
+            .as_ref()
+            .filter(|_| self.drawer_motion.present())
+            .map(|terminal| {
+                let view = terminal
                     .clone()
-                    .cached(StyleRefinement::default().w_full().h(height).flex_none()),
-            )
-        });
+                    .cached(StyleRefinement::default().w_full().h(drawer_height).flex_none());
+                match run {
+                    None => view.into_any_element(),
+                    Some(_) => super::motion::animate(
+                        div().w_full().flex_none().overflow_hidden().h(drawer_height).child(view),
+                        "drawer-motion",
+                        run,
+                        move |row, open| row.h(drawer_height * open),
+                    ),
+                }
+            });
         v_flex()
             .relative()
             .flex_1()

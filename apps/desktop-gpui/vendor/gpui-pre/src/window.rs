@@ -1282,6 +1282,8 @@ pub struct Window {
     modifiers: Modifiers,
     capslock: Capslock,
     scale_factor: f32,
+    /// The page zoom `set_zoom` applies over the display's scale factor.
+    zoom: f32,
     pub(crate) bounds_observers: SingleSubscriberSet<AnyObserver>,
     appearance: WindowAppearance,
     pub(crate) appearance_observers: SingleSubscriberSet<AnyObserver>,
@@ -2325,7 +2327,7 @@ impl Window {
                 // updated, in which case the event stays with GPUI.
                 handle
                     .update(&mut cx, |_, window, _| {
-                        window.hit_test_native_view(position)
+                        window.hit_test_native_view(position * (1. / window.zoom))
                     })
                     .ok()
                     .flatten()
@@ -2473,6 +2475,7 @@ impl Window {
             modifiers,
             capslock,
             scale_factor,
+            zoom: 1.,
             bounds_observers: SingleSubscriberSet::new(),
             appearance,
             appearance_observers: SingleSubscriberSet::new(),
@@ -2877,7 +2880,16 @@ impl Window {
     /// - `Some(&[])` is an empty region, so the window receives no pointer or touch input.
     /// - `None` resets the region to the default, so the whole window receives input again.
     pub fn set_input_region(&self, region: Option<&[Bounds<Pixels>]>) {
-        self.platform_window.set_input_region(region);
+        if self.zoom == 1. {
+            return self.platform_window.set_input_region(region);
+        }
+        let zoomed: Option<Vec<Bounds<Pixels>>> = region.map(|rects| {
+            rects
+                .iter()
+                .map(|r| Bounds::new(r.origin * self.zoom, r.size.map(|v| v * self.zoom)))
+                .collect()
+        });
+        self.platform_window.set_input_region(zoomed.as_deref());
     }
 
     /// Return the `WindowBounds` to indicate that how a window should be opened
@@ -3160,11 +3172,11 @@ impl Window {
     /// the platform window, then notifies observers. Normally called automatically
     /// by the platform's resize callback, but exposed publicly for test infrastructure.
     pub fn bounds_changed(&mut self, cx: &mut App) {
-        self.scale_factor = self.platform_window.scale_factor();
-        self.viewport_size = self.platform_window.content_size();
+        self.scale_factor = self.platform_window.scale_factor() * self.zoom;
+        self.viewport_size = self.platform_window.content_size().map(|v| v * (1. / self.zoom));
         self.last_window_bounds = self.platform_window.window_bounds();
         cx.sync_window_update_entry(self);
-        self.mouse_position = self.platform_window.mouse_position();
+        self.mouse_position = self.platform_window.mouse_position() * (1. / self.zoom);
 
         self.refresh();
 
@@ -3282,7 +3294,7 @@ impl Window {
 
     /// Set the content size of the window.
     pub fn resize(&mut self, size: Size<Pixels>) {
-        self.platform_window.resize(size);
+        self.platform_window.resize(size.map(|v| v * self.zoom));
     }
 
     /// Returns whether or not the window is currently fullscreen
@@ -3327,7 +3339,8 @@ impl Window {
     /// During drawing this is a consistent frame snapshot. Outside drawing it
     /// reflects the latest platform sample, not a synchronous geometry query.
     pub fn visual_viewport_bounds(&self) -> Bounds<Pixels> {
-        self.platform_window.visual_viewport_bounds()
+        let bounds = self.platform_window.visual_viewport_bounds();
+        Bounds::new(bounds.origin * (1. / self.zoom), bounds.size.map(|v| v * (1. / self.zoom)))
     }
 
     /// Returns a conservative rectangle avoiding platform-known obscured content.
@@ -3388,7 +3401,7 @@ impl Window {
 
     /// Opens the native title bar context menu, useful when implementing client side decorations (Wayland and X11)
     pub fn show_window_menu(&self, position: Point<Pixels>) {
-        self.platform_window.show_window_menu(position)
+        self.platform_window.show_window_menu(position * self.zoom)
     }
 
     /// Handle window movement for Linux and macOS.
@@ -3402,7 +3415,7 @@ impl Window {
     /// When using client side decorations, set this to the width of the invisible decorations (Wayland and X11)
     pub fn set_client_inset(&mut self, inset: Pixels) {
         self.client_inset = Some(inset);
-        self.platform_window.set_client_inset(inset);
+        self.platform_window.set_client_inset(inset * self.zoom);
     }
 
     /// Sets the client-drawn corner radii so platform effects can match the window's shape.
@@ -3498,8 +3511,24 @@ impl Window {
     /// Overrides the display scale factor for tests.
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_scale_factor(&mut self, scale_factor: f32) {
-        self.scale_factor = scale_factor;
+        self.scale_factor = scale_factor * self.zoom;
         self.refresh();
+    }
+
+    /// The page zoom over the display's scale factor (1 by default).
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    /// Zooms the whole window like a browser page: every logical pixel draws `zoom` times
+    /// larger, so the viewport and pointer positions shrink by the same factor.
+    pub fn set_zoom(&mut self, zoom: f32, cx: &mut App) {
+        let zoom = if zoom.is_finite() && zoom > 0. { zoom } else { 1. };
+        if zoom == self.zoom {
+            return;
+        }
+        self.zoom = zoom;
+        self.bounds_changed(cx);
     }
 
     /// The size of an em for the base font of the application. Adjusting this value allows the
@@ -6209,6 +6238,11 @@ impl Window {
     /// Dispatch a mouse, keyboard, or touch event on the window.
     #[profiling::function]
     pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
+        let event = if self.zoom == 1. {
+            event
+        } else {
+            event.unzoomed(self.zoom)
+        };
         #[cfg(feature = "profiler")]
         self.window_profiler.begin_input(event.kind_name());
         let update_count_before = self.invalidator.update_count();

@@ -2,6 +2,7 @@
 //! so the web's `ChatMarkdown`) parses with, so both read the same GFM the same way.
 
 use super::links::{self, Citation};
+use super::math::{self, Formula};
 use crate::model::prompt;
 use crate::ui::composer::chip::ChipIcon;
 use gpui_kit::SharedString;
@@ -20,6 +21,8 @@ pub struct Marks {
     pub link: Option<u16>,
     /// A context chip's icon placeholder and label, by its index in `Inline::chips`.
     pub chip: Option<u16>,
+    /// A formula's copy text (`\(…\)`), drawn as its SVG, by its index in `Inline::math`.
+    pub math: Option<u16>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -39,6 +42,15 @@ pub struct Inline {
     pub breaks: Rc<[(usize, bool)]>,
     /// Inline context chips: each is `CHIP_ICON` then its label, which never breaks.
     pub chips: Rc<[Chip]>,
+    /// Inline formulas, each one box over its copy text.
+    pub math: Rc<[MathAtom]>,
+}
+
+/// An inline formula: its text range in `Inline::text`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MathAtom {
+    pub formula: Rc<Formula>,
+    pub at: Range<usize>,
 }
 
 /// The character a chip's icon stands on in `Inline::text`.
@@ -81,6 +93,7 @@ impl Inline {
             text,
             links: Rc::default(),
             chips: Rc::default(),
+            math: Rc::default(),
         }
     }
 }
@@ -190,6 +203,10 @@ pub enum Block {
     Citation(Rc<Citation>),
     Media(Media),
     Details(Details),
+    /// Display math on a line of its own (`chat-markdown-math-display`).
+    Math(Rc<Formula>),
+    /// A paragraph that holds display math between its lines of text.
+    Group(Vec<Block>),
 }
 
 #[derive(Debug, Default)]
@@ -200,21 +217,28 @@ pub struct Document {
 }
 
 pub fn parse(source: &str) -> Document {
-    parse_with(source, None)
+    parse_with(source, None, math::enabled())
 }
 
 /// `UserMessageBody`'s markdown: single line breaks kept (`lineBreaks`), a single `~` left as
 /// text, and the references the composer sent drawn as chips.
 pub fn parse_user(source: &str, chips: &UserChips) -> Document {
-    parse_with(source, Some(chips))
+    parse_with(source, Some(chips), math::enabled())
 }
 
-fn parse_with(source: &str, user: Option<&UserChips>) -> Document {
+fn parse_with(source: &str, user: Option<&UserChips>, math: bool) -> Document {
     let mut options = markdown::ParseOptions::gfm();
     if user.is_some() {
         options.gfm_strikethrough_single_tilde = false;
     }
-    let Ok(root) = markdown::to_mdast(source, &options) else {
+    // Words finds the formulas; markdown-rs reads the rest with each one masked.
+    let formulas = if math {
+        math::formulas(source, user.is_some())
+    } else {
+        Vec::new()
+    };
+    let masked = (!formulas.is_empty()).then(|| math::mask(source, &formulas));
+    let Ok(root) = markdown::to_mdast(masked.as_deref().unwrap_or(source), &options) else {
         return Document {
             blocks: vec![Block::Paragraph(Inline::plain(source.to_owned()))],
             user: user.is_some(),
@@ -232,6 +256,7 @@ fn parse_with(source: &str, user: Option<&UserChips>) -> Document {
         media: 0,
         details: 0,
         user,
+        formulas,
     };
     let mut blocks = cx.blocks(root.children().map(Vec::as_slice).unwrap_or_default());
     if !cx.footnotes.is_empty() {
@@ -275,6 +300,14 @@ struct Cx<'a> {
     media: usize,
     details: usize,
     user: Option<&'a UserChips>,
+    /// What Words typeset, by the mark that stands for each in the masked text.
+    formulas: Vec<Rc<Formula>>,
+}
+
+/// A paragraph's children cut around its display formulas.
+enum Part {
+    Nodes(Vec<Node>),
+    Display(Rc<Formula>),
 }
 
 impl Cx<'_> {
@@ -323,9 +356,132 @@ impl Cx<'_> {
         blocks
     }
 
+    /// A paragraph's text, split around what shows as a block of its own: display math, a
+    /// reply's card, a quoted passage and media.
+    fn paragraph(&mut self, children: &[Node]) -> Vec<Block> {
+        let parts = self.display_parts(children);
+        if parts.len() == 1
+            && let Some(Part::Nodes(_)) = parts.first()
+        {
+            return self.paragraph_text(children);
+        }
+        // Display math Words left in the paragraph sits between its lines with no margins;
+        // math it set as a block of its own parts the paragraph in two.
+        let mut blocks = Vec::new();
+        let mut group: Vec<Block> = Vec::new();
+        let mut grouped = false;
+        let flush = |group: &mut Vec<Block>, grouped: &mut bool, blocks: &mut Vec<Block>| {
+            if std::mem::take(grouped) {
+                let inner = std::mem::take(group)
+                    .into_iter()
+                    .map(|block| match block {
+                        Block::Paragraph(inline) => Block::Plain(inline),
+                        other => other,
+                    })
+                    .collect();
+                blocks.push(Block::Group(inner));
+            } else {
+                blocks.append(group);
+            }
+        };
+        for part in parts {
+            match part {
+                Part::Nodes(nodes) => group.extend(self.paragraph_text(&nodes)),
+                Part::Display(formula) if formula.in_paragraph => {
+                    grouped = true;
+                    group.push(Block::Math(formula));
+                }
+                Part::Display(formula) => {
+                    flush(&mut group, &mut grouped, &mut blocks);
+                    blocks.push(Block::Math(formula));
+                }
+            }
+        }
+        flush(&mut group, &mut grouped, &mut blocks);
+        blocks
+    }
+
+    /// `children` cut at each display formula in their text.
+    fn display_parts(&self, children: &[Node]) -> Vec<Part> {
+        let mut parts = Vec::new();
+        let mut run: Vec<Node> = Vec::new();
+        for child in children {
+            let Node::Text(text) = child else {
+                run.push(child.clone());
+                continue;
+            };
+            let mut cursor = 0;
+            for (at, index, filler) in self.marks_in(&text.value) {
+                let formula = &self.formulas[index];
+                if !formula.display {
+                    continue;
+                }
+                if cursor < at {
+                    run.push(Node::Text(mdast::Text {
+                        value: text.value[cursor..at].to_owned(),
+                        position: None,
+                    }));
+                }
+                if !run.is_empty() {
+                    parts.push(Part::Nodes(std::mem::take(&mut run)));
+                }
+                parts.push(Part::Display(formula.clone()));
+                cursor = at + 3 + filler;
+            }
+            if cursor == 0 {
+                run.push(child.clone());
+            } else if cursor < text.value.len() {
+                run.push(Node::Text(mdast::Text {
+                    value: text.value[cursor..].to_owned(),
+                    position: None,
+                }));
+            }
+        }
+        if !run.is_empty() || parts.is_empty() {
+            parts.push(Part::Nodes(run));
+        }
+        parts
+    }
+
+    /// The formula marks in `value`: where each starts, its formula, and its filler's length.
+    fn marks_in(&self, value: &str) -> Vec<(usize, usize, usize)> {
+        if self.formulas.is_empty() {
+            return Vec::new();
+        }
+        value
+            .char_indices()
+            .filter_map(|(at, c)| {
+                let (index, filler) = math::marked(c, &self.formulas)?;
+                let rest = value.as_bytes().get(at + 3..at + 3 + filler)?;
+                rest.iter().all(|b| *b == b'x').then_some((at, index, filler))
+            })
+            .collect()
+    }
+
+    /// Text with inline formulas in it: each formula's mark and filler become its atom.
+    fn push_text(&self, value: &str, marks: Marks, out: &mut Builder) {
+        let mut cursor = 0;
+        for (at, index, filler) in self.marks_in(value) {
+            if at < cursor {
+                continue;
+            }
+            self.push_plain(&value[cursor..at], marks, out);
+            out.math(self.formulas[index].clone(), marks);
+            cursor = at + 3 + filler;
+        }
+        self.push_plain(&value[cursor..], marks, out);
+    }
+
+    fn push_plain(&self, value: &str, marks: Marks, out: &mut Builder) {
+        match self.user {
+            Some(user) => push_user_text(value, marks, user, out),
+            None => out.push(value, marks),
+        }
+    }
+
     /// A paragraph's text, split around what shows as a block of its own: a reply's card, a
     /// quoted passage and media.
-    fn paragraph(&mut self, children: &[Node]) -> Vec<Block> {
+    fn paragraph_text(&mut self, children: &[Node]) -> Vec<Block> {
         let lone = children
             .iter()
             .filter(|child| !matches!(child, Node::Text(t) if t.value.trim().is_empty()))
@@ -561,6 +717,7 @@ impl Cx<'_> {
                 text: display.into(),
                 links: Rc::default(),
                 chips: Rc::default(),
+                math: Rc::default(),
             },
             raw: raw.into(),
         }
@@ -719,10 +876,7 @@ impl Cx<'_> {
     fn walk(&mut self, nodes: &[Node], marks: Marks, out: &mut Builder) {
         for node in nodes {
             match node {
-                Node::Text(text) => match self.user {
-                    Some(user) => push_user_text(&text.value, marks, user, out),
-                    None => out.push(&text.value, marks),
-                },
+                Node::Text(text) => self.push_text(&text.value, marks, out),
                 Node::Strong(n) => self.walk(
                     &n.children,
                     Marks {
@@ -857,6 +1011,7 @@ struct Builder {
     links: Vec<SharedString>,
     pending_space: Option<Marks>,
     chips: Vec<Chip>,
+    math: Vec<MathAtom>,
     /// `remark-breaks`: a line break in the source breaks the line.
     breaks: bool,
 }
@@ -887,6 +1042,29 @@ impl Builder {
         let mut buf = [0; 4];
         self.emit(CHIP_ICON.encode_utf8(&mut buf), marks);
         self.emit(label, marks);
+    }
+
+    /// An inline formula (`[data-markdown-math]`): its copy text, `\(tex\)`, drawn as one box
+    /// that never breaks and is never bold or italic.
+    fn math(&mut self, formula: Rc<Formula>, marks: Marks) {
+        if let Some(space_marks) = self.pending_space.take() {
+            self.emit(" ", space_marks);
+        }
+        let marks = Marks {
+            math: Some(self.math.len() as u16),
+            strong: false,
+            emphasis: false,
+            code: false,
+            chip: None,
+            ..marks
+        };
+        let copy = format!("\\({}\\)", formula.tex.replace(['\n', '\r'], " "));
+        let start = self.text.len();
+        self.emit(&copy, marks);
+        self.math.push(MathAtom {
+            formula,
+            at: start..self.text.len(),
+        });
     }
 
     /// An icon in the text that is no chip: its label, if any, keeps its own marks.
@@ -991,12 +1169,19 @@ impl Builder {
                 |offset: usize| self.chips.iter().any(|chip| offset == chip.at + CHIP_ICON.len_utf8());
             breaks.retain(|(offset, _)| !inside(*offset) && !after_icon(*offset));
         }
+        if !self.math.is_empty() {
+            let math = &self.math;
+            breaks.retain(|(offset, _)| {
+                !math.iter().any(|atom| atom.at.start < *offset && *offset < atom.at.end)
+            });
+        }
         Inline {
             breaks: breaks.into(),
             text: self.text.into(),
             spans: self.spans.into(),
             links: self.links.into(),
             chips: self.chips.into(),
+            math: self.math.into(),
         }
     }
 }
@@ -1046,6 +1231,15 @@ fn trim_inline_start(inline: Inline, len: usize) -> Inline {
         spans: spans.into(),
         links: inline.links,
         chips: inline.chips,
+        math: inline
+            .math
+            .iter()
+            .filter(|atom| atom.at.start >= len)
+            .map(|atom| MathAtom {
+                formula: atom.formula.clone(),
+                at: atom.at.start - len..atom.at.end - len,
+            })
+            .collect(),
     }
 }
 

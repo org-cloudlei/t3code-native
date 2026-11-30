@@ -813,7 +813,7 @@ impl Render for ToastStack {
         };
         let width = (f32::from(viewport.width) - inset * 2.).clamp(0., toast::MAX_WIDTH);
         let left = f32::from(viewport.width) - inset - width;
-        let top = super::chrome::TOP_BAR + inset;
+        let top = super::chrome::top_bar() + inset;
 
         let measured = self.heights.borrow().clone();
         // One line of text until the first paint measures a new toast.

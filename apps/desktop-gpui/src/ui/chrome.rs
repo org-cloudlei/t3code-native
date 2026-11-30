@@ -8,8 +8,28 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
 
-/// `TITLEBAR_HEIGHT` / `MACOS_WORKSPACE_TOPBAR_HEIGHT`.
-pub const TOP_BAR: f32 = if cfg!(target_os = "macos") { 52. } else { 40. };
+/// `TITLEBAR_HEIGHT` / `MACOS_WORKSPACE_TOPBAR_HEIGHT`, in CSS pixels.
+const TOP_BAR_PX: f32 = if cfg!(target_os = "macos") { 52. } else { 40. };
+
+/// The window's zoom (Interface size), as `1.0`'s bits until it is set.
+static ZOOM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
+
+/// Interface size zooms the window; sizes the web keeps in pixels divide it back out.
+pub fn set_zoom(zoom: f32) {
+    ZOOM.store(zoom.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The viewport's width in CSS pixels, which media queries compare against: Interface size
+/// zooms the window, but breakpoints stay where they are.
+pub fn media_width(window: &Window) -> Pixels {
+    window.viewport_size().width * window.zoom()
+}
+
+/// `--workspace-topbar-height`: pixels beside the native window controls, so Interface size
+/// leaves it as it is (`index.css`, `.wco`).
+pub fn top_bar() -> f32 {
+    TOP_BAR_PX / f32::from_bits(ZOOM.load(std::sync::atomic::Ordering::Relaxed))
+}
 
 /// Width Chromium's Linux caption buttons take from the top-right of the overlay.
 const CONTROLS_WIDTH: f32 = if cfg!(target_os = "macos") { 0. } else { 113. };
@@ -83,7 +103,7 @@ pub fn window_controls(window: &Window, cx: &App) -> Option<AnyElement> {
             .top_0()
             .right_0()
             .w(px(CONTROLS_WIDTH))
-            .h(px(TOP_BAR))
+            .h(px(top_bar()))
             .flex()
             .items_center()
             .justify_end()

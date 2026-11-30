@@ -113,9 +113,31 @@ impl Fonts {
         }
     }
 
-    /// `--font-size-prompt`: `text-sm` unless typography is split.
+    /// Interface size (`html { font-size }`): the window zooms by it, as every rem-based size
+    /// on the web grows with the root font.
+    pub fn zoom(&self) -> f32 {
+        self.size_interface / DEFAULT_INTERFACE_SIZE
+    }
+
+    /// A size the web sets in `px`, which the root font leaves alone: the window's zoom is
+    /// divided back out.
+    fn unzoomed(&self, size: f32) -> f32 {
+        size / self.zoom()
+    }
+
+    /// `--font-size-prompt`: `text-sm` (which scales with the interface) unless typography is
+    /// split, when it is the prompt's own pixel size.
     pub fn prompt_size(&self) -> f32 {
-        if self.separate { self.size_prompt } else { 14. }
+        if self.separate {
+            self.unzoomed(self.size_prompt)
+        } else {
+            14.
+        }
+    }
+
+    /// `--font-size-code`: code blocks in chat and previews, in pixels.
+    pub fn code_size(&self) -> f32 {
+        self.unzoomed(self.size_code)
     }
 
     /// `resolveTerminalFontPreference`: the code font unless typography is split.
@@ -128,13 +150,13 @@ impl Fonts {
         first(family).map(str::to_owned)
     }
 
-    /// `resolveTerminalFontSizePreference`.
+    /// `resolveTerminalFontSizePreference`, in pixels.
     pub fn terminal_size(&self) -> f32 {
-        if self.separate {
+        self.unzoomed(if self.separate {
             self.size_terminal
         } else {
             self.size_code
-        }
+        })
     }
 }
 
@@ -220,6 +242,10 @@ mod tests {
         let fonts = Fonts::read(&prefs);
         assert_eq!(fonts.code_family().as_ref(), "Fira Code");
         assert_eq!(fonts.size_interface, 20.);
+        // Pixel sizes hold still while the interface zooms.
+        assert_eq!(fonts.zoom(), 1.25);
+        assert_eq!(fonts.code_size() * fonts.zoom(), DEFAULT_CODE_SIZE);
+        assert_eq!(fonts.prompt_size(), 14.);
         assert_eq!(fonts.terminal_family().as_deref(), Some("Fira Code"));
         assert_eq!(fonts.composer_family().as_ref(), DEFAULT_SANS);
         prefs.client.insert(ADVANCED_KEY.into(), json!(true));

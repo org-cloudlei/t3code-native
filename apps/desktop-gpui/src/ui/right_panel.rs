@@ -12,7 +12,7 @@ pub mod side_chat;
 pub mod surfaces;
 pub mod webview;
 
-use super::chrome::{CONTROLS_RIGHT, TOP_BAR};
+use super::chrome::{CONTROLS_RIGHT, top_bar};
 use super::widgets::{Typography, kbd, lucide, tip};
 use crate::model::right_panel::{self as model, Launcher, PanelState, Surface};
 use crate::state::{Page, Route, Stores};
@@ -495,7 +495,7 @@ pub fn titlebar_controls(stores: &Stores, cx: &App) -> AnyElement {
         .absolute()
         .top_0()
         .right(px(CONTROLS_RIGHT + 1.))
-        .h(px(TOP_BAR))
+        .h(px(top_bar()))
         .gap_1()
         .child(maximize_toggle(stores, cx))
         .children(terminal)
@@ -1194,7 +1194,7 @@ impl RightPanelView {
             .items_center()
             .justify_center()
             .px_6()
-            .pb(px(TOP_BAR))
+            .pb(px(top_bar()))
             .child(
                 div()
                     .w_full()
@@ -1566,7 +1566,7 @@ impl Render for RightPanelView {
         let maximized = matches!(placement, Some(Placement::Maximized));
         let bar = super::chrome::drag_area(h_flex().id("right-panel-tab-bar"))
             .relative()
-            .h(px(TOP_BAR))
+            .h(px(top_bar()))
             .flex_none()
             .gap_1()
             .pl_2()

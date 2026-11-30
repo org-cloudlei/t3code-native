@@ -214,8 +214,12 @@ fn root_font_size(svg: &str) -> Option<f32> {
     })
 }
 
-/// The fonts diagrams and SVG images are drawn in: the app's Inter, then the system's. Loaded
-/// once, on the first worker that needs them.
+/// The fonts diagrams, formulas and SVG images are drawn in: the app's Inter, then the system's.
+/// Loaded once, on the first worker that needs them.
+pub(super) fn svg_options() -> &'static usvg::Options<'static> {
+    options()
+}
+
 fn options() -> &'static usvg::Options<'static> {
     static OPTIONS: std::sync::OnceLock<usvg::Options<'static>> = std::sync::OnceLock::new();
     OPTIONS.get_or_init(|| {
@@ -226,17 +230,68 @@ fn options() -> &'static usvg::Options<'static> {
         }
         db.load_system_fonts();
         db.set_sans_serif_family(family);
+        // Chromium's `serif` is Times New Roman, which fontconfig on Linux answers with a
+        // metric-compatible face when it is missing; formulas use it where the system has no math
+        // font.
+        if cfg!(target_os = "linux")
+            && let Some(serif) = [
+                "Times New Roman",
+                "Liberation Serif",
+                "Tinos",
+                "Nimbus Roman",
+                "DejaVu Serif",
+                "FreeSerif",
+            ]
+            .into_iter()
+            .find(|name| db.faces().any(|face| face.families.iter().any(|(f, _)| f == name)))
+        {
+            db.set_serif_family(serif);
+        }
         let mut options = usvg::Options {
             font_family: family.to_owned(),
             fontdb: Arc::new(db),
             ..usvg::Options::default()
         };
+        if cfg!(target_os = "linux") {
+            options.font_resolver.select_fallback = linux_fallback();
+        }
         // Nothing an SVG says may read a file or a URL; pele draws no images.
         options.image_href_resolver = usvg::ImageHrefResolver {
             resolve_data: Box::new(|_, _, _| None),
             resolve_string: Box::new(|_, _| None),
         };
         options
+    })
+}
+
+/// A face for a character the chosen font lacks, as Chromium asks fontconfig on Linux: the
+/// stock `sans-serif` preferences that have it, then any face that does.
+fn linux_fallback() -> usvg::FallbackSelectionFn<'static> {
+    const SANS: [&str; 9] = [
+        "DejaVu Sans",
+        "Bitstream Vera Sans",
+        "Verdana",
+        "Arial",
+        "Liberation Sans",
+        "Nimbus Sans",
+        "Noto Sans",
+        "FreeSans",
+        "Noto Sans Math",
+    ];
+    let default = usvg::FontResolver::default_fallback_selector();
+    Box::new(move |c, exclude, db| {
+        // The stock selector takes the first face with the character, so each preferred family
+        // is offered alone by excluding every other face.
+        let preferred = SANS.iter().find_map(|name| {
+            let mut others = exclude.to_vec();
+            others.extend(
+                db.faces()
+                    .filter(|face| !face.families.iter().any(|(family, _)| family == name))
+                    .map(|face| face.id),
+            );
+            default(c, &others, db)
+        });
+        preferred.or_else(|| default(c, exclude, db))
     })
 }
 
@@ -258,7 +313,7 @@ pub fn rasterize_svg_image(bytes: &[u8], max_side: u32) -> Option<(Arc<RenderIma
     Some((rasterize_tree(&tree, width, height)?, natural))
 }
 
-fn rasterize_tree(tree: &usvg::Tree, width: u32, height: u32) -> Option<Arc<RenderImage>> {
+pub(super) fn rasterize_tree(tree: &usvg::Tree, width: u32, height: u32) -> Option<Arc<RenderImage>> {
     let mut pixmap = tiny_skia::Pixmap::new(width.max(1), height.max(1))?;
     let size = tree.size();
     let transform = tiny_skia::Transform::from_scale(

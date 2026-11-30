@@ -22,7 +22,7 @@ pub mod tasks;
 pub mod usage;
 pub mod workspace;
 
-use super::chat::{LANE, TOP_BAR, lane_gutter};
+use super::chat::{lane_gutter, top_bar};
 use super::widgets::{Typography, lucide, tip};
 use crate::model::diff::DiffPreview;
 use crate::model::vcs::EnvMode;
@@ -68,6 +68,8 @@ pub struct Canvas {
     pub window_height: f32,
     /// `detailsCardTopInset`: the find bar's reserved strip while find is open.
     pub top_inset: f32,
+    /// `--chat-content-max-width`, which the Chat width setting picks.
+    pub lane: f32,
 }
 
 impl Canvas {
@@ -79,14 +81,14 @@ impl Canvas {
             width -= f32::from(layout.sidebar_width);
         }
         width -= super::right_panel::inline_width(stores, window, cx);
-        let mut height = f32::from(viewport.height) - TOP_BAR;
+        let mut height = f32::from(viewport.height) - top_bar();
         // The terminal drawer sits below the canvas. The composer's share of its cap is left
         // out; it only matters once the drawer is dragged near the window's height.
         if let Route::Thread(thread_id) = stores.nav.read(cx).view()
             && let Some(drawer) = layout.terminals.get(thread_id).filter(|d| d.open)
         {
             let viewport = f32::from(viewport.height);
-            let max = crate::model::terminal::max_drawer_height(viewport, TOP_BAR, 0.);
+            let max = crate::model::terminal::max_drawer_height(viewport, top_bar(), 0.);
             height -= crate::model::terminal::clamp_drawer_height(drawer.height, max);
         }
         Self {
@@ -95,6 +97,7 @@ impl Canvas {
             padding: f32::from(lane_gutter(window)),
             window_height: f32::from(viewport.height),
             top_inset: super::thread_find::reserved_top(cx),
+            lane: super::chat::lane_max(cx),
         }
     }
 }
@@ -130,13 +133,37 @@ pub fn inline_placement(canvas: Canvas) -> Option<Placement> {
 pub fn chat_inset_end(canvas: Canvas, card: Option<Placement>) -> f32 {
     let Some(card) = card else { return 0. };
     let padding = canvas.padding;
-    let centered = (canvas.width - padding * 2.).clamp(0., LANE);
+    let centered = (canvas.width - padding * 2.).clamp(0., canvas.lane);
     let lane_right = card.x - CLEARANCE;
     let width = centered.min(lane_right - padding).max(0.);
     let left = ((canvas.width - width) / 2.)
         .min(lane_right - width)
         .max(padding);
     (canvas.width - left * 2. - width).max(0.)
+}
+
+/// `resolveChatCanvasLayout`'s `htmlPreview` with no mini player: an HTML preview allowed wider
+/// than the chat lane (`maxHtmlPreviewWidth`) stays centered on it while that fits, and clear of
+/// the inline card. Returns its width and its start past the lane's, or `None` while it is no
+/// wider than the lane. `inset` and `chat_width` are the lane's end inset and width.
+pub fn html_preview_lane(
+    canvas: Canvas,
+    card: Option<Placement>,
+    inset: f32,
+    chat_width: f32,
+    max: f32,
+) -> Option<(f32, f32)> {
+    let padding = canvas.padding;
+    let chat_left = (canvas.width - inset - chat_width) / 2.;
+    let lane_end = card.map_or(canvas.width - padding, |card| card.x - CLEARANCE);
+    let width = max.min(lane_end - padding);
+    if width <= chat_width {
+        return None;
+    }
+    let left = (chat_left + (chat_width - width) / 2.)
+        .min(lane_end - width)
+        .max(padding);
+    Some((width, left - chat_left))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -356,7 +383,7 @@ impl Frame {
             None => (
                 CARD_WIDTH.min(canvas.width - 24.),
                 canvas.height - 52.,
-                (canvas.window_height - 104.).min(canvas.window_height - TOP_BAR - 16.),
+                (canvas.window_height - 104.).min(canvas.window_height - top_bar() - 16.),
             ),
         };
         let full = Rows::resolve(facts, Density::Full);
@@ -2449,8 +2476,8 @@ impl Render for DetailsView {
 #[cfg(test)]
 mod tests {
     use super::{
-        Canvas, Density, DiffPreview, Facts, Frame, Placement, Rows, TOP_BAR, VcsStatus,
-        changes_totals, chat_inset_end, editor_options, format_count, inline_placement,
+        Canvas, Density, DiffPreview, Facts, Frame, Placement, Rows, VcsStatus, top_bar,
+        changes_totals, chat_inset_end, editor_options, format_count, html_preview_lane, inline_placement,
         preferred_editor, resolve_density,
     };
     use super::scripts::primary_script;
@@ -2465,9 +2492,28 @@ mod tests {
             width,
             height,
             padding: 48.,
-            window_height: height + TOP_BAR,
+            window_height: height + top_bar(),
             top_inset: 0.,
+            lane: super::super::chat::LANE,
         }
+    }
+
+    #[test]
+    fn html_previews_widen_around_the_chat_lane() {
+        // A 1300px canvas: the 736px lane sits at 282; a 1152px preview centers on it.
+        let wide = canvas(1300., 700.);
+        assert_eq!(html_preview_lane(wide, None, 0., 736., 736.), None);
+        assert_eq!(html_preview_lane(wide, None, 0., 736., 1152.), Some((1152., -208.)));
+        // Full fills the canvas between its gutters.
+        assert_eq!(html_preview_lane(wide, None, 0., 736., 1e6), Some((1204., -234.)));
+        // Beside the inline card it stops 32px short of it.
+        let card = inline_placement(wide).unwrap();
+        let inset = chat_inset_end(wide, Some(card));
+        let lane = 1300. - inset - 96.;
+        let (width, offset) = html_preview_lane(wide, Some(card), inset, lane.min(736.), 1e6).unwrap();
+        assert_eq!(width, card.x - 32. - 48.);
+        let chat_left = (1300. - inset - lane.min(736.)) / 2.;
+        assert_eq!(chat_left + offset, 48.);
     }
 
     const REPO: Facts = Facts {
@@ -2561,7 +2607,7 @@ mod tests {
         let tiny = popover(150.);
         assert_eq!(tiny.density, Density::Essential);
         assert!(tiny.scrolls);
-        assert_eq!(tiny.height, 150. + TOP_BAR - 104.);
+        assert_eq!(tiny.height, 150. + top_bar() - 104.);
     }
 
     #[test]

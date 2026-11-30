@@ -36,6 +36,15 @@ first frame without one. The math shared by the renderers is on `BackdropBlur`.
 Layout only sees a group's hover through the hovering element's own state, so a `group_hover` that
 changes text color or size needs an element with an `id`.
 
+## Page zoom
+
+The web's Interface size sets the root font size, and almost every size in it is in rems. The
+native UI is in pixels, so the window zooms instead, as a browser page does.
+
+| Crate      | Change                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gpui-pre` | `Window::zoom`/`set_zoom` (`window.rs`): the scale factor is the display's times the zoom, and the viewport, the pointer position and every platform input event (`PlatformInput::unzoomed`, `interactive.rs`) shrink by it, while what GPUI hands the platform in window coordinates (window menu position, input region, client inset, resize, IME bounds in `platform.rs`) grows by it. Accessibility bounds, which GPUI reports in device pixels, follow on their own. |
+
 ## Demand-driven frames
 
 | Crate            | Change                                                                                                                                                                                                                          |

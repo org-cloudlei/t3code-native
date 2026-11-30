@@ -683,17 +683,34 @@ impl Traits {
         }
     }
 
-    /// What the trigger shows after the model name (`describeComposerEffort`).
-    fn suffix(&self) -> Suffix {
-        let word = self.column().0.and_then(|effort| match effort {
-            Control::Toggle { label, value, .. } => Some(format!(
+    /// What the trigger shows after the model name (`describeComposerEffort`): the effort's
+    /// word, or bars when Effort display asks for them.
+    fn suffix(&self, bars: bool) -> Suffix {
+        let reasoning = self.column().0;
+        let glyph = match reasoning {
+            Some(Control::Select { choices, value, .. }) => {
+                effort_glyph(choices, value.as_deref())
+            }
+            _ => None,
+        };
+        let word = match (&glyph, reasoning) {
+            // Workflow levels such as Max always show their name; the setting names every level.
+            (Some(glyph), _) => glyph
+                .special
+                .clone()
+                .or_else(|| (!bars).then(|| glyph.label.clone())),
+            (None, None) => None,
+            (None, Some(Control::Toggle { label, value, .. })) => Some(format!(
                 "{label} {}",
                 if *value == Some(true) { "On" } else { "Off" }
             )),
-            Control::Select { id, label, .. } => effort
+            (None, Some(effort @ Control::Select { id, label, .. })) => effort
                 .current_label()
                 .or_else(|| (id == "thinking").then(|| label.clone())),
-        });
+        };
+        let glyph = glyph
+            .filter(|_| word.is_none())
+            .map(|glyph| (glyph.count, glyph.filled));
         let fast = self.toggle("fastMode").is_some_and(Control::on)
             || self
                 .select("serviceTier")
@@ -701,6 +718,7 @@ impl Traits {
                 .is_some_and(|label| label == "Fast" || label == "Ultrafast");
         Suffix {
             word,
+            glyph,
             fast,
             ultracode: self.toggle("ultracode").is_some_and(Control::on),
             context_window: self
@@ -712,9 +730,100 @@ impl Traits {
 
 struct Suffix {
     word: Option<String>,
+    /// `EffortGlyph`: the bar count and how many are filled.
+    glyph: Option<(usize, usize)>,
     fast: bool,
     ultracode: bool,
     context_window: Option<String>,
+}
+
+/// `resolveEffortGlyph`'s result.
+#[derive(Debug, PartialEq)]
+struct EffortGlyph {
+    count: usize,
+    filled: usize,
+    /// A level that keeps its name (Max, Default, Ultra, Ultracode).
+    special: Option<String>,
+    label: String,
+}
+
+/// `resolveEffortGlyph`: one bar per ordinary level, filled up to the current one, with an off
+/// level as none filled. `choices` already leaves out prompt-injected levels.
+fn effort_glyph(choices: &[Choice], current: Option<&str>) -> Option<EffortGlyph> {
+    const NAMED: [&str; 4] = ["ultracode", "max", "default", "ultra"];
+    const OFF: [&str; 2] = ["off", "none"];
+    const MAX_BARS: usize = 7;
+    let listed: Vec<&Choice> = choices
+        .iter()
+        .filter(|c| !NAMED.contains(&c.id.as_str()))
+        .collect();
+    let current = current?;
+    if listed.len() < 2 || listed.len() > MAX_BARS {
+        return None;
+    }
+    // ACP agents may list levels high to low; an off level last marks that order.
+    let mut levels = listed;
+    if OFF.contains(&levels[levels.len() - 1].id.as_str()) {
+        levels.reverse();
+    }
+    let starts_at_off = OFF.contains(&levels[0].id.as_str());
+    let count = levels.len() - usize::from(starts_at_off);
+    if NAMED.contains(&current) {
+        let label = choices
+            .iter()
+            .find(|c| c.id == current)
+            .map_or_else(|| current.to_owned(), |c| c.label.clone());
+        return Some(EffortGlyph {
+            count,
+            filled: count,
+            special: Some(label.clone()),
+            label,
+        });
+    }
+    let index = levels.iter().position(|c| c.id == current)?;
+    Some(EffortGlyph {
+        count,
+        filled: if starts_at_off { index } else { index + 1 },
+        special: None,
+        label: levels[index].label.clone(),
+    })
+}
+
+/// `effortBarHeights`: bars rising by one whole-pixel step from about half height to `max`.
+fn effort_bar_heights(count: usize, max: f32) -> Vec<f32> {
+    let step = (max / 2. / (count.saturating_sub(1)).max(1) as f32).round().max(1.);
+    (0..count)
+        .map(|index| max - (count - 1 - index) as f32 * step)
+        .collect()
+}
+
+/// `EffortGlyph` at the trigger's size: 2px bars 4px apart on whole pixels, sitting 2px above
+/// the 14px box's bottom, which puts their base on the text baseline. They follow the text.
+fn effort_bars(count: usize, filled: usize, color: Hsla, hover: Hsla) -> Stateful<Div> {
+    const HEIGHT: f32 = 14.;
+    const STEP: f32 = 4.;
+    let max = HEIGHT - 2.;
+    let mut glyph = div()
+        .id("effort-glyph")
+        .relative()
+        .flex_none()
+        .w(px(STEP * count as f32 - 2.))
+        .h(px(HEIGHT));
+    for (index, height) in effort_bar_heights(count, max).into_iter().enumerate() {
+        let alpha = if index < filled { 1. } else { 0.4 };
+        glyph = glyph.child(
+            div()
+                .id(("effort-bar", index))
+                .absolute()
+                .left(px(index as f32 * STEP))
+                .top(px(max - height))
+                .w(px(2.))
+                .h(px(height))
+                .bg(color.opacity(alpha))
+                .group_hover("model-trigger", move |s| s.bg(hover.opacity(alpha))),
+        );
+    }
+    glyph
 }
 
 type SelectHandler = Rc<dyn Fn(Value, &mut Window, &mut App)>;
@@ -1212,9 +1321,19 @@ fn render_trigger(props: &Props, config: &ServerConfig, open: bool, cx: &App) ->
         .as_ref()
         .map(|s| config.model_label(s))
         .unwrap_or_else(|| "Choose model".into());
+    let bars = crate::ui::settings::client_value(
+        &Stores::get(cx).prefs.read(cx).prefs,
+        "effortDisplay",
+    ) == json!("bars");
     let suffix = Traits::new(config, props.selection.as_ref())
-        .map(|t| t.suffix())
-        .filter(|s| s.word.is_some() || s.fast || s.ultracode || s.context_window.is_some());
+        .map(|t| t.suffix(bars))
+        .filter(|s| {
+            s.word.is_some()
+                || s.glyph.is_some()
+                || s.fast
+                || s.ultracode
+                || s.context_window.is_some()
+        });
     let suffix_color = if open { foreground } else { muted };
     // `triggerTooltipContent`: the model, then the `modelPicker.toggle` chord.
     let tooltip = [Some(label.clone()), super::keys::label("modelPicker.toggle", cx)]
@@ -1246,6 +1365,9 @@ fn render_trigger(props: &Props, config: &ServerConfig, open: bool, cx: &App) ->
                     .group_hover("model-trigger", move |s| s.text_color(foreground))
                     .when_some(suffix.word, |h, word| {
                         h.child(div().max_w(px(96.)).truncate().child(word))
+                    })
+                    .when_some(suffix.glyph, |h, (count, filled)| {
+                        h.child(effort_bars(count, filled, suffix_color, foreground))
                     })
                     .when(suffix.fast, |h| {
                         h.child(filled("app-icons/ZapFilled.svg").size(px(12.)))
@@ -2755,7 +2877,8 @@ pub(crate) fn mention_models(config: &ServerConfig, query: &str) -> Vec<MentionM
 #[cfg(test)]
 mod tests {
     use super::{
-        Control, Item, Level, Row, Tab, Traits, display_name, offers_setup, rank, rows, search_score,
+        Choice, Control, Item, Level, Row, Tab, Traits, display_name, effort_bar_heights,
+        effort_glyph, offers_setup, rank, rows, search_score,
     };
     use crate::model::config::ServerConfig;
     use serde_json::json;
@@ -2862,6 +2985,34 @@ mod tests {
     }
 
     #[test]
+    fn effort_glyphs_follow_resolve_effort_glyph() {
+        let choices = |ids: &[&str]| -> Vec<Choice> {
+            ids.iter()
+                .map(|id| Choice {
+                    id: (*id).into(),
+                    label: id.to_uppercase(),
+                    description: None,
+                    default: false,
+                })
+                .collect()
+        };
+        let levels = choices(&["low", "medium", "high", "max"]);
+        let glyph = effort_glyph(&levels, Some("medium")).unwrap();
+        assert_eq!((glyph.count, glyph.filled, glyph.special), (3, 2, None));
+        // Max sits above the scale and keeps its name.
+        let max = effort_glyph(&levels, Some("max")).unwrap();
+        assert_eq!((max.count, max.filled, max.special.as_deref()), (3, 3, Some("MAX")));
+        // High-to-low lists with an off level read bottom up, and off fills none.
+        let acp = choices(&["high", "low", "off"]);
+        let off = effort_glyph(&acp, Some("off")).unwrap();
+        assert_eq!((off.count, off.filled), (2, 0));
+        assert_eq!(effort_glyph(&acp, Some("high")).unwrap().filled, 2);
+        assert_eq!(effort_glyph(&choices(&["only"]), Some("only")), None);
+        assert_eq!(effort_bar_heights(3, 12.), [6., 9., 12.]);
+        assert_eq!(effort_bar_heights(7, 12.), [6., 7., 8., 9., 10., 11., 12.]);
+    }
+
+    #[test]
     fn options_follow_the_selection_and_fill_defaults() {
         let descriptors = [
             json!({"id": "effort", "label": "Reasoning", "type": "select", "promptInjectedValues": ["ultrathink"], "options": [
@@ -2905,8 +3056,11 @@ mod tests {
                 value: "medium".into()
             }
         );
-        let suffix = traits.suffix();
+        let suffix = traits.suffix(false);
         assert_eq!(suffix.word.as_deref(), Some("Low"));
+        // Bars name nothing: Low fills the first of two (Ultrathink is prompt-injected).
+        let bars = traits.suffix(true);
+        assert_eq!((bars.word, bars.glyph), (None, Some((2, 1))));
         assert!(!suffix.fast && !suffix.ultracode);
         assert_eq!(suffix.context_window.as_deref(), Some("200K"));
     }

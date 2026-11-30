@@ -59,6 +59,14 @@ resvg = { version = "0.46", default-features = false, features = [
   "system-fonts",
   "memmap-fonts",
 ] }
+# Math in chat markdown: the web's renderer (Words, from `apps/web/node_modules`) is WebAssembly,
+# run by wasmi, a pure-Rust interpreter; resvg draws the formulas it typesets.
+wasmi = { version = "2.0.4", default-features = false, features = [
+  "std",
+  "simd",
+  "validate",
+  "auto-dispatch",
+] }
 
 [features]
 # The Browser surface's page on Linux: WebKitGTK on X11, through wry. Building needs

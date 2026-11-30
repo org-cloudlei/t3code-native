@@ -6,6 +6,7 @@
 mod find;
 mod flow;
 pub mod links;
+pub(crate) mod math;
 mod media;
 mod mermaid;
 mod parse;
@@ -52,8 +53,7 @@ const CELL_MAX: f32 = 24. * REM;
 const CELL_PAD_X: f32 = 0.75 * REM;
 const TH_PAD_Y: f32 = 0.55 * REM;
 const TD_PAD_Y: f32 = 0.45 * REM;
-/// `--font-size-code` and `leading-snug` on `.chat-markdown-codeblock`.
-const CODE_SIZE: f32 = 13.;
+/// `leading-snug` on `.chat-markdown-codeblock` (its size is `--font-size-code`).
 const CODE_LEADING: f32 = 1.375;
 const COPIED: Duration = Duration::from_millis(1200);
 const MAX_DOCUMENTS: usize = 512;
@@ -63,6 +63,7 @@ pub fn markdown(id: impl Into<SharedString>, text: &str) -> Markdown {
     let id = id.into();
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut hasher);
+    math::enabled().hash(&mut hasher);
     let hash = hasher.finish();
     let entry = DOCUMENTS.with(|docs| docs.borrow_mut().entry(&id, text, hash, None));
     Markdown {
@@ -81,6 +82,7 @@ pub fn user_markdown(id: impl Into<SharedString>, text: &str, chips: &UserChips)
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut hasher);
     chips.hash(&mut hasher);
+    math::enabled().hash(&mut hasher);
     let hash = hasher.finish();
     let entry = DOCUMENTS.with(|docs| docs.borrow_mut().entry(&id, text, hash, Some(chips)));
     Markdown {
@@ -312,6 +314,8 @@ struct Pal {
     danger: Hsla,
     sans: SharedString,
     mono: SharedString,
+    /// `--font-size-code`.
+    code_size: f32,
 }
 
 impl Pal {
@@ -345,6 +349,7 @@ impl Pal {
             danger: theme.danger,
             sans: theme.font_family.clone(),
             mono: theme.mono_font_family.clone(),
+            code_size: theme::fonts::get(cx).code_size(),
         }
     }
 }
@@ -399,7 +404,8 @@ fn margins(block: &Block) -> (f32, f32) {
         | Block::Media(_) => (BLOCK_MARGIN, BLOCK_MARGIN),
         // `my-2`.
         Block::Details(_) => (0.5 * REM, 0.5 * REM),
-        Block::Plain(_) | Block::Rule => (0., 0.),
+        Block::Plain(_) | Block::Rule | Block::Math(_) => (0., 0.),
+        Block::Group(children) => edges(children, BLOCK_MARGIN),
         Block::Heading(..) => (HEADING_TOP, HEADING_BOTTOM),
         Block::Quote(children) => edges(children, BLOCK_MARGIN),
         // `my-1`, around a title paragraph.
@@ -510,6 +516,43 @@ impl Renderer {
         ElementId::NamedInteger(name.into(), index as u64)
     }
 
+    /// Display math (`chat-markdown-math-display`): the SVG at `1.21em`, centered with `1em`
+    /// above and below (`margin: 1em auto`) inside the wrapper's padding, scrolling sideways when
+    /// it is wider than the message.
+    fn display_math(&self, formula: &Rc<math::Formula>, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Div {
+        let em = px(math::Formula::em(ctx.size()));
+        let (width, height) = (em * formula.width, em * formula.height);
+        let color = ctx.color.unwrap_or(self.pal.text);
+        let image = math::raster(formula, em, color, self.scale, self.view, window, cx);
+        let (pad_x, pad_y) = (px(math::PAD_X), px(math::PAD_Y));
+        div().w_full().px(pad_x).py(pad_y).child(
+            div()
+                .id(self.id("md-math", formula.range.start))
+                .w_full()
+                .flex()
+                .overflow_x_scroll()
+                .child(
+                    div()
+                        .relative()
+                        .flex_none()
+                        .mx_auto()
+                        .my(em)
+                        .w(width)
+                        .h(height)
+                        .when_some(image, |d, image| {
+                            d.child(
+                                img(image)
+                                    .absolute()
+                                    .left(-pad_x)
+                                    .top(-pad_y)
+                                    .w(width + pad_x * 2.)
+                                    .h(height + pad_y * 2.),
+                            )
+                        }),
+                ),
+        )
+    }
+
     /// Lays `blocks` out in a column, `indent` moving the first line of the first one.
     fn blocks(
         &self,
@@ -543,6 +586,8 @@ impl Renderer {
         cx: &mut App,
     ) -> Div {
         match block {
+            Block::Math(formula) => self.display_math(formula, ctx, window, cx),
+            Block::Group(children) => self.blocks(children, ctx, indent, window, cx),
             Block::Paragraph(inline) | Block::Plain(inline) => div().child(self.flow(
                 inline,
                 FlowStyle {
@@ -1032,7 +1077,7 @@ impl Renderer {
         let flow = self.flow(
             &code.display,
             FlowStyle {
-                size: Some(px(CODE_SIZE)),
+                size: Some(px(pal.code_size)),
                 leading: Some(CODE_LEADING),
                 family: Some(pal.mono.clone()),
                 color: if plain {
@@ -1176,7 +1221,7 @@ impl Renderer {
                 // `<pre className="invisible">{code}</pre>` holds the code's height.
                 let lines = source.trim_end().lines().count().max(1) as f32;
                 div()
-                    .h(self.snap(lines * CODE_SIZE * CODE_LEADING))
+                    .h(self.snap(lines * self.pal.code_size * CODE_LEADING))
                     .into_any_element()
             }
             mermaid::SlotRef::Failed(failure) => self.diagram_error(&failure, &source, index),

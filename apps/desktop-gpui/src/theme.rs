@@ -94,6 +94,8 @@ pub struct Applied {
     /// The device's own themes, which win an id over published ones (`getThemeDefinition`).
     pub custom: Vec<custom::CustomTheme>,
     custom_source: Vec<Value>,
+    /// Appearance contrast, as the setting's percent.
+    pub contrast: f64,
 }
 
 impl Global for Applied {}
@@ -147,6 +149,7 @@ fn standard_art_applied(appearance: Appearance) -> Applied {
         published_source: Value::Null,
         custom: Vec::new(),
         custom_source: Vec::new(),
+        contrast: palette::Contrast::DEFAULT,
     }
 }
 
@@ -178,7 +181,7 @@ fn apply_tokens(tokens: &Tokens, cx: &mut App) {
         c.background = h(tokens.background);
         c.foreground = h(tokens.foreground);
         c.popover = h(tokens.popover);
-        c.popover_foreground = h(tokens.foreground);
+        c.popover_foreground = h(tokens.popover_foreground);
         c.primary = h(tokens.primary);
         c.primary_foreground = h(tokens.primary_foreground);
         c.secondary = h(tokens.secondary);
@@ -345,16 +348,27 @@ pub fn apply_preference(cx: &mut App) {
             (appearance, definition.cloned())
         }
     };
+    let contrast = prefs
+        .client
+        .get("appearanceContrast")
+        .and_then(Value::as_f64)
+        .unwrap_or(palette::Contrast::DEFAULT);
     let unchanged = cx.try_global::<Applied>().is_some_and(|applied| {
         applied.appearance == appearance
             && applied.palette == definition
             && applied.published == published
             && applied.custom == custom
+            && applied.contrast == contrast
     });
     if unchanged {
         return;
     }
-    apply_tokens(&palette::tokens(definition.as_ref(), appearance), cx);
+    let tokens = palette::tokens(definition.as_ref(), appearance);
+    let id = definition.as_ref().map(|d| d.id.as_str());
+    apply_tokens(
+        &palette::contrasted(tokens, id, palette::Contrast::new(contrast)),
+        cx,
+    );
     let art = palette::stage_art(definition.as_ref(), appearance);
     cx.set_global(Applied {
         appearance,
@@ -364,6 +378,7 @@ pub fn apply_preference(cx: &mut App) {
         published_source: source,
         custom,
         custom_source,
+        contrast,
     });
     cx.refresh_windows();
 }
@@ -371,6 +386,8 @@ pub fn apply_preference(cx: &mut App) {
 /// Applies the device's theme and repaints it when the server publishes palettes.
 pub fn init(cx: &mut App) {
     apply_preference(cx);
+    fonts::refresh(cx);
+    refresh_interface(cx);
     let stores = crate::state::Stores::get(cx);
     cx.observe(&stores.config, |_, cx| apply_preference(cx))
         .detach();
@@ -378,8 +395,48 @@ pub fn init(cx: &mut App) {
     cx.observe(&stores.prefs, |_, cx| {
         apply_preference(cx);
         fonts::refresh(cx);
+        refresh_interface(cx);
     })
     .detach();
+}
+
+/// The Appearance settings that views read while they draw, beyond the theme and fonts.
+const INTERFACE_KEYS: [&str; 7] = [
+    "glassOpacity",
+    "chatWidth",
+    "htmlPreviewWidth",
+    "effortDisplay",
+    "mathRenderingEnabled",
+    "persistComposerContextStrip",
+    "panelAnimationDurationMs",
+];
+
+#[derive(Default, PartialEq)]
+struct Interface(Vec<Option<Value>>);
+
+impl Global for Interface {}
+
+/// Redraws every view, cached ones too, when an Appearance setting they read changed.
+fn refresh_interface(cx: &mut App) {
+    let stores = crate::state::Stores::get(cx);
+    let prefs = &stores.prefs.read(cx).prefs;
+    crate::ui::markdown::math::set_enabled(
+        crate::ui::settings::client_value(prefs, "mathRenderingEnabled") == Value::Bool(true),
+    );
+    let now = Interface(
+        INTERFACE_KEYS
+            .iter()
+            .map(|key| prefs.client.get(*key).cloned())
+            .collect(),
+    );
+    if cx.try_global::<Interface>() == Some(&now) {
+        return;
+    }
+    let first = !cx.has_global::<Interface>();
+    cx.set_global(now);
+    if !first {
+        cx.refresh_windows();
+    }
 }
 
 pub fn mode_for(appearance: WindowAppearance) -> ThemeMode {
@@ -395,6 +452,15 @@ pub fn extra(cx: &App) -> Extra {
 
 pub fn applied(cx: &App) -> &Applied {
     cx.global::<Applied>()
+}
+
+/// `text-foreground/[calc(90%+var(--appearance-contrast-boost)/10)]`: the alpha chat markdown
+/// draws its foreground at.
+pub fn markdown_alpha(cx: &App) -> f32 {
+    let contrast = cx
+        .try_global::<Applied>()
+        .map_or(palette::Contrast::DEFAULT, |applied| applied.contrast);
+    (0.9 + palette::Contrast::new(contrast).boost() / 10.) as f32
 }
 
 // --- The pickers (`ThemeSettings.tsx`, `CommandPaletteThemeItems.tsx`) ---

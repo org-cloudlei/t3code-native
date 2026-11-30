@@ -309,7 +309,7 @@ pub fn header(
                 }),
         );
     super::chrome::drag_area(h_flex().id(id))
-        .h(px(super::chrome::TOP_BAR))
+        .h(px(super::chrome::top_bar()))
         .flex_none()
         .pl_5()
         .pr(px(super::chrome::CONTROLS_RIGHT

@@ -72,12 +72,35 @@ fn watch<T: 'static>(cx: &mut Context<T>) -> Vec<Subscription> {
     subscriptions
 }
 
+/// `persistComposerContextStrip`: the strip stays under an active thread's composer too.
+pub fn persists(cx: &App) -> bool {
+    let stores = Stores::get(cx);
+    crate::ui::settings::client_value(&stores.prefs.read(cx).prefs, "persistComposerContextStrip")
+        == Value::Bool(true)
+}
+
 /// The draft's project when it is a folder Git can work in.
 fn draft_project(stores: &Stores, cx: &App) -> Option<(String, bool)> {
     if !matches!(stores.nav.read(cx).view(), Route::Draft { .. }) {
         return None;
     }
-    let project_id = workspace::draft_project(stores, cx)?;
+    project_of(workspace::draft_project(stores, cx)?, stores, cx)
+}
+
+/// The project the workspace and branch chips describe: the draft's, or with Composer context
+/// on, the open thread's (`shouldShowComposerContextStrip`).
+fn context_project(stores: &Stores, cx: &App) -> Option<(String, bool)> {
+    match stores.nav.read(cx).view() {
+        Route::Thread(id) if persists(cx) => {
+            let project_id = stores.shell.read(cx).shell.thread(id)?.project_id.clone();
+            project_of(project_id, stores, cx)
+        }
+        _ => draft_project(stores, cx),
+    }
+}
+
+/// `project_id` with whether it is the No project folder.
+fn project_of(project_id: String, stores: &Stores, cx: &App) -> Option<(String, bool)> {
     let shell = &stores.shell.read(cx).shell;
     let project = shell.project(&project_id)?;
     let scratch = stores
@@ -95,7 +118,7 @@ fn draft_project(stores: &Stores, cx: &App) -> Option<(String, bool)> {
 pub fn workspace_view(cx: &App) -> Option<AnyView> {
     let strip = cx.try_global::<Strip>()?;
     let stores = Stores::get(cx);
-    let (_, scratch) = draft_project(&stores, cx)?;
+    let (_, scratch) = context_project(&stores, cx)?;
     let status = actions::status_of(&stores, cx);
     workspace::offers_workspace_modes(scratch, status.as_ref())
         .then(|| strip.workspace.clone().into())
@@ -105,7 +128,7 @@ pub fn workspace_view(cx: &App) -> Option<AnyView> {
 pub fn branch_view(cx: &App) -> Option<AnyView> {
     let strip = cx.try_global::<Strip>()?;
     let stores = Stores::get(cx);
-    let (_, scratch) = draft_project(&stores, cx)?;
+    let (_, scratch) = context_project(&stores, cx)?;
     let status = actions::status_of(&stores, cx)?;
     (status.is_repo && !scratch).then(|| strip.branch.clone().into())
 }
@@ -422,10 +445,55 @@ struct WorkspaceChip {
 
 impl Render for WorkspaceChip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Route::Thread(id) = self.stores.nav.read(cx).view() {
+            return self.locked(&id.clone(), cx);
+        }
         match draft_project(&self.stores, cx) {
             Some((project_id, _)) => workspace::mode_select(&self.stores, &project_id, cx),
             None => div().into_any_element(),
         }
+    }
+}
+
+impl WorkspaceChip {
+    /// `BranchToolbarEnvModeSelector` once a thread has started: the workspace it runs in, as a
+    /// label (`resolveLockedWorkspaceLabel`).
+    fn locked(&self, thread_id: &str, cx: &App) -> AnyElement {
+        let Some(thread) = self.stores.shell.read(cx).shell.thread(thread_id) else {
+            return div().into_any_element();
+        };
+        let worktree = thread.worktree_path.clone();
+        let icon = if worktree.is_some() {
+            Lucide::FolderGit
+        } else {
+            Lucide::Folder
+        };
+        let label: SharedString = match worktree.as_deref() {
+            Some(path) => path
+                .rsplit(['/', '\\'])
+                .find(|part| !part.is_empty())
+                .unwrap_or("Worktree")
+                .to_owned()
+                .into(),
+            None => "Local checkout".into(),
+        };
+        let tooltip: SharedString = worktree.map_or_else(|| label.clone(), SharedString::from);
+        let theme = cx.theme();
+        h_flex()
+            .id("thread-workspace")
+            .flex_none()
+            .min_w_0()
+            .h_6()
+            .px(px(7.))
+            .gap_1p5()
+            .border_1()
+            .border_color(transparent_black())
+            .tw_xs()
+            .text_color(theme.muted_foreground.opacity(0.7))
+            .tooltip(crate::ui::widgets::tip(tooltip))
+            .child(lucide(icon).size_3().flex_none())
+            .child(div().min_w_0().truncate().child(label))
+            .into_any_element()
     }
 }
 

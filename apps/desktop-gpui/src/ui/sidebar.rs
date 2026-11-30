@@ -2152,7 +2152,7 @@ impl Render for SidebarView {
         let header = super::chrome::drag_area(
             h_flex()
                 .id("sidebar-chrome")
-                .h(px(super::chrome::TOP_BAR))
+                .h(px(super::chrome::top_bar()))
                 .flex_none()
                 .pl(px(super::chrome::BRAND_LEFT))
                 .child(

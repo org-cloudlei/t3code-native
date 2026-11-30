@@ -319,7 +319,7 @@ fn placeholder<T: 'static>(launcher: Launcher, cx: &mut Context<T>) -> AnyElemen
         .justify_center()
         .gap_2()
         .px_6()
-        .pb(px(crate::ui::chrome::TOP_BAR))
+        .pb(px(crate::ui::chrome::top_bar()))
         .tw_sm()
         .text_color(theme.muted_foreground)
         .child(

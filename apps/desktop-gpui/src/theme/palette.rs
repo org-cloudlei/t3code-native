@@ -642,6 +642,8 @@ pub struct Tokens {
     pub foreground: Css,
     pub card: Css,
     pub popover: Css,
+    /// `--popover-foreground`: the foreground, until contrast mixes it against the popover.
+    pub popover_foreground: Css,
     pub surface_raised: Css,
     pub primary: Css,
     pub primary_foreground: Css,
@@ -788,6 +790,7 @@ fn standard_tokens(dark: bool) -> Tokens {
             foreground,
             card,
             popover: white,
+            popover_foreground: foreground,
             surface_raised: faded(card, 0.2),
             primary,
             primary_foreground: white,
@@ -878,6 +881,7 @@ fn standard_tokens(dark: bool) -> Tokens {
         foreground,
         card,
         popover: card,
+        popover_foreground: foreground,
         surface_raised: card,
         primary,
         primary_foreground: white,
@@ -988,6 +992,7 @@ fn themed_tokens(id: &str, colors: &ThemeColors, dark: bool) -> Tokens {
         foreground,
         card: c(colors.surface),
         popover: c(colors.surface_overlay),
+        popover_foreground: foreground,
         surface_raised: c(colors.surface_raised),
         primary: c(colors.message_action),
         primary_foreground: c(colors.message_action_foreground),
@@ -1041,6 +1046,125 @@ fn themed_tokens(id: &str, colors: &ThemeColors, dark: bool) -> Tokens {
             c(colors.search_match_active_foreground),
         ],
     }
+}
+
+/// Appearance contrast (`applyAppearanceContrast`): `--appearance-contrast-base`, `-boost` and
+/// `-border-boost` as fractions.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Contrast {
+    base: f64,
+    boost: f64,
+    border_boost: f64,
+}
+
+impl Contrast {
+    pub const DEFAULT: f64 = 100.;
+
+    /// From the setting's percent (50 to 200).
+    pub fn new(percent: f64) -> Self {
+        let percent = if percent.is_finite() {
+            percent.clamp(50., 200.)
+        } else {
+            Self::DEFAULT
+        };
+        Self {
+            base: percent.min(100.) / 100.,
+            boost: (percent - 100.).max(0.) / 100.,
+            border_boost: (percent - 100.).max(0.) / 400.,
+        }
+    }
+
+    pub fn is_default(self) -> bool {
+        self.base == 1. && self.boost == 0.
+    }
+
+    /// `--appearance-contrast-boost`, which chat markdown's `text-foreground` alpha adds a
+    /// tenth of.
+    pub fn boost(self) -> f64 {
+        self.boost
+    }
+
+    /// `--contrast-<text>`: `color-mix(in oklab, color-mix(in oklab, text base, surface),
+    /// target boost)`, the target black in light mode and white in dark.
+    fn text(self, text: Css, surface: Css, dark: bool) -> Css {
+        let target = if dark { Css::white(1.) } else { Css::black(1.) };
+        mix_oklab(mix_oklab(text, self.base, surface), 1. - self.boost, target)
+    }
+
+    /// `--contrast-<border>`: `color-mix(in srgb, color-mix(in srgb, border base,
+    /// transparent), foreground border-boost)`.
+    fn border(self, border: Css, foreground: Css) -> Css {
+        mix_srgb(
+            mix_srgb(border, self.base, Css::TRANSPARENT),
+            1. - self.border_boost,
+            foreground,
+        )
+    }
+}
+
+/// The `--contrast-*` colors `index.css` derives at `:root` and `[data-app-sidebar]`, and the
+/// rules that read them, applied to a selection's tokens. `palette` is the theme's id.
+pub fn contrasted(raw: Tokens, palette: Option<&str>, contrast: Contrast) -> Tokens {
+    if contrast.is_default() {
+        return raw;
+    }
+    let dark = raw.dark;
+    let text = |color: Css, surface: Css| contrast.text(color, surface, dark);
+    let mut t = raw;
+    t.foreground = text(raw.foreground, raw.background);
+    t.muted_foreground = text(raw.muted_foreground, raw.background);
+    t.placeholder = text(raw.placeholder, raw.background);
+    t.secondary_label = text(raw.secondary_label, raw.background);
+    t.icon_muted = text(raw.icon_muted, raw.background);
+    t.accent_foreground = text(raw.accent_foreground, raw.accent);
+    t.secondary_foreground = text(raw.secondary_foreground, raw.secondary);
+    t.message_foreground = text(raw.message_foreground, raw.message_surface);
+    t.popover_foreground = text(raw.popover_foreground, raw.popover);
+    t.border = contrast.border(raw.border, raw.foreground);
+    t.input = contrast.border(raw.input, raw.foreground);
+    let sidebar = |s: SidebarTokens| SidebarTokens {
+        foreground: text(s.foreground, s.bg),
+        muted_foreground: text(s.muted_foreground, s.bg),
+        border: contrast.border(s.border, s.foreground),
+        ..s
+    };
+    t.nav = sidebar(raw.nav);
+    t.app_sidebar = sidebar(raw.app_sidebar);
+    // Inside `[data-app-sidebar]`, `--contrast-foreground` and its kin mix the sidebar's own
+    // `--foreground` against its `--background`, which is the canvas.
+    t.sidebar_text = text(raw.sidebar_text, raw.background);
+    t.sidebar_muted_text = text(raw.sidebar_muted_text, raw.background);
+    t.sidebar_secondary_label = text(raw.sidebar_secondary_label, raw.background);
+    t.sidebar_icon = mix_srgb(t.nav.muted_foreground, 0.85, t.nav.bg);
+    t.sidebar_edge = match palette {
+        None => t.app_sidebar.border,
+        Some("t3-chat") if dark => t.app_sidebar.border,
+        Some(_) => faded(t.app_sidebar.foreground, if dark { 0.08 } else { 0.1 }),
+    };
+    if palette.is_none() && dark {
+        // `--sidebar-row-*` mix the sidebar's `--contrast-foreground` over the sidebar.
+        let bg = t.app_sidebar.bg;
+        t.app_sidebar.row_hover = flat(faded(t.sidebar_text, 0.08), bg);
+        t.app_sidebar.row_active = flat(faded(t.sidebar_text, 0.11), bg);
+        t.app_sidebar.row_selected = flat(faded(t.sidebar_text, 0.07), bg);
+    }
+    // `.chat-markdown :not(pre) > code`, `pre` and `.chat-markdown-codeblock-header`.
+    if raw.inline_code_fg == raw.foreground {
+        t.inline_code_fg = t.foreground;
+        t.inline_code_bg = faded(t.foreground, 0.1);
+    } else {
+        t.inline_code_fg = text(raw.inline_code_fg, raw.inline_code_bg);
+    }
+    t.code_block_header = match palette {
+        None => faded(t.foreground, 0.72),
+        Some(_) => faded(text(raw.code_foreground, raw.code_block_bg), 0.72),
+    };
+    if raw.code_block_border == raw.border {
+        t.code_block_border = t.border;
+    } else if palette.is_none() && !dark {
+        t.code_block_border = faded(t.border, 0.7);
+    }
+    t
 }
 
 /// The tokens a resolved selection paints.

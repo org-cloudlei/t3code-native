@@ -2368,7 +2368,7 @@ impl Render for WelcomeView {
             .size_full()
             .bg(theme.background)
             // The desktop window only moves where the page opts in, so keep a titlebar strip.
-            .child(chrome::drag_area(div().id("welcome-titlebar")).w_full().h(px(chrome::TOP_BAR)).flex_none())
+            .child(chrome::drag_area(div().id("welcome-titlebar")).w_full().h(px(chrome::top_bar())).flex_none())
             .child(
                 div()
                     .relative()

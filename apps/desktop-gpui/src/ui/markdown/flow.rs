@@ -237,6 +237,8 @@ pub struct Flow {
     state: Rc<RefCell<Option<Layout>>>,
     /// Each chip's icon, drawn over its `CHIP_ICON`.
     icons: Vec<AnyElement>,
+    /// Each inline formula's raster and where it draws, clipped to its box.
+    formulas: Vec<(Bounds<Pixels>, Bounds<Pixels>, std::sync::Arc<RenderImage>)>,
 }
 
 impl Flow {
@@ -247,6 +249,7 @@ impl Flow {
             select: None,
             state: Rc::default(),
             icons: Vec::new(),
+            formulas: Vec::new(),
         }
     }
 
@@ -261,6 +264,8 @@ struct Segment {
     code: bool,
     /// A chip's icon, by its index in `Inline::chips`: a box with no glyphs.
     atom: Option<u16>,
+    /// An inline formula, by its index in `Inline::math`, with its box and ink.
+    math: Option<(u16, super::math::Inline, Hsla)>,
     line: ShapedLine,
     /// Glyph start offsets (relative to `range.start`) and their x, ending at the line width.
     xs: Vec<(usize, Pixels)>,
@@ -409,9 +414,38 @@ fn shape(inline: &Inline, style: &FlowStyle, window: &mut Window) -> Shaped {
     let atom_width = size * 1.2;
 
     let highlights = style.highlights.as_deref().map_or(&[][..], Vec::as_slice);
+    let x_height = text_system.x_height(base_id, size);
     let segments = split_atoms(ranges, inline)
         .into_iter()
-        .map(|(range, code, atom)| {
+        .map(|(range, code, atom, math)| {
+            if let Some(index) = math
+                && let Some(found) = inline.math.get(index as usize)
+            {
+                let placed = super::math::inline_box(
+                    &found.formula,
+                    super::math::Text {
+                        size,
+                        ascent: text_system.ascent(base_id, size).round(),
+                        descent,
+                        line_height,
+                        x_height,
+                    },
+                );
+                // `currentColor`: the link's or the text's.
+                let linked = inline
+                    .spans
+                    .iter()
+                    .find(|span| span.range.start <= range.start && range.start < span.range.end)
+                    .is_some_and(|span| span.marks.link.is_some());
+                return Segment {
+                    xs: vec![(0, px(0.)), (range.len(), placed.width)],
+                    range,
+                    code: false,
+                    atom: None,
+                    math: Some((index, placed, if linked { style.link } else { color })),
+                    line: ShapedLine::default(),
+                };
+            }
             if atom.is_some() {
                 return Segment {
                     xs: vec![
@@ -427,6 +461,7 @@ fn shape(inline: &Inline, style: &FlowStyle, window: &mut Window) -> Shaped {
                     range,
                     code: false,
                     atom,
+                    math: None,
                     line: ShapedLine::default(),
                 };
             }
@@ -458,6 +493,7 @@ fn shape(inline: &Inline, style: &FlowStyle, window: &mut Window) -> Shaped {
                 range,
                 code,
                 atom: None,
+                math: None,
                 line,
                 xs,
             }
@@ -477,30 +513,48 @@ fn shape(inline: &Inline, style: &FlowStyle, window: &mut Window) -> Shaped {
     }
 }
 
-/// Cuts each chip's `CHIP_ICON` out of the text ranges into a range of its own.
-fn split_atoms(
-    ranges: Vec<(Range<usize>, bool)>,
-    inline: &Inline,
-) -> Vec<(Range<usize>, bool, Option<u16>)> {
-    if inline.chips.is_empty() {
-        return ranges.into_iter().map(|(r, code)| (r, code, None)).collect();
+/// A text range, whether it is inline code, and the chip or formula it holds.
+type Cut = (Range<usize>, bool, Option<u16>, Option<u16>);
+
+/// Cuts each chip's `CHIP_ICON` and each inline formula out of the text ranges into a range of
+/// its own.
+fn split_atoms(ranges: Vec<(Range<usize>, bool)>, inline: &Inline) -> Vec<Cut> {
+    if inline.chips.is_empty() && inline.math.is_empty() {
+        return ranges
+            .into_iter()
+            .map(|(r, code)| (r, code, None, None))
+            .collect();
     }
     let width = super::parse::CHIP_ICON.len_utf8();
+    let mut atoms: Vec<(Range<usize>, Option<u16>, Option<u16>)> = inline
+        .chips
+        .iter()
+        .enumerate()
+        .map(|(index, chip)| (chip.at..chip.at + width, Some(index as u16), None))
+        .chain(
+            inline
+                .math
+                .iter()
+                .enumerate()
+                .map(|(index, atom)| (atom.at.clone(), None, Some(index as u16))),
+        )
+        .collect();
+    atoms.sort_by_key(|(range, ..)| range.start);
     let mut out = Vec::new();
     for (range, code) in ranges {
         let mut start = range.start;
-        for (index, chip) in inline.chips.iter().enumerate() {
-            if chip.at < start || chip.at + width > range.end {
+        for (atom, chip, math) in &atoms {
+            if atom.start < start || atom.end > range.end {
                 continue;
             }
-            if start < chip.at {
-                out.push((start..chip.at, code, None));
+            if start < atom.start {
+                out.push((start..atom.start, code, None, None));
             }
-            out.push((chip.at..chip.at + width, false, Some(index as u16)));
-            start = chip.at + width;
+            out.push((atom.clone(), false, *chip, *math));
+            start = atom.end;
         }
         if start < range.end {
-            out.push((start..range.end, code, None));
+            out.push((start..range.end, code, None, None));
         }
     }
     out
@@ -763,7 +817,7 @@ impl LineBuilder<'_> {
         });
         let has_code = pieces.iter().any(|p| self.shaped.segments[p.seg].code);
         let strut = self.shaped.strut;
-        let (above, below) = if has_code {
+        let (mut above, mut below) = if has_code {
             (
                 strut.above.max(self.shaped.code_box.above),
                 strut.below.max(self.shaped.code_box.below),
@@ -771,6 +825,13 @@ impl LineBuilder<'_> {
         } else {
             (strut.above, strut.below)
         };
+        // An inline formula's box grows the line around it.
+        for piece in &pieces {
+            if let Some((_, placed, _)) = self.shaped.segments[piece.seg].math {
+                above = above.max(placed.above);
+                below = below.max(placed.below);
+            }
+        }
         let mut x = px(0.);
         let pieces = pieces
             .into_iter()
@@ -1018,7 +1079,7 @@ fn paint_found(
             for piece in &line.pieces {
                 let (start, end) = (range.start.max(piece.range.start), range.end.min(piece.range.end));
                 let segment = &shaped.segments[piece.seg];
-                if start >= end || segment.atom.is_some() {
+                if start >= end || segment.atom.is_some() || segment.math.is_some() {
                     continue;
                 }
                 let origin = x0 + piece.x + piece.pad - segment.x(piece.range.start);
@@ -1143,6 +1204,44 @@ impl Element for Flow {
         }
         layout.bounds = Some(bounds);
         self.icons.clear();
+        self.formulas.clear();
+        if !self.inline.math.is_empty() {
+            let scale = window.scale_factor();
+            let view = window.current_view();
+            let em = px(super::math::Formula::em(f32::from(layout.shaped.icon)));
+            for line in &layout.lines {
+                let x0 = layout.line_x(line, self.style.align);
+                let baseline = bounds.origin.y + line.top + line.baseline;
+                for piece in &line.pieces {
+                    let Some((index, placed, color)) = layout.shaped.segments[piece.seg].math else {
+                        continue;
+                    };
+                    let Some(atom) = self.inline.math.get(index as usize) else {
+                        continue;
+                    };
+                    let formula = &atom.formula;
+                    let Some(image) =
+                        super::math::raster(formula, em, color, scale, view, window, cx)
+                    else {
+                        continue;
+                    };
+                    // The wrapper clips at its padding box; the raster carries that padding.
+                    let top = baseline - placed.above;
+                    let clip = Bounds::new(
+                        point(x0 + piece.x, top),
+                        size(placed.width, placed.above + placed.below),
+                    );
+                    let at = Bounds::new(
+                        point(x0 + piece.x, top + placed.svg_top - px(super::math::PAD_Y)),
+                        size(
+                            em * formula.width + px(super::math::PAD_X * 2.),
+                            em * formula.height + px(super::math::PAD_Y * 2.),
+                        ),
+                    );
+                    self.formulas.push((clip, at, image));
+                }
+            }
+        }
         if !self.inline.chips.is_empty() {
             let icon = layout.shaped.icon;
             for line in &layout.lines {
@@ -1402,7 +1501,7 @@ impl Element for Flow {
             let baseline = bounds.origin.y + line.top + line.baseline;
             for piece in &line.pieces {
                 let segment = &layout.shaped.segments[piece.seg];
-                if segment.atom.is_some() {
+                if segment.atom.is_some() || segment.math.is_some() {
                     continue;
                 }
                 let shaped = cursors[piece.seg].take_until(piece.range.end - segment.range.start);
@@ -1421,6 +1520,9 @@ impl Element for Flow {
 
         for icon in &mut self.icons {
             icon.paint(window, cx);
+        }
+        for (clip, at, image) in &self.formulas {
+            let _ = window.paint_image(*clip, *at, Corners::default(), image.clone(), 0, false);
         }
 
         let Some((scope, order, _)) = &self.select else {
@@ -1664,6 +1766,7 @@ mod tests {
                     range,
                     code,
                     atom: None,
+                    math: None,
                     line,
                     xs,
                 }

@@ -17,6 +17,7 @@ pub mod keys;
 pub mod markdown;
 pub mod media;
 pub mod minimap;
+pub mod motion;
 pub mod model_picker;
 pub mod pages;
 pub mod palette;
@@ -165,6 +166,22 @@ pub fn start_without_project(stores: &Stores, cx: &mut App) {
     .detach();
 }
 
+/// Interface size (`html { font-size }`): the window zooms, as every rem size on the web grows
+/// with the root font. The sidebar and the top bar keep their sizes in CSS pixels, which the
+/// root font leaves alone, so their logical sizes shrink back by the same factor.
+fn apply_zoom(stores: &Stores, window: &mut Window, cx: &mut App) {
+    let zoom = theme::fonts::Fonts::read(&stores.prefs.read(cx).prefs).zoom();
+    let before = window.zoom();
+    if zoom == before {
+        return;
+    }
+    stores.layout.update(cx, |layout, _| {
+        layout.sidebar_width *= before / zoom;
+    });
+    chrome::set_zoom(zoom);
+    window.set_zoom(zoom, cx);
+}
+
 pub struct Workspace {
     stores: Stores,
     sidebar: Entity<SidebarView>,
@@ -192,6 +209,11 @@ pub struct Workspace {
     snooze: Option<(Entity<SnoozeDialog>, Subscription)>,
     resizing: bool,
     panel_was_open: bool,
+    /// Panel animations for the sidebar and the inline right panel, with the panel's last
+    /// width so a closing one keeps it.
+    sidebar_motion: motion::Presence,
+    panel_motion: motion::Presence,
+    panel_width: f32,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -283,6 +305,11 @@ impl Workspace {
                 }
             }),
         ];
+        let mut subscriptions = subscriptions;
+        apply_zoom(&stores, window, cx);
+        subscriptions.push(cx.observe_in(&stores.prefs, window, |this, _, window, cx| {
+            apply_zoom(&this.stores, window, cx)
+        }));
         let input = composer.read(cx).input();
         input.update(cx, |state, cx| state.focus(window, cx));
         Self {
@@ -307,6 +334,9 @@ impl Workspace {
             snooze: None,
             resizing: false,
             panel_was_open: false,
+            sidebar_motion: motion::Presence::default(),
+            panel_motion: motion::Presence::default(),
+            panel_width: 0.,
             _subscriptions: subscriptions,
         }
     }
@@ -485,10 +515,13 @@ impl Render for Workspace {
         crate::startup_mark("workspace render");
         crate::stats::bump(&crate::stats::RENDERS);
         let theme = cx.theme().clone();
-        let max_width = (window.viewport_size().width - px(MAIN_MIN)).max(px(SIDEBAR_MIN));
+        // The sidebar's widths are CSS pixels (`threadSidebarWidth.ts`), unscaled by the zoom.
+        let css = 1. / window.zoom();
+        let sidebar_min = px(SIDEBAR_MIN * css);
+        let max_width = (window.viewport_size().width - px(MAIN_MIN * css)).max(sidebar_min);
         let (sidebar_open, sidebar_width) = {
             let layout = self.stores.layout.read(cx);
-            (layout.sidebar_open, layout.sidebar_width.clamp(px(SIDEBAR_MIN), max_width))
+            (layout.sidebar_open, layout.sidebar_width.clamp(sidebar_min, max_width))
         };
         let route = self.stores.nav.read(cx).route.clone();
         let shown = self.stores.nav.read(cx).view().clone();
@@ -536,6 +569,22 @@ impl Render for Workspace {
         let settings_open = route == Route::Settings;
         let usage_open = route == Route::Page(Page::Usage);
         let panel = right_panel::placement(&self.stores, window, cx);
+        let sidebar_run =
+            self.sidebar_motion
+                .update(sidebar_open, None, |this: &mut Self| &mut this.sidebar_motion, cx);
+        let sidebar_present = self.sidebar_motion.present();
+        // `PreviewPanelShell`'s `collapsible` panel: only the inline placement slides.
+        if let Some(right_panel::Placement::Inline(width)) = panel {
+            self.panel_width = width;
+        }
+        let panel_scope = right_panel::panel_key(&self.stores, cx).map(SharedString::from);
+        let panel_run = self.panel_motion.update(
+            matches!(panel, Some(right_panel::Placement::Inline(_))),
+            panel_scope,
+            |this: &mut Self| &mut this.panel_motion,
+            cx,
+        );
+        let panel_width = self.panel_width;
         if route != self.shown_route {
             self.route_changed(&route, window, cx);
             self.shown_route = route.clone();
@@ -716,7 +765,7 @@ impl Render for Workspace {
             }))
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
                 if this.resizing {
-                    let width = event.position.x.clamp(px(SIDEBAR_MIN), max_width);
+                    let width = event.position.x.clamp(sidebar_min, max_width);
                     this.stores.layout.update(cx, |layout, cx| {
                         layout.sidebar_width = width;
                         cx.notify();
@@ -732,17 +781,45 @@ impl Render for Workspace {
                     }
                 }),
             )
+            .when(sidebar_present, |root| {
+                let sidebar = self.sidebar.clone().cached(StyleRefinement::default().size_full());
+                let edge = theme::extra(cx).sidebar_edge;
+                if sidebar_run.is_none() {
+                    return root.child(
+                        div()
+                            .w(sidebar_width)
+                            .h_full()
+                            .flex_none()
+                            .border_r_1()
+                            .border_color(edge)
+                            .child(sidebar),
+                    );
+                }
+                // `sidebar-gap` and `sidebar-container`: the gap's width eases while the
+                // full-width sidebar slides in from the left edge.
+                let slot = div()
+                    .relative()
+                    .w(sidebar_width)
+                    .h_full()
+                    .flex_none()
+                    .overflow_hidden()
+                    .border_r_1()
+                    .border_color(edge)
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .right_0()
+                            .w(sidebar_width - px(1.))
+                            .child(sidebar),
+                    );
+                root.child(motion::animate(slot, "sidebar-motion", sidebar_run, move |slot, open| {
+                    slot.w(sidebar_width * open)
+                }))
+            })
             .when(sidebar_open, |root| {
                 root.child(
-                    div()
-                        .w(sidebar_width)
-                        .h_full()
-                        .flex_none()
-                        .border_r_1()
-                        .border_color(theme::extra(cx).sidebar_edge)
-                        .child(self.sidebar.clone().cached(StyleRefinement::default().size_full())),
-                )
-                .child(
                     div()
                         .id("sidebar-rail")
                         .w(px(6.))
@@ -752,10 +829,10 @@ impl Render for Workspace {
                         .cursor_col_resize()
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                                 if event.click_count == 2 {
                                     this.stores.layout.update(cx, |layout, _| {
-                                        layout.sidebar_width = px(SIDEBAR_WIDTH);
+                                        layout.sidebar_width = px(SIDEBAR_WIDTH * css);
                                     });
                                 } else {
                                     this.resizing = true;
@@ -781,6 +858,25 @@ impl Render for Workspace {
                     .child(main),
             )
             .map(|root| match panel {
+                Some(right_panel::Placement::Inline(_)) | None if panel_run.is_some() => {
+                    // The content stays pinned to the right edge, so closing uncovers the chat.
+                    let slot = div()
+                        .h_full()
+                        .flex_none()
+                        .overflow_hidden()
+                        .flex()
+                        .justify_end()
+                        .w(px(panel_width))
+                        .child(self.right_panel.clone().cached(
+                            StyleRefinement::default().w(px(panel_width)).h_full().flex_none(),
+                        ));
+                    root.child(motion::animate(slot, "panel-motion", panel_run, move |slot, open| {
+                        slot.w(px(panel_width * open))
+                    }))
+                    .when(panel.is_some(), |root| {
+                        root.child(right_panel::titlebar_controls(&self.stores, cx))
+                    })
+                }
                 Some(right_panel::Placement::Inline(width)) => root
                     .child(self.right_panel.clone().cached(
                         StyleRefinement::default().w(px(width)).h_full().flex_none(),
@@ -795,7 +891,7 @@ impl Render for Workspace {
                     .child(right_panel::titlebar_controls(&self.stores, cx)),
                 Some(right_panel::Placement::Sheet(width)) => {
                     let stores = self.stores.clone();
-                    let top = if cfg!(target_os = "macos") { 0. } else { chrome::TOP_BAR };
+                    let top = if cfg!(target_os = "macos") { 0. } else { chrome::top_bar() };
                     root.child(
                         div()
                             .id("right-panel-sheet-backdrop")

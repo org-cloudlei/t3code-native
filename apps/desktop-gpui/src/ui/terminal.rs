@@ -554,7 +554,7 @@ impl TerminalView {
         let drawer = layout.terminals.get(&thread_id).filter(|d| d.open)?;
         let max = model::max_drawer_height(
             f32::from(window.viewport_size().height),
-            super::chrome::TOP_BAR,
+            super::chrome::top_bar(),
             f32::from(composer),
         );
         self.max_height.set(max);

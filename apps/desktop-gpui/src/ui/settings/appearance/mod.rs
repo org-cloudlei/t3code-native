@@ -26,6 +26,9 @@ pub(in crate::ui::settings) struct AppearancePane {
     variants: HashMap<String, usize>,
     /// The open radial picker: the collection and the appearance it fans out for.
     radial: Option<(String, Appearance)>,
+    /// `PanelAnimationsPreview`: a click closes or reopens its panels at the chosen speed.
+    preview_closed: bool,
+    preview_motion: crate::ui::motion::Presence,
 }
 
 type Run = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -713,7 +716,7 @@ impl SettingsView {
                 .control(
                     h_flex()
                         .gap_4()
-                        .child(div().w(px(112.)).child(animation_preview(cx)))
+                        .child(div().w(px(112.)).child(self.animation_preview(cx)))
                         .child(
                             h_flex()
                                 .w(px(208.))
@@ -847,10 +850,39 @@ impl SettingsView {
     }
 }
 
-/// `PanelAnimationsPreview` at rest: the panels shown open. GPUI draws no width transitions,
-/// so replaying it only toggles them.
-fn animation_preview(cx: &App) -> Div {
-    let theme = cx.theme();
+impl SettingsView {
+    /// `PanelAnimationsPreview`: clicking it closes or reopens its panels over the chosen
+    /// duration, as the real panels move.
+    fn animation_preview(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let open = !self.appearance.preview_closed;
+        let run = self.appearance.preview_motion.update(
+            open,
+            None,
+            |this: &mut Self| &mut this.appearance.preview_motion,
+            cx,
+        );
+        let theme = cx.theme().clone();
+        let frame = match run {
+            None => preview_frame(if open { 1. } else { 0. }, &theme).into_any_element(),
+            Some(_) => crate::ui::motion::animate(div(), "preview-motion", run, move |d, open| {
+                d.child(preview_frame(open, &theme))
+            }),
+        };
+        div()
+            .id("panel-animations-preview")
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.appearance.preview_closed = !this.appearance.preview_closed;
+                cx.notify();
+            }))
+            .child(frame)
+            .into_any_element()
+    }
+}
+
+/// `PanelAnimationsPreview` with its panels `open` (0 to 1) of the way out: the sidebar
+/// (`w-4`), the right panel (`w-5`) and the terminal strip (`h-2` with its top border).
+fn preview_frame(open: f32, theme: &gpui_kit::component::Theme) -> Div {
     let line = |w: f32, alpha: f32| {
         div()
             .h(px(2.))
@@ -868,7 +900,15 @@ fn animation_preview(cx: &App) -> Div {
         .bg(theme.background)
         .shadow(kit::shadow_xs())
         .p_1()
-        .child(div().h_full().w(px(16.)).flex_none().rounded(px(6.)).bg(theme.sidebar))
+        .child(
+            div()
+                .h_full()
+                .w(px(16. * open))
+                .flex_none()
+                .overflow_hidden()
+                .rounded(px(6.))
+                .bg(theme.sidebar),
+        )
         .child(
             v_flex()
                 .flex_1()
@@ -888,9 +928,10 @@ fn animation_preview(cx: &App) -> Div {
                 .child(
                     h_flex()
                         .flex_none()
-                        .h(px(8.))
+                        .h(px(8. * open))
+                        .overflow_hidden()
                         .px_2()
-                        .border_t_1()
+                        .border_t(px(open))
                         .border_color(theme.border.opacity(0.7))
                         .bg(theme.foreground.opacity(0.05))
                         .child(
@@ -902,7 +943,15 @@ fn animation_preview(cx: &App) -> Div {
                         ),
                 ),
         )
-        .child(div().h_full().w(px(20.)).flex_none().rounded(px(6.)).bg(theme.muted))
+        .child(
+            div()
+                .h_full()
+                .w(px(20. * open))
+                .flex_none()
+                .overflow_hidden()
+                .rounded(px(6.))
+                .bg(theme.muted),
+        )
 }
 
 /// The card's name and its Duplicate, Edit, Export and Remove buttons.

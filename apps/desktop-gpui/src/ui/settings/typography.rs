@@ -517,8 +517,8 @@ fn code_preview(fonts: &Fonts, cx: &App) -> AnyElement {
         .border_color(extra.code_block_border)
         .bg(extra.code_block_bg)
         .font_family(fonts.code_family())
-        .text_size(px(fonts.size_code))
-        .line_height(px((fonts.size_code * 1.6).round()))
+        .text_size(px(fonts.code_size()))
+        .line_height(px((fonts.size_code * 1.6).round() / fonts.zoom()))
         .text_color(theme.foreground)
         .child(
             h_flex()
@@ -566,7 +566,7 @@ fn terminal_preview(fonts: &Fonts, cx: &App) -> AnyElement {
         .unwrap_or_else(|| fonts::default_mono().to_owned())
         .into();
     let size = fonts.terminal_size();
-    let line_height = (size * 1.35).round();
+    let line_height = (size * fonts.zoom() * 1.35).round() / fonts.zoom();
     let mut lines: Vec<Vec<AnyElement>> = (0..rows).map(|_| Vec::new()).collect();
     let mut cursor = vec![0u16; rows as usize];
     for run in &frame.runs {

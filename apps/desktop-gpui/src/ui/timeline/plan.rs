@@ -46,7 +46,7 @@ pub fn render(
     };
     let body = plan::offset_headings(&body, 3);
     let card_bg = theme.background.blend(extra.card.opacity(0.7));
-    let wide = window.viewport_size().width >= px(640.);
+    let wide = crate::ui::chrome::media_width(window) >= px(640.);
     let menu = plan_menu(ctx, item, &markdown, copied, cx);
     let content = div()
         .relative()
@@ -55,7 +55,7 @@ pub fn render(
             div()
                 .tw_sm()
                 .line_height(relative(1.625))
-                .text_color(theme.foreground.opacity(0.9))
+                .text_color(theme.foreground.opacity(crate::theme::markdown_alpha(cx)))
                 .child(
                     crate::ui::markdown::markdown(format!("plan-{}-{}", item.id, preview), &body)
                         .find(find),

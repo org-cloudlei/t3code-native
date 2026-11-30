@@ -356,7 +356,7 @@ impl PullRequestsView {
             .tooltip(tip("Select a pull request first"))
             .child(lucide(Lucide::PanelRight).size(px(16.)).text_color(theme.muted_foreground));
         crate::ui::chrome::drag_area(h_flex().id("pull-requests-header"))
-            .h(px(crate::ui::chrome::TOP_BAR))
+            .h(px(crate::ui::chrome::top_bar()))
             .flex_none()
             .pl_5()
             .pr(px(crate::ui::chrome::CONTROLS_RIGHT + 1.))
