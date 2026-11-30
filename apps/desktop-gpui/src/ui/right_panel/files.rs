@@ -1,0 +1,1489 @@
+//! The Files surface (`files/FileBrowserPanel.tsx`) and a file tab (`files/FilePreviewPanel.tsx`):
+//! the project's tree from `projects.listEntries`, path search through `projects.searchEntries`,
+//! and a read-only view of `projects.readFile` with line numbers and syntax colors. One view per
+//! workspace serves the explorer tab and every file tab, so the tree keeps its folders open.
+
+use crate::model::right_panel::Surface;
+use crate::state::Stores;
+use crate::theme;
+use crate::ui::markdown::syntax;
+use crate::ui::widgets::{Typography, lucide, tip};
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+use std::rc::Rc;
+use std::time::Duration;
+
+/// `density: "compact"`: 24px rows, 16px icons, Pierre's spacing at 0.8.
+const ROW_HEIGHT: f32 = 24.;
+const TREE_INSET: f32 = 16.;
+const ITEM_PADDING: f32 = 6.4;
+const ITEM_GAP: f32 = 4.8;
+/// One nesting step: a guide's half icon, its rule and Pierre's level gap.
+const LEVEL_INDENT: f32 = 18.7;
+/// `useProjectPathSearch(…, 200)` and its result cap.
+const SEARCH_DEBOUNCE: Duration = Duration::from_millis(200);
+const SEARCH_LIMIT: usize = 200;
+/// `FileExplorerPane`: its default width, bounds, and the room the file keeps beside it.
+const EXPLORER_DEFAULT: f32 = 256.;
+const EXPLORER_MIN: f32 = 160.;
+const EXPLORER_MAX: f32 = 560.;
+const CONTENT_MIN: f32 = 256.;
+/// `--diffs-font-size` at the default code size, with the viewer's 20px lines.
+const CODE_SIZE: f32 = 13.;
+const CODE_LINE: f32 = 20.;
+
+#[derive(Clone, Debug, PartialEq)]
+struct Entry {
+    path: String,
+    directory: bool,
+    ignored: bool,
+}
+
+impl Entry {
+    fn parse(value: &Value) -> Option<Self> {
+        Some(Self {
+            path: value.get("path")?.as_str()?.to_owned(),
+            directory: value.get("kind").and_then(Value::as_str) == Some("directory"),
+            ignored: value.get("ignored").and_then(Value::as_bool) == Some(true),
+        })
+    }
+
+    fn name(&self) -> &str {
+        self.path.rsplit('/').next().unwrap_or(&self.path)
+    }
+}
+
+fn parent_of(path: &str) -> &str {
+    path.rfind('/').map_or("", |slash| &path[..slash])
+}
+
+/// A visible tree row.
+#[derive(Clone, Debug, PartialEq)]
+struct Row {
+    entry: Entry,
+    depth: usize,
+    expanded: bool,
+}
+
+/// Folders first, then names without regard to case.
+fn sort_entries(entries: &mut [Entry]) {
+    entries.sort_by(|a, b| {
+        b.directory
+            .cmp(&a.directory)
+            .then_with(|| a.name().to_lowercase().cmp(&b.name().to_lowercase()))
+            .then_with(|| a.name().cmp(b.name()))
+    });
+}
+
+/// The rows the listed folders show, open folders' children under them.
+fn flatten(
+    children: &HashMap<String, Vec<Entry>>,
+    expanded: &HashSet<String>,
+    parent: &str,
+    depth: usize,
+    out: &mut Vec<Row>,
+) {
+    let Some(entries) = children.get(parent) else {
+        return;
+    };
+    for entry in entries {
+        let open = entry.directory && expanded.contains(&entry.path);
+        out.push(Row {
+            entry: entry.clone(),
+            depth,
+            expanded: open,
+        });
+        if open {
+            flatten(children, expanded, &entry.path, depth + 1, out);
+        }
+    }
+}
+
+/// `buildTreeEntries` for a search: the matches and every folder above them, all open.
+fn search_tree(matches: &[Entry]) -> (HashMap<String, Vec<Entry>>, HashSet<String>) {
+    let mut by_path: HashMap<String, Entry> = HashMap::new();
+    for entry in matches {
+        by_path.insert(entry.path.clone(), entry.clone());
+        let mut path = entry.path.as_str();
+        while let Some(slash) = path.rfind('/') {
+            path = &path[..slash];
+            by_path.entry(path.to_owned()).or_insert_with(|| Entry {
+                path: path.to_owned(),
+                directory: true,
+                ignored: false,
+            });
+        }
+    }
+    let mut children: HashMap<String, Vec<Entry>> = HashMap::new();
+    let mut expanded = HashSet::new();
+    for entry in by_path.into_values() {
+        if entry.directory {
+            expanded.insert(entry.path.clone());
+        }
+        children
+            .entry(parent_of(&entry.path).to_owned())
+            .or_default()
+            .push(entry);
+    }
+    for list in children.values_mut() {
+        sort_entries(list);
+    }
+    (children, expanded)
+}
+
+/// A read file, split into lines for the virtualized view.
+struct FileText {
+    text: SharedString,
+    lines: Vec<Range<usize>>,
+    highlights: syntax::Highlights,
+    truncated: bool,
+}
+
+impl FileText {
+    fn new(path: &str, text: String, truncated: bool, dark: bool) -> Self {
+        let mut lines = Vec::new();
+        let mut start = 0;
+        for (index, byte) in text.bytes().enumerate() {
+            if byte == b'\n' {
+                lines.push(start..index);
+                start = index + 1;
+            }
+        }
+        lines.push(start..text.len());
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let lang: SharedString = name
+            .rsplit_once('.')
+            .map_or(name, |(_, extension)| extension)
+            .to_ascii_lowercase()
+            .into();
+        let highlights = syntax::highlight(&lang, &text, dark);
+        Self {
+            text: text.into(),
+            lines,
+            highlights,
+            truncated,
+        }
+    }
+
+    /// The line's text and its colors, relative to the line.
+    fn line(&self, index: usize) -> (SharedString, Vec<(Range<usize>, HighlightStyle)>) {
+        let range = self.lines[index].clone();
+        let text: SharedString = self.text[range.clone()]
+            .trim_end_matches('\r')
+            .to_owned()
+            .into();
+        let len = text.len();
+        let first = self
+            .highlights
+            .partition_point(|(r, _)| r.end <= range.start);
+        let styles = self.highlights[first..]
+            .iter()
+            .take_while(|(r, _)| r.start < range.end)
+            .filter_map(|(r, style)| {
+                let start = r.start.max(range.start) - range.start;
+                let end = (r.end.min(range.end) - range.start).min(len);
+                (start < end).then_some((start..end, *style))
+            })
+            .collect();
+        (text, styles)
+    }
+}
+
+enum Contents {
+    Loading,
+    Ready(Rc<FileText>),
+    Failed(String),
+}
+
+pub struct FilesView {
+    stores: Stores,
+    cwd: String,
+    project_name: String,
+    children: HashMap<String, Vec<Entry>>,
+    expanded: HashSet<String>,
+    loading: HashSet<String>,
+    error: Option<String>,
+    search: Entity<InputState>,
+    query: String,
+    matches: Option<(String, Vec<Entry>, bool)>,
+    search_task: Option<Task<()>>,
+    rows: Rc<Vec<Row>>,
+    tree: UniformListScrollHandle,
+    /// The file tab shown now, from the panel's active surface.
+    selected: Option<String>,
+    /// The panel key and active tab last seen, to focus search when the explorer opens.
+    shown: Option<(String, Option<String>)>,
+    focus_search: bool,
+    contents: HashMap<String, Contents>,
+    code: ListState,
+    code_path: Option<String>,
+    active_line: HashMap<String, usize>,
+    wrap: bool,
+    explorer_open: bool,
+    explorer_width: Option<f32>,
+    explorer_drag: Option<(Pixels, f32)>,
+    copied: Option<Task<()>>,
+    editor_menu: super::MenuState,
+    /// The folder's VCS status last seen (`workspaceMutationId`): a change lists and reads again.
+    status: Option<Value>,
+    /// The status changed while no tab showed this workspace.
+    stale: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl FilesView {
+    pub fn new(
+        cwd: String,
+        project_name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let stores = Stores::get(cx);
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search files"));
+        let subscriptions = vec![
+            cx.observe(&stores.layout, |this, _, cx| this.sync(cx)),
+            cx.observe(&stores.nav, |this, _, cx| this.sync(cx)),
+            cx.observe(&stores.streams, |this, streams, cx| {
+                let status = streams.read(cx).items.get("vcs-status").cloned();
+                if status.is_some() && this.status.is_some() && status != this.status {
+                    if this.visible() {
+                        this.refresh(cx);
+                    } else {
+                        this.stale = true;
+                    }
+                }
+                if status.is_some() {
+                    this.status = status;
+                }
+            }),
+            cx.subscribe(&search, |this, state, event: &InputEvent, cx| {
+                if let InputEvent::Change = event {
+                    let query = state.read(cx).value().to_string();
+                    this.set_query(query, cx);
+                }
+            }),
+        ];
+        let mut this = Self {
+            stores,
+            cwd,
+            project_name,
+            children: HashMap::new(),
+            expanded: HashSet::new(),
+            loading: HashSet::new(),
+            error: None,
+            search,
+            query: String::new(),
+            matches: None,
+            search_task: None,
+            rows: Rc::default(),
+            tree: UniformListScrollHandle::new(),
+            selected: None,
+            shown: None,
+            focus_search: false,
+            contents: HashMap::new(),
+            code: ListState::new(0, ListAlignment::Top, px(400.)),
+            code_path: None,
+            active_line: HashMap::new(),
+            wrap: true,
+            explorer_open: true,
+            explorer_width: None,
+            explorer_drag: None,
+            copied: None,
+            editor_menu: super::MenuState::default(),
+            status: None,
+            stale: false,
+            _subscriptions: subscriptions,
+        };
+        this.load("", cx);
+        this.sync(cx);
+        this
+    }
+
+    /// Follows the panel's active tab: which file shows, and reveals it in the tree. Another
+    /// workspace's panel leaves this view as it was.
+    fn sync(&mut self, cx: &mut Context<Self>) {
+        let ours = super::surfaces::SurfaceContext::resolve(&self.stores, cx)
+            .cwd
+            .as_deref()
+            == Some(self.cwd.as_str());
+        let key = super::panel_key(&self.stores, cx).filter(|_| ours);
+        let active = key.as_ref().and_then(|key| {
+            let layout = self.stores.layout.read(cx);
+            let panel = layout.panel(key)?;
+            panel.is_open.then(|| panel.active().cloned()).flatten()
+        });
+        let selected = match &active {
+            Some(Surface::File { relative_path }) => Some(relative_path.clone()),
+            _ => None,
+        };
+        if selected != self.selected {
+            self.selected = selected.clone();
+            if let Some(path) = selected {
+                self.reveal(&path, cx);
+                self.read(&path, false, cx);
+            }
+            self.sync_code(cx);
+            cx.notify();
+        }
+        let shown = key.map(|key| (key, active.as_ref().map(Surface::id)));
+        if shown != self.shown {
+            self.focus_search = active == Some(Surface::Files);
+            self.shown = shown;
+            if self.stale && self.visible() {
+                self.stale = false;
+                self.refresh(cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// A Files or file tab is the open panel's active tab.
+    fn visible(&self) -> bool {
+        self.shown.as_ref().is_some_and(|(_, active)| {
+            active
+                .as_deref()
+                .is_some_and(|id| id == "files" || id.starts_with("file:"))
+        })
+    }
+
+    fn load(&mut self, directory: &str, cx: &mut Context<Self>) {
+        if !self.loading.insert(directory.to_owned()) {
+            return;
+        }
+        let mut input = json!({"cwd": self.cwd});
+        if !directory.is_empty() {
+            input["directoryPath"] = json!(directory);
+        }
+        let reply = self
+            .stores
+            .client
+            .call_with_reply("projects.listEntries", input);
+        let directory = directory.to_owned();
+        cx.spawn(async move |this, cx| {
+            let result = reply.recv().await;
+            let _ = this.update(cx, |this, cx| {
+                this.loading.remove(&directory);
+                match result {
+                    Ok(Ok(value)) => {
+                        let mut entries: Vec<Entry> = value
+                            .get("entries")
+                            .and_then(Value::as_array)
+                            .map(|list| list.iter().filter_map(Entry::parse).collect())
+                            .unwrap_or_default();
+                        entries.retain(|entry| parent_of(&entry.path) == directory);
+                        sort_entries(&mut entries);
+                        this.children.insert(directory.clone(), entries);
+                        this.error = None;
+                    }
+                    Ok(Err(error)) => this.error = Some(error.to_string()),
+                    Err(_) => {}
+                }
+                this.rebuild(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// `handleRefresh`: every listed folder, the search, and the open file read again.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let listed: Vec<String> = self.children.keys().cloned().collect();
+        for directory in listed {
+            self.load(&directory, cx);
+        }
+        if !self.query.trim().is_empty() {
+            let query = self.query.clone();
+            self.set_query(query, cx);
+        }
+        if let Some(path) = self.selected.clone() {
+            self.read(&path, true, cx);
+        }
+        cx.notify();
+    }
+
+    fn set_query(&mut self, query: String, cx: &mut Context<Self>) {
+        self.query = query;
+        let query: String = self.query.trim().chars().take(256).collect();
+        if query.is_empty() {
+            self.matches = None;
+            self.search_task = None;
+            self.rebuild(cx);
+            return;
+        }
+        let client = self.stores.client.clone();
+        let input = json!({"cwd": self.cwd, "query": query, "limit": SEARCH_LIMIT});
+        self.search_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SEARCH_DEBOUNCE).await;
+            let result = client
+                .call_with_reply("projects.searchEntries", input)
+                .recv()
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let Ok(Ok(value)) = result else { return };
+                let entries = value
+                    .get("entries")
+                    .and_then(Value::as_array)
+                    .map(|list| list.iter().filter_map(Entry::parse).collect())
+                    .unwrap_or_default();
+                let truncated = value.get("truncated").and_then(Value::as_bool) == Some(true);
+                this.matches = Some((query.clone(), entries, truncated));
+                this.rebuild(cx);
+            });
+        }));
+        cx.notify();
+    }
+
+    fn searching(&self) -> bool {
+        !self.query.trim().is_empty()
+    }
+
+    fn rebuild(&mut self, cx: &mut Context<Self>) {
+        let mut rows = Vec::new();
+        match (&self.matches, self.searching()) {
+            (Some((_, matches, _)), true) => {
+                let (children, expanded) = search_tree(matches);
+                flatten(&children, &expanded, "", 0, &mut rows);
+            }
+            (None, true) => {}
+            _ => flatten(&self.children, &self.expanded, "", 0, &mut rows),
+        }
+        self.rows = Rc::new(rows);
+        cx.notify();
+    }
+
+    fn toggle_directory(&mut self, path: &str, cx: &mut Context<Self>) {
+        if !self.expanded.remove(path) {
+            self.expanded.insert(path.to_owned());
+            if !self.children.contains_key(path) {
+                self.load(path, cx);
+            }
+        }
+        self.rebuild(cx);
+    }
+
+    /// Opens the folders above a file so its row shows.
+    fn reveal(&mut self, path: &str, cx: &mut Context<Self>) {
+        let mut folder = parent_of(path);
+        let mut folders = Vec::new();
+        while !folder.is_empty() {
+            folders.push(folder.to_owned());
+            folder = parent_of(folder);
+        }
+        for folder in folders.into_iter().rev() {
+            self.expanded.insert(folder.clone());
+            if !self.children.contains_key(&folder) {
+                self.load(&folder, cx);
+            }
+        }
+        self.rebuild(cx);
+        if let Some(index) = self.rows.iter().position(|row| row.entry.path == path) {
+            self.tree.scroll_to_item(index, ScrollStrategy::Center);
+        }
+    }
+
+    /// `expandAll`: every listed folder that is not ignored, and the next level under them.
+    fn toggle_all(&mut self, cx: &mut Context<Self>) {
+        let folders: Vec<String> = self
+            .children
+            .values()
+            .flatten()
+            .filter(|entry| entry.directory && !entry.ignored)
+            .map(|entry| entry.path.clone())
+            .collect();
+        if !folders.is_empty() && folders.iter().all(|f| self.expanded.contains(f)) {
+            self.expanded.clear();
+        } else {
+            for folder in folders {
+                if !self.children.contains_key(&folder) {
+                    self.load(&folder, cx);
+                }
+                self.expanded.insert(folder);
+            }
+        }
+        self.rebuild(cx);
+    }
+
+    fn read(&mut self, path: &str, force: bool, cx: &mut Context<Self>) {
+        if !force && self.contents.contains_key(path) {
+            return;
+        }
+        if !self.contents.contains_key(path) {
+            self.contents.insert(path.to_owned(), Contents::Loading);
+        }
+        let reply = self.stores.client.call_with_reply(
+            "projects.readFile",
+            json!({"cwd": self.cwd, "relativePath": path}),
+        );
+        let path = path.to_owned();
+        let dark = cx.theme().is_dark();
+        cx.spawn(async move |this, cx| {
+            let result = reply.recv().await;
+            let _ = this.update(cx, |this, cx| {
+                let contents = match result {
+                    Ok(Ok(value)) => {
+                        let text = value
+                            .get("contents")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned();
+                        let truncated =
+                            value.get("truncated").and_then(Value::as_bool) == Some(true);
+                        Contents::Ready(Rc::new(FileText::new(&path, text, truncated, dark)))
+                    }
+                    Ok(Err(error)) => Contents::Failed(read_error(&error.to_string())),
+                    Err(_) => Contents::Failed("Could not read this file.".into()),
+                };
+                this.contents.insert(path.clone(), contents);
+                if this.selected.as_deref() == Some(path.as_str()) {
+                    this.code_path = None;
+                    this.sync_code(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Resets the code list when another file, or another wrap mode, shows.
+    fn sync_code(&mut self, _: &mut Context<Self>) {
+        let Some(path) = self.selected.clone() else {
+            return;
+        };
+        if self.code_path.as_deref() == Some(path.as_str()) {
+            return;
+        }
+        let count = match self.contents.get(&path) {
+            Some(Contents::Ready(file)) => file.lines.len(),
+            _ => 0,
+        };
+        self.code.reset(count);
+        self.code_path = Some(path);
+    }
+
+    fn open(&mut self, path: &str, cx: &mut Context<Self>) {
+        super::open_file(&self.stores, path, cx);
+    }
+
+    fn copy(&mut self, cx: &mut Context<Self>) {
+        let Some(Contents::Ready(file)) = self.selected.as_ref().and_then(|p| self.contents.get(p))
+        else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(file.text.to_string()));
+        self.copied = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.copied = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// `useFileDownload`: the file's contents to a path the user picks.
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.selected.clone() else {
+            return;
+        };
+        let Some(Contents::Ready(file)) = self.contents.get(&path) else {
+            return;
+        };
+        let text = file.text.clone();
+        let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
+        let directory = dirs::download_dir().unwrap_or_else(std::env::temp_dir);
+        let target = cx.prompt_for_new_path(&directory, Some(&name));
+        let stores = self.stores.clone();
+        cx.spawn(async move |_, cx| {
+            let Ok(Ok(Some(target))) = target.await else {
+                return;
+            };
+            if let Err(error) = std::fs::write(&target, text.as_bytes()) {
+                let toast = crate::state::Toast::error("Could not save file")
+                    .description(error.to_string());
+                cx.update(|cx| stores.show_toast(toast, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn open_in_editor(&self, editor: &str, cx: &mut App) {
+        let Some(path) = &self.selected else { return };
+        let absolute = std::path::Path::new(&self.cwd).join(path);
+        self.stores.client.call(
+            "shell.openInEditor",
+            json!({"cwd": absolute.to_string_lossy(), "editor": editor}),
+        );
+        let editor = editor.to_owned();
+        self.stores.prefs.update(cx, |prefs, cx| {
+            prefs.update(|p| p.last_editor = Some(editor), cx)
+        });
+    }
+
+    /// The explorer's width: the remembered one inside its bounds, never crowding the file
+    /// under 256px.
+    fn explorer_width(&self, row: f32) -> f32 {
+        let max = EXPLORER_MIN.max(EXPLORER_MAX.min(row - CONTENT_MIN));
+        let default = EXPLORER_MIN.max(EXPLORER_DEFAULT.min(row));
+        self.explorer_width
+            .unwrap_or(default)
+            .clamp(EXPLORER_MIN, max)
+    }
+
+    fn render_row(&self, index: usize, row: &Row, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let extra = theme::extra(cx);
+        let selected = self.selected.as_deref() == Some(row.entry.path.as_str());
+        let current = theme.foreground;
+        let hover = current.opacity(0.07);
+        let icon: AnyElement = if row.entry.directory {
+            lucide(if row.expanded {
+                Lucide::ChevronDown
+            } else {
+                Lucide::ChevronRight
+            })
+            .size(px(16.))
+            .flex_none()
+            .text_color(extra.icon_muted)
+            .into_any_element()
+        } else {
+            crate::ui::file_icon::file_icon(&row.entry.path, false, cx)
+        };
+        let path = row.entry.path.clone();
+        let directory = row.entry.directory;
+        let row_element = h_flex()
+            .id(("file-row", index))
+            .debug_selector(|| format!("file-row-{index}"))
+            .h(px(ROW_HEIGHT))
+            .w_full()
+            .pl(px(ITEM_PADDING + row.depth as f32 * LEVEL_INDENT))
+            .pr(px(ITEM_PADDING))
+            .gap(px(ITEM_GAP))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .tw(12., 18.)
+            .text_color(if row.entry.ignored {
+                theme.muted_foreground
+            } else {
+                theme.foreground
+            })
+            .when(selected, |d| d.bg(current.opacity(0.12)))
+            .hover(move |d| d.bg(hover))
+            .child(icon)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(row.entry.name().to_owned()),
+            )
+            .tooltip(tip(row.entry.path.clone()))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if directory {
+                    this.toggle_directory(&path, cx);
+                } else {
+                    this.open(&path, cx);
+                }
+            }));
+        div()
+            .w_full()
+            .px(px(TREE_INSET))
+            .child(row_element)
+            .into_any_element()
+    }
+
+    /// The explorer's subheader: refresh, "Search files", and expand-all once folders show.
+    fn render_explorer_header(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let focused = self.search.focus_handle(cx).is_focused(window);
+        let has_folders = self
+            .children
+            .values()
+            .flatten()
+            .any(|entry| entry.directory);
+        let all_open = has_folders
+            && self
+                .children
+                .values()
+                .flatten()
+                .filter(|e| e.directory && !e.ignored)
+                .all(|e| self.expanded.contains(&e.path));
+        let refreshing = !self.loading.is_empty();
+        h_flex()
+            .h(px(36.))
+            .mb_1()
+            .flex_none()
+            .px_2()
+            .gap_1()
+            .child(
+                ghost_icon("refresh-files", Lucide::RefreshCw, cx)
+                    .tooltip(tip(if refreshing {
+                        "Refreshing…"
+                    } else {
+                        "Refresh files"
+                    }))
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+            )
+            .child(
+                div()
+                    .id("search-files")
+                    .debug_selector(|| "Search files".into())
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(28.))
+                    .px(px(2.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(if focused {
+                        theme.ring
+                    } else {
+                        transparent_black()
+                    })
+                    // `ring-[3px] ring-inset ring-ring/24` while focused.
+                    .when(focused, |d| {
+                        d.shadow(vec![BoxShadow {
+                            color: theme.ring.opacity(0.24),
+                            offset: point(px(0.), px(0.)),
+                            blur_radius: px(0.),
+                            spread_radius: px(4.),
+                            inset: true,
+                        }])
+                    })
+                    .tw_sm()
+                    .child(
+                        Input::new(&self.search)
+                            .appearance(false)
+                            .px(px(6.))
+                            .h(px(26.))
+                            .w_full(),
+                    ),
+            )
+            .when(has_folders, |d| {
+                let label = if all_open {
+                    "Collapse all folders"
+                } else {
+                    "Expand all folders"
+                };
+                d.child(
+                    ghost_icon(
+                        "toggle-all-folders",
+                        if all_open {
+                            Lucide::ChevronsDownUp
+                        } else {
+                            Lucide::ChevronsUpDown
+                        },
+                        cx,
+                    )
+                    .tooltip(tip(label))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_all(cx))),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_explorer(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let status = |text: String| {
+            div()
+                .px_3()
+                .py_1()
+                .tw_xs()
+                .text_color(theme.muted_foreground)
+                .child(text)
+        };
+        let searching = self.searching();
+        let search_pending = searching
+            && self
+                .matches
+                .as_ref()
+                .is_none_or(|(query, _, _)| *query != self.query.trim());
+        let loading = !self.children.contains_key("") || search_pending;
+        let truncated = searching && self.matches.as_ref().is_some_and(|(_, _, t)| *t);
+        let no_matches = searching && !search_pending && self.rows.is_empty();
+        let rows = self.rows.clone();
+        let view = cx.entity().downgrade();
+        let tree = uniform_list("file-tree", rows.len(), move |range, _, cx| {
+            let Some(view) = view.upgrade() else {
+                return Vec::new();
+            };
+            view.update(cx, |this, cx| {
+                range
+                    .map(|index| this.render_row(index, &rows[index], cx))
+                    .collect()
+            })
+        })
+        .track_scroll(&self.tree)
+        .flex_1()
+        .min_h_0()
+        .w_full();
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .bg(theme.background)
+            .child(self.render_explorer_header(window, cx))
+            .when_some(self.error.clone(), |d, error| {
+                d.child(
+                    div()
+                        .id("files-error")
+                        .p_4()
+                        .tw(12., 19.5)
+                        .text_color(theme.danger)
+                        .cursor_pointer()
+                        .child(format!("{error} Click to retry."))
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                )
+            })
+            .when(truncated && !search_pending, |d| {
+                d.child(status("More matches available. Refine your search.".into()))
+            })
+            .when(loading && (self.rows.is_empty() || no_matches), |d| {
+                d.child(status("Loading files…".into()))
+            })
+            .map(|d| {
+                if no_matches {
+                    d.child(
+                        div()
+                            .px_3()
+                            .py_4()
+                            .tw_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("No matching files."),
+                    )
+                } else {
+                    d.child(tree)
+                }
+            })
+            .into_any_element()
+    }
+
+    /// `FileBreadcrumbs`: the project, the folders, then the file in medium weight.
+    fn render_breadcrumbs(&self, path: &str, cx: &App) -> AnyElement {
+        let theme = cx.theme().clone();
+        let separator = || {
+            div()
+                .w(px(16.))
+                .h(px(20.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_none()
+                .child(
+                    lucide(Lucide::ChevronRight)
+                        .size(px(14.))
+                        .text_color(theme.muted_foreground.opacity(0.6)),
+                )
+        };
+        let mut parts: Vec<&str> = path.split('/').collect();
+        let file = parts.pop().unwrap_or(path).to_owned();
+        h_flex()
+            .id("file-path")
+            .debug_selector(|| "File path".into())
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .gap_1()
+            .tw_xs()
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(2.))
+                    .text_color(theme.muted_foreground)
+                    .child(self.project_name.clone()),
+            )
+            .children(parts.into_iter().flat_map(|folder| {
+                [
+                    separator().into_any_element(),
+                    div()
+                        .flex_none()
+                        .text_color(theme.muted_foreground)
+                        .child(folder.to_owned())
+                        .into_any_element(),
+                ]
+            }))
+            .child(separator())
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.foreground)
+                    .child(file),
+            )
+            .into_any_element()
+    }
+
+    /// `OpenInPicker` compact: the preferred editor and the editor menu.
+    fn render_open_in(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let extra = theme::extra(cx);
+        let available: Vec<String> = self
+            .stores
+            .config
+            .read(cx)
+            .config
+            .raw
+            .get("availableEditors")
+            .and_then(Value::as_array)
+            .map(|e| {
+                e.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let last = self.stores.prefs.read(cx).prefs.last_editor.clone();
+        let preferred = crate::ui::details::preferred_editor(last.as_deref(), &available);
+        let border = theme.input;
+        let open = self.editor_menu.open;
+        let primary = div()
+            .id("open-file-in-editor")
+            .w(px(14.))
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .when_some(preferred, |d, editor| {
+                d.cursor_pointer()
+                    .tooltip(tip(format!(
+                        "Open in {}",
+                        crate::ui::details::editor_label(editor)
+                    )))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_in_editor(editor, cx)))
+            });
+        let accent = theme.accent;
+        let chooser = div()
+            .id("choose-editor")
+            .size(px(24.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .border_l_1()
+            .border_color(border)
+            .cursor_pointer()
+            .when(open, |d| d.bg(accent))
+            .hover(move |d| d.bg(accent))
+            .when(!open, |d| d.tooltip(tip("Choose editor")))
+            .child(
+                lucide(Lucide::ChevronDown)
+                    .size(px(16.))
+                    .text_color(extra.icon_muted),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.editor_menu.toggle();
+                cx.notify();
+            }));
+        let menu = open.then(|| {
+            let options = crate::ui::details::editor_options(&available);
+            let mut menu = crate::ui::popup::menu(cx).w(px(200.));
+            if options.is_empty() {
+                menu = menu.child(
+                    crate::ui::popup::item("no-editors", cx)
+                        .opacity(0.64)
+                        .child("No installed editors found"),
+                );
+            }
+            for editor in options {
+                menu = menu.child(
+                    crate::ui::popup::item(SharedString::from(format!("file-editor-{editor}")), cx)
+                        .child(crate::ui::details::editor_icon(editor, 16., cx))
+                        .child(crate::ui::details::editor_label(editor))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.editor_menu.dismiss();
+                            this.open_in_editor(editor, cx);
+                            cx.notify();
+                        })),
+                );
+            }
+            let view = cx.entity().downgrade();
+            super::dropdown("file-editor-menu", 28., true, menu, move |_, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    this.editor_menu.dismiss();
+                    cx.notify();
+                });
+            })
+        });
+        div()
+            .relative()
+            .flex_none()
+            .child(
+                h_flex()
+                    .id("open-in-editor")
+                    .debug_selector(|| "Open in editor".into())
+                    .h(px(24.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(border)
+                    .bg(theme.popover)
+                    .overflow_hidden()
+                    .child(primary)
+                    .child(chooser),
+            )
+            .children(menu)
+            .into_any_element()
+    }
+
+    /// The file tab's subheader (`FILE_SURFACE_SUBHEADER_CLASS`): breadcrumbs and actions.
+    fn render_viewer_header(&self, path: &str, cx: &mut Context<Self>) -> AnyElement {
+        let ready = matches!(self.contents.get(path), Some(Contents::Ready(_)));
+        h_flex()
+            .h(px(28.))
+            .mb_3()
+            .flex_none()
+            .px_3()
+            .gap_2()
+            .child(self.render_breadcrumbs(path, cx))
+            .child(self.render_open_in(cx))
+            .when(ready, |d| {
+                d.child(
+                    action("file-wrap", Lucide::TextWrap, Some(self.wrap), cx)
+                        .tooltip(tip(if self.wrap {
+                            "Disable word wrap"
+                        } else {
+                            "Enable word wrap"
+                        }))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.wrap = !this.wrap;
+                            this.code_path = None;
+                            this.sync_code(cx);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    action(
+                        "file-copy",
+                        if self.copied.is_some() {
+                            Lucide::Check
+                        } else {
+                            Lucide::Copy
+                        },
+                        None,
+                        cx,
+                    )
+                    .tooltip(tip(if self.copied.is_some() {
+                        "Copied"
+                    } else {
+                        "Copy contents"
+                    }))
+                    .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
+                )
+                .child(
+                    action("file-save", Lucide::Download, None, cx)
+                        .tooltip(tip("Save file"))
+                        .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                )
+            })
+            .child(
+                action(
+                    "file-explorer",
+                    Lucide::FolderTree,
+                    Some(self.explorer_open),
+                    cx,
+                )
+                .tooltip(tip(if self.explorer_open {
+                    "Hide file explorer"
+                } else {
+                    "Show file explorer"
+                }))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.explorer_open = !this.explorer_open;
+                    cx.notify();
+                })),
+            )
+            .into_any_element()
+    }
+
+    fn render_line(
+        &self,
+        path: &str,
+        file: &FileText,
+        index: usize,
+        gutter: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let (text, highlights) = file.line(index);
+        let active = self.active_line.get(path).copied().unwrap_or(0) == index;
+        let selection = theme
+            .primary
+            .opacity(if theme.is_dark() { 0.16 } else { 0.09 });
+        let gutter_fill = theme
+            .primary
+            .opacity(if theme.is_dark() { 0.22 } else { 0.13 });
+        let path = path.to_owned();
+        h_flex()
+            .id(("code-line", index))
+            .debug_selector(|| format!("code-line-{index}"))
+            .w_full()
+            .items_start()
+            .font_family(theme.mono_font_family.clone())
+            .tw(CODE_SIZE, CODE_LINE)
+            .when(active, |d| d.bg(selection))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.active_line.insert(path.clone(), index);
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .w(px(gutter))
+                    .flex_none()
+                    .pr(px(9.))
+                    .text_right()
+                    .when(active, |d| d.bg(gutter_fill))
+                    .text_color(if active {
+                        theme.foreground
+                    } else {
+                        theme.muted_foreground
+                    })
+                    .child((index + 1).to_string()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .pl_2()
+                    .pr_3()
+                    .text_color(theme.foreground)
+                    .map(|d| {
+                        if self.wrap {
+                            d
+                        } else {
+                            d.whitespace_nowrap().overflow_hidden()
+                        }
+                    })
+                    .child(StyledText::new(text).with_highlights(highlights)),
+            )
+            .into_any_element()
+    }
+
+    fn render_code(&self, path: &str, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let message = |text: String| {
+            div()
+                .p_4()
+                .tw_sm()
+                .text_color(theme.muted_foreground)
+                .child(text)
+                .into_any_element()
+        };
+        match self.contents.get(path) {
+            None | Some(Contents::Loading) => message("Loading file…".into()),
+            Some(Contents::Failed(error)) => message(error.clone()),
+            Some(Contents::Ready(file)) => {
+                let file = file.clone();
+                let digits = file.lines.len().to_string().len().max(2);
+                let gutter = (digits as f32 * CODE_SIZE * 0.6 + 17.).round();
+                let view = cx.entity().downgrade();
+                let path = path.to_owned();
+                let truncated = file.truncated;
+                let lines = list(self.code.clone(), move |index, _, cx| {
+                    let Some(view) = view.upgrade() else {
+                        return div().into_any_element();
+                    };
+                    view.update(cx, |this, cx| {
+                        this.render_line(&path, &file, index, gutter, cx)
+                    })
+                })
+                .flex_1()
+                .min_h_0()
+                .w_full();
+                v_flex()
+                    .relative()
+                    .size_full()
+                    .min_h_0()
+                    .when(truncated, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .px_3()
+                                .py(px(6.))
+                                .tw_2xs()
+                                .text_color(theme::extra(cx).warning_foreground)
+                                .child("Preview limited to the first 1 MB of this file."),
+                        )
+                    })
+                    .child(div().h(px(8.)).flex_none())
+                    .child(lines)
+                    .child(crate::ui::widgets::scrollbar(
+                        "file-code-scrollbar",
+                        &self.code,
+                        cx,
+                    ))
+                    .into_any_element()
+            }
+        }
+    }
+
+    fn render_viewer(&self, path: &str, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let row = f32::from(window.viewport_size().width)
+            .min(super::inline_width(&self.stores, window, cx).max(1.))
+            - 1.;
+        let width = match self.explorer_drag {
+            Some(_) => self.explorer_width.unwrap_or(EXPLORER_DEFAULT),
+            None => self.explorer_width(row),
+        };
+        let border = theme.border.opacity(0.6);
+        let handle = div()
+            .id("resize-file-explorer")
+            .group("resize-file-explorer")
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left_0()
+            .w(px(4.))
+            .cursor_col_resize()
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(-0.5))
+                    .w(px(1.))
+                    .group_hover("resize-file-explorer", move |d| d.bg(border)),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.explorer_drag = Some((event.position.x, width));
+                    this.explorer_width = Some(width);
+                    cx.notify();
+                }),
+            );
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .child(self.render_viewer_header(path, cx))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_stretch()
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(self.render_code(path, cx)),
+                    )
+                    .when(self.explorer_open, |d| {
+                        d.child(
+                            div()
+                                .id("file-explorer")
+                                .debug_selector(|| "File explorer".into())
+                                .relative()
+                                .flex_none()
+                                .w(px(width))
+                                .h_full()
+                                .border_l_1()
+                                .border_color(border)
+                                .child(self.render_explorer(window, cx))
+                                .child(handle),
+                        )
+                    }),
+            )
+            .when(self.explorer_drag.is_some(), |d| {
+                d.child(self.render_drag(row, cx))
+            })
+            .into_any_element()
+    }
+
+    fn render_drag(&self, row: f32, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.entity().downgrade();
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                window.set_window_cursor_style(CursorStyle::ResizeColumn);
+                let moved = view.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Bubble {
+                        return;
+                    }
+                    let _ = moved.update(cx, |this, cx| {
+                        let Some((start, width)) = this.explorer_drag else {
+                            return;
+                        };
+                        let max = EXPLORER_MIN.max(EXPLORER_MAX.min(row - CONTENT_MIN));
+                        let next =
+                            (width + f32::from(start - event.position.x)).clamp(EXPLORER_MIN, max);
+                        this.explorer_width = Some(next);
+                        cx.notify();
+                    });
+                });
+                let released = view.clone();
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        let _ = released.update(cx, |this, cx| {
+                            this.explorer_drag = None;
+                            cx.notify();
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full()
+        .into_any_element()
+    }
+}
+
+/// `readFile` failures in the web's words.
+fn read_error(error: &str) -> String {
+    if error.contains("binary_file") {
+        "This file is binary and cannot be previewed.".into()
+    } else if error.contains("path_not_file") {
+        "This path is not a file.".into()
+    } else {
+        format!("Could not read this file. {error}")
+    }
+}
+
+/// `Button` ghost `icon-xs` with a muted 14px icon.
+fn ghost_icon(id: &'static str, icon: Lucide, cx: &App) -> Stateful<Div> {
+    let accent = cx.theme().accent;
+    let muted = theme::extra(cx).icon_muted;
+    div()
+        .id(id)
+        .debug_selector(|| id.into())
+        .size(px(24.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(8.))
+        .cursor_pointer()
+        .hover(move |d| d.bg(accent))
+        .child(lucide(icon).size(px(14.)).text_color(muted))
+}
+
+/// `FileSurfaceAction`: a 28px ghost button, or a toggle when `pressed` is known.
+fn action(id: &'static str, icon: Lucide, pressed: Option<bool>, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    let accent = theme.accent;
+    let color = match pressed {
+        Some(_) => theme.foreground.opacity(0.8),
+        None => theme::extra(cx).icon_muted,
+    };
+    div()
+        .id(id)
+        .debug_selector(|| id.into())
+        .size(px(28.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(8.))
+        .cursor_pointer()
+        .when(pressed == Some(true), |d| d.bg(accent))
+        .hover(move |d| d.bg(accent))
+        .child(lucide(icon).size(px(14.)).text_color(color))
+}
+
+impl Render for FilesView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::debug::render("files");
+        // Opening the explorer tab puts the keyboard in its search (`data-workspace-focus-default`).
+        if std::mem::take(&mut self.focus_search) {
+            let search = self.search.focus_handle(cx);
+            window.focus(&search, cx);
+        }
+        let body = match self.selected.clone() {
+            Some(path) => self.render_viewer(&path, window, cx),
+            None => self.render_explorer(window, cx),
+        };
+        div()
+            .id("files-surface")
+            .size_full()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let keystroke = &event.keystroke;
+                let primary = if cfg!(target_os = "macos") {
+                    keystroke.modifiers.platform
+                } else {
+                    keystroke.modifiers.control
+                };
+                if keystroke.key == "escape" && this.searching() {
+                    this.search
+                        .update(cx, |state, cx| state.set_value("", window, cx));
+                    cx.stop_propagation();
+                } else if primary && keystroke.key == "f" && !keystroke.modifiers.shift {
+                    let handle = this.search.focus_handle(cx);
+                    window.focus(&handle, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Entry, FileText, flatten, search_tree, sort_entries};
+    use std::collections::{HashMap, HashSet};
+
+    fn entry(path: &str, directory: bool) -> Entry {
+        Entry {
+            path: path.into(),
+            directory,
+            ignored: false,
+        }
+    }
+
+    #[test]
+    fn folders_sort_first_and_open_folders_nest() {
+        let mut root = vec![
+            entry("README.md", false),
+            entry("src", true),
+            entry("math.ts", false),
+        ];
+        sort_entries(&mut root);
+        assert_eq!(
+            root.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(),
+            ["src", "math.ts", "README.md"]
+        );
+        let mut children = HashMap::new();
+        children.insert(String::new(), root);
+        children.insert("src".to_owned(), vec![entry("src/a.ts", false)]);
+        let mut rows = Vec::new();
+        flatten(&children, &HashSet::new(), "", 0, &mut rows);
+        assert_eq!(rows.len(), 3);
+        let expanded: HashSet<String> = ["src".to_owned()].into();
+        rows.clear();
+        flatten(&children, &expanded, "", 0, &mut rows);
+        assert_eq!(rows[1].entry.path, "src/a.ts");
+        assert_eq!(rows[1].depth, 1);
+        assert!(rows[0].expanded);
+    }
+
+    #[test]
+    fn search_results_show_under_their_folders() {
+        let (children, expanded) = search_tree(&[entry("a/b/c.ts", false), entry("d.ts", false)]);
+        let mut rows = Vec::new();
+        flatten(&children, &expanded, "", 0, &mut rows);
+        let paths: Vec<_> = rows
+            .iter()
+            .map(|r| (r.entry.path.as_str(), r.depth))
+            .collect();
+        assert_eq!(paths, [("a", 0), ("a/b", 1), ("a/b/c.ts", 2), ("d.ts", 0)]);
+    }
+
+    #[test]
+    fn lines_carry_their_own_highlights() {
+        let file = FileText::new("x.txt", "one\ntwo\n".into(), false, false);
+        assert_eq!(file.lines.len(), 3);
+        assert_eq!(file.line(1).0.as_ref(), "two");
+        assert_eq!(file.line(2).0.as_ref(), "");
+    }
+}

@@ -1,0 +1,161 @@
+// Writes assets/file-icons/ (svgs and rules.rs) from the web's file icons (`pierre-icons.ts`,
+// colored by `PierreEntryIcon.tsx`). GPUI draws an svg as one tinted mask, so each symbol paints
+// with `currentColor` and its color moves into the rules.
+// Run after upgrading @pierre/trees or editing pierre-icons.ts.
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
+
+const root = NodePath.join(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..");
+const web = NodeFS.realpathSync(NodePath.join(root, "../web"));
+const trees = NodeFS.realpathSync(NodePath.join(web, "node_modules/@pierre/trees"));
+const builtInSource = NodeFS.readFileSync(NodePath.join(trees, "dist/builtInIcons.js"), "utf8");
+const { getBuiltInSpriteSheet } = await import(
+  NodeURL.pathToFileURL(NodePath.join(trees, "dist/builtInIcons.js")).href
+);
+const pierreSource = NodeFS.readFileSync(NodePath.join(web, "src/pierre-icons.ts"), "utf8");
+const iconSource = NodeFS.readFileSync(
+  NodePath.join(web, "src/components/chat/PierreEntryIcon.tsx"),
+  "utf8",
+);
+const videoSource = NodeFS.readFileSync(
+  NodePath.join(web, "../../packages/shared/src/video.ts"),
+  "utf8",
+);
+
+const literal = (source, start) => {
+  const from = source.indexOf("{", source.indexOf(start));
+  let depth = 0;
+  for (let index = from; index < source.length; index += 1) {
+    if (source[index] === "{") depth += 1;
+    if (source[index] === "}" && --depth === 0) return source.slice(from, index + 1);
+  }
+  throw new Error(`unterminated ${start}`);
+};
+const evaluate = (text, scope = {}) =>
+  Function(...Object.keys(scope), `return (${text});`)(...Object.values(scope));
+
+const videoExtensions = [...videoSource.matchAll(/\["(\w+)", "video\/[^"]+"\]/g)].map((m) => m[1]);
+const builtInNames = evaluate(literal(builtInSource, "const BUILT_IN_FILE_NAME_TOKENS"));
+const builtInExtensions = evaluate(literal(builtInSource, "const BUILT_IN_FILE_EXTENSION_TOKENS"));
+const completeOverrides = evaluate(literal(builtInSource, "const COMPLETE_EXTENSION_OVERRIDES"));
+const iconColors = evaluate(literal(iconSource, "const ICON_COLORS"));
+const t3Icons = evaluate(
+  literal(pierreSource, "export const T3_PIERRE_ICONS").replace(
+    /spriteSheet: T3_FILE_ICON_SPRITE,/,
+    "",
+  ),
+  { VIDEO_FILE_EXTENSIONS: videoExtensions },
+);
+const documentColors = evaluate(literal(pierreSource, "const DOCUMENT_ICON_COLORS"));
+const t3Sprite = pierreSource
+  .slice(pierreSource.indexOf("const T3_FILE_ICON_SPRITE = `") + 29)
+  .split("`;")[0]
+  .replace(/\$\{DOCUMENT_ICON_COLORS\["([^"]+)"\]\}/g, (_, id) => documentColors[id]);
+
+const hex = (color) => {
+  const value = color.replace("#", "");
+  return `0x${value.length === 3 ? [...value].map((c) => c + c).join("") : value}`;
+};
+// `light-dark(L, D)` as `[L, D]`, a bare color for both modes.
+const lightDark = (value) => {
+  const pair = /light-dark\(\s*(#[0-9a-f]+)\s*,\s*(#[0-9a-f]+)\s*\)/i.exec(value);
+  if (pair) return [pair[1], pair[2]];
+  const single = /#[0-9a-f]{3,8}/i.exec(value);
+  return single ? [single[0], single[0]] : null;
+};
+
+const out = NodePath.join(root, "assets/file-icons");
+NodeFS.rmSync(out, { recursive: true, force: true });
+NodeFS.mkdirSync(out, { recursive: true });
+
+const fileFor = (id) =>
+  id.startsWith("file-tree-builtin-")
+    ? id.slice("file-tree-builtin-".length)
+    : `t3-${id.slice("t3-file-icon-".length)}`;
+const ownColors = new Map();
+const written = new Set();
+const symbols = `${getBuiltInSpriteSheet("complete")}${t3Sprite}`;
+for (const match of symbols.matchAll(
+  /<symbol id="([^"]+)" viewBox="([^"]+)"([^>]*)>([\s\S]*?)<\/symbol>/g,
+)) {
+  const [, id, viewBox, attrs, body] = match;
+  if (!id.startsWith("file-tree-builtin-") && !id.startsWith("t3-file-icon-")) continue;
+  let color = lightDark(attrs);
+  const paint = body
+    .replace(/style="(fill|stroke):\s*([^"]+)"/g, (_, property, value) => {
+      color ??= lightDark(value);
+      return `${property}="currentColor"`;
+    })
+    .replace(/(fill|stroke)="(#[0-9a-f]+)"/gi, (_, property, value) => {
+      color ??= [value, value];
+      return `${property}="currentColor"`;
+    });
+  if (color) ownColors.set(id, color);
+  const file = fileFor(id);
+  NodeFS.writeFileSync(
+    NodePath.join(out, `${file}.svg`),
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}">${paint.trim()}</svg>\n`,
+  );
+  written.add(id);
+}
+
+const rust = (value) => JSON.stringify(value);
+const entry = (key, id) => {
+  if (!written.has(id)) throw new Error(`no symbol for ${id}`);
+  return `    (${rust(key.toLowerCase())}, ${rust(fileFor(id))}),`;
+};
+const tokens = (map) =>
+  Object.entries(map)
+    .map(([key, token]) => `    (${rust(key)}, ${rust(token)}),`)
+    .join("\n");
+const colors = (entries) =>
+  entries
+    .map(([key, [light, dark]]) => `    (${rust(key)}, ${hex(light)}, ${hex(dark)}),`)
+    .join("\n");
+
+NodeFS.writeFileSync(
+  NodePath.join(out, "rules.rs"),
+  `// Generated by scripts/sync-file-icons.mjs; do not edit.
+
+/// \`T3_PIERRE_ICONS.byFileName\`: icon file by lowercase file name.
+const T3_BY_FILE_NAME: &[(&str, &str)] = &[
+${Object.entries(t3Icons.byFileName)
+  .map(([key, id]) => entry(key, id))
+  .join("\n")}
+];
+
+/// \`T3_PIERRE_ICONS.byFileExtension\`: icon file by extension candidate.
+const T3_BY_EXTENSION: &[(&str, &str)] = &[
+${Object.entries(t3Icons.byFileExtension)
+  .map(([key, id]) => entry(key, id))
+  .join("\n")}
+];
+
+/// @pierre/trees \`BUILT_IN_FILE_NAME_TOKENS\`.
+const BUILT_IN_BY_FILE_NAME: &[(&str, &str)] = &[
+${tokens(builtInNames)}
+];
+
+/// @pierre/trees \`BUILT_IN_FILE_EXTENSION_TOKENS\`, matched case-sensitively as there.
+const BUILT_IN_BY_EXTENSION: &[(&str, &str)] = &[
+${tokens(builtInExtensions)}
+];
+
+/// @pierre/trees \`COMPLETE_EXTENSION_OVERRIDES\`.
+const COMPLETE_OVERRIDES: &[(&str, &str)] = &[
+${tokens(completeOverrides)}
+];
+
+/// \`ICON_COLORS\` in \`PierreEntryIcon.tsx\`: light and dark color by token.
+const TOKEN_COLORS: &[(&str, u32, u32)] = &[
+${colors(Object.entries(iconColors))}
+];
+
+/// Colors the web's own symbols carry, by icon file.
+const ICON_FILE_COLORS: &[(&str, u32, u32)] = &[
+${colors([...ownColors].map(([id, color]) => [fileFor(id), color]))}
+];
+`,
+);
+console.log(`wrote ${written.size} file icons`);

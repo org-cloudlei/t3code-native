@@ -1,0 +1,390 @@
+//! The client against fake environments: plain HTTP for the descriptor, pairing and tickets,
+//! and a WebSocket that speaks enough Effect RPC to serve a config, a shell and unary calls.
+
+use super::*;
+use crate::environment::catalog::SavedEnvironment;
+use futures_util::{SinkExt, StreamExt};
+use std::sync::Mutex;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio_tungstenite::tungstenite::Message;
+
+struct Fake {
+    http_base: String,
+    ws_base: String,
+    /// RPC tags the socket received, in order.
+    calls: Arc<Mutex<Vec<(String, Value)>>>,
+    /// Whether the ticket route accepts the token (false: the session was revoked).
+    accept: Arc<std::sync::atomic::AtomicBool>,
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+async fn respond(stream: &mut tokio::net::TcpStream, status: u16, body: Value) {
+    let body = body.to_string();
+    let reason = if status == 200 { "OK" } else { "Error" };
+    let head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(head.as_bytes()).await;
+    let _ = stream.write_all(body.as_bytes()).await;
+    let _ = stream.shutdown().await;
+}
+
+async fn read_request(stream: &mut tokio::net::TcpStream) -> Option<(String, String, String, String)> {
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let header_end = loop {
+        let n = stream.read(&mut chunk).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        buffer.extend_from_slice(&chunk[..n]);
+        if let Some(at) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
+            break at + 4;
+        }
+    };
+    let head = String::from_utf8_lossy(&buffer[..header_end]).to_string();
+    let mut lines = head.lines();
+    let mut request = lines.next()?.split(' ');
+    let method = request.next()?.to_owned();
+    let path = request.next()?.to_owned();
+    let mut length = 0;
+    let mut authorization = String::new();
+    for line in lines {
+        let lower = line.to_lowercase();
+        if let Some(value) = lower.strip_prefix("content-length:") {
+            length = value.trim().parse().unwrap_or(0);
+        }
+        if lower.starts_with("authorization:") {
+            authorization = line["authorization:".len()..].trim().to_owned();
+        }
+    }
+    while buffer.len() < header_end + length {
+        let n = stream.read(&mut chunk).await.ok()?;
+        if n == 0 {
+            break;
+        }
+        buffer.extend_from_slice(&chunk[..n]);
+    }
+    let body = String::from_utf8_lossy(&buffer[header_end..]).to_string();
+    Some((method, path, authorization, body))
+}
+
+/// Starts a fake environment `id` holding `threads` in project `project`.
+async fn fake(id: &'static str, label: &'static str, project: &'static str, threads: Vec<&'static str>) -> Fake {
+    let http = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ws = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let http_base = format!("http://{}/", http.local_addr().unwrap());
+    let ws_base = format!("ws://{}/", ws.local_addr().unwrap());
+    let accept = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let calls: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+    let accepting = accept.clone();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = http.accept().await {
+            let accept = accepting.clone();
+            tokio::spawn(async move {
+                let Some((method, path, authorization, body)) = read_request(&mut stream).await else {
+                    return;
+                };
+                match (method.as_str(), path.as_str()) {
+                    ("GET", "/.well-known/t3/environment") => {
+                        respond(&mut stream, 200, json!({
+                            "environmentId": id, "label": label, "serverVersion": "9.9.9",
+                            "platform": {"os": "linux", "arch": "x64"}, "capabilities": {},
+                        }))
+                        .await
+                    }
+                    ("POST", "/oauth/token") if body.contains("subject_token=GOODCODE") => {
+                        respond(&mut stream, 200, json!({"access_token": "tok-1", "token_type": "Bearer", "expires_in": 3600})).await
+                    }
+                    ("POST", "/oauth/token") => {
+                        respond(&mut stream, 401, json!({"_tag": "EnvironmentAuthInvalidError", "code": "auth_invalid", "traceId": "trace-1"})).await
+                    }
+                    ("POST", "/api/auth/websocket-ticket/rpc")
+                        if authorization == "Bearer tok-1"
+                            && accept.load(std::sync::atomic::Ordering::Relaxed) =>
+                    {
+                        respond(&mut stream, 200, json!({"ticket": "tick"})).await
+                    }
+                    ("POST", "/api/auth/websocket-ticket/rpc") => {
+                        respond(&mut stream, 401, json!({"code": "auth_invalid", "traceId": "trace-2"})).await
+                    }
+                    _ => respond(&mut stream, 404, json!({})).await,
+                }
+            });
+        }
+    });
+    let recorded = calls.clone();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = ws.accept().await {
+            let recorded = recorded.clone();
+            let threads = threads.clone();
+            tokio::spawn(async move {
+                let Ok(socket) = tokio_tungstenite::accept_async(stream).await else {
+                    return;
+                };
+                let (mut sink, mut source) = socket.split();
+                while let Some(Ok(Message::Text(text))) = source.next().await {
+                    let Ok(message) = serde_json::from_str::<Value>(&text) else {
+                        continue;
+                    };
+                    if message["_tag"] != "Request" {
+                        continue;
+                    }
+                    let tag = message["tag"].as_str().unwrap_or_default().to_owned();
+                    recorded.lock().unwrap().push((tag.clone(), message["payload"].clone()));
+                    let request_id = message["id"].clone();
+                    let reply = match tag.as_str() {
+                        "subscribeServerConfig" => json!({"_tag": "Chunk", "requestId": request_id, "values": [{
+                            "type": "snapshot",
+                            "config": {"environment": {"environmentId": id, "label": label, "serverVersion": "9.9.9"}, "settings": {}, "keybindings": [], "providers": []},
+                        }]}),
+                        "orchestration.subscribeShell" => json!({"_tag": "Chunk", "requestId": request_id, "values": [{
+                            "kind": "snapshot",
+                            "snapshot": {
+                                "snapshotSequence": 1,
+                                "projects": [{"id": project, "title": project, "workspaceRoot": format!("/srv/{project}")}],
+                                "threads": threads.iter().map(|t| json!({"id": t, "projectId": project, "title": t, "status": "idle"})).collect::<Vec<_>>(),
+                            },
+                        }]}),
+                        _ => json!({"_tag": "Exit", "requestId": request_id, "exit": {"_tag": "Success", "value": {"from": id}}}),
+                    };
+                    if sink.send(Message::text(reply.to_string())).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    Fake {
+        http_base,
+        ws_base,
+        calls,
+        accept,
+    }
+}
+
+fn saved(fake: &Fake, id: &str, token: &str) -> SavedEnvironment {
+    SavedEnvironment {
+        environment_id: id.into(),
+        label: id.into(),
+        routes: vec![SavedRoute::Bearer {
+            connection_id: format!("bearer:{id}:x"),
+            http_base_url: fake.http_base.clone(),
+            ws_base_url: fake.ws_base.clone(),
+            token: token.into(),
+            tailscale: false,
+        }],
+        enabled: true,
+        descriptor: None,
+    }
+}
+
+/// Waits for an event from `env` that `pick` accepts.
+fn expect<T>(
+    client: &ClientHandle,
+    env: &str,
+    mut pick: impl FnMut(&Event) -> Option<T>,
+) -> T {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        assert!(!left.is_zero(), "no matching event from {env}");
+        let (from, event) = client
+            .events
+            .recv_blocking()
+            .expect("client events");
+        if from.as_str() == env
+            && let Some(value) = pick(&event)
+        {
+            return value;
+        }
+    }
+}
+
+#[test]
+fn pairing_spends_the_code_for_a_saved_route() {
+    let rt = runtime();
+    let fake = rt.block_on(fake("env-box", "Box", "p", vec![]));
+    let http = reqwest::Client::new();
+    let saved = rt
+        .block_on(pair(&http, &fake.http_base, "GOODCODE", None))
+        .unwrap();
+    assert_eq!(saved.environment_id, "env-box");
+    assert_eq!(saved.label, "Box");
+    let SavedRoute::Bearer { token, connection_id, http_base_url, .. } = &saved.routes[0] else {
+        panic!("a direct route");
+    };
+    assert_eq!(token, "tok-1");
+    assert_eq!(http_base_url, &fake.http_base);
+    assert!(connection_id.starts_with("bearer:env-box:http://127.0.0.1:"));
+    assert_eq!(saved.descriptor.as_ref().unwrap()["serverVersion"], "9.9.9");
+
+    let wrong = rt.block_on(pair(&http, &fake.http_base, "BADCODE", None));
+    assert_eq!(wrong.unwrap_err(), "The pairing code is invalid or has expired.");
+    // A link that reaches another machine is refused before its code is spent.
+    let other = rt.block_on(pair(&http, &fake.http_base, "GOODCODE", Some("env-other")));
+    assert!(other.unwrap_err().contains("a different machine"));
+    // A pasted pairing link carries both fields.
+    let link = format!("{}pair#token=GOODCODE", fake.http_base);
+    assert!(rt.block_on(pair(&http, &link, "", None)).is_ok());
+}
+
+#[test]
+fn a_saved_environment_connects_and_serves_calls() {
+    let rt = runtime();
+    let fake = rt.block_on(fake("env-box", "Box", "p", vec!["t1"]));
+    let client = start_with(false, EnvId::new("env-box"));
+    client.connect(&saved(&fake, "env-box", "tok-1"));
+    expect(&client, "env-box", |e| matches!(e, Event::Descriptor(_)).then_some(()));
+    let config = expect(&client, "env-box", |e| match e {
+        Event::Config(item) => Some(item.clone()),
+        _ => None,
+    });
+    assert_eq!(config["config"]["environment"]["label"], "Box");
+    let state = expect(&client, "env-box", |e| match e {
+        Event::State(state) if state.phase == SupervisorPhase::Connected => Some(state.clone()),
+        _ => None,
+    });
+    assert_eq!(state.active_route.as_deref(), Some("bearer:env-box:x"));
+    let shell = expect(&client, "env-box", |e| match e {
+        Event::Shell(item) => Some(item.clone()),
+        _ => None,
+    });
+    assert_eq!(shell["snapshot"]["threads"][0]["id"], "t1");
+    let reply = client.call_with_reply("server.getConfig", json!({}));
+    assert_eq!(reply.recv_blocking().unwrap().unwrap()["from"], "env-box");
+    // The socket names how it was reached and carries the ticket.
+    let socket = auth::socket_url_via(&fake.ws_base, "tick", "direct");
+    assert!(socket.contains("/ws?wsTicket=tick&"));
+    assert!(socket.contains("connectionMethod=direct"));
+    drop(rt);
+}
+
+#[test]
+fn commands_follow_the_environment_that_listed_their_thread() {
+    let rt = runtime();
+    let a = rt.block_on(fake("env-a", "A", "pa", vec!["ta"]));
+    let b = rt.block_on(fake("env-b", "B", "pb", vec!["tb"]));
+    let client = start_with(false, EnvId::new("env-a"));
+    client.connect(&saved(&a, "env-a", "tok-1"));
+    client.connect(&saved(&b, "env-b", "tok-1"));
+    for env in ["env-a", "env-b"] {
+        expect(&client, env, |e| matches!(e, Event::Shell(_)).then_some(()));
+    }
+    let (env_a, env_b) = (EnvId::new("env-a"), EnvId::new("env-b"));
+    // Stores records the non-default environments' rows as their shells arrive.
+    client.own(&env_b, ["tb".to_owned(), "pb".to_owned()]);
+    assert_eq!(client.route(Some(&json!({"threadId": "tb"}))), env_b);
+    assert_eq!(client.route(Some(&json!({"threadId": "ta"}))), env_a);
+    assert_eq!(client.route(Some(&json!({"cwd": "/srv"}))), env_a);
+    client.set_view(Some(&env_b));
+    assert_eq!(client.route(Some(&json!({"cwd": "/srv"}))), env_b, "the view's environment");
+    assert_eq!(client.route(Some(&json!({"threadId": "ta"}))), env_a, "a named thread wins");
+    // A launch in B's project makes its new thread B's before B's shell lists it.
+    let launch = json!({"type": "thread.create", "projectId": "pb", "threadId": "t-new"});
+    let reply = client.call_with_reply("orchestration.dispatchCommand", launch);
+    assert_eq!(reply.recv_blocking().unwrap().unwrap()["from"], "env-b");
+    assert_eq!(client.owner_of("t-new"), env_b);
+    let dispatched = |fake: &Fake| {
+        fake.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(tag, _)| tag == "orchestration.dispatchCommand")
+            .count()
+    };
+    assert_eq!((dispatched(&a), dispatched(&b)), (0, 1));
+    // The open thread's stream runs only where the thread is.
+    client.open_thread(Some("tb"));
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !b.calls.lock().unwrap().iter().any(|(tag, _)| tag == "orchestration.subscribeThread") {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!a.calls.lock().unwrap().iter().any(|(tag, _)| tag == "orchestration.subscribeThread"));
+    client.disconnect(&env_b);
+    // A switched-off environment's thread is refused, not sent to another machine.
+    assert_eq!(client.route(Some(&json!({"threadId": "tb"}))), env_b);
+    let refused = client.call_with_reply("orchestration.dispatchCommand", json!({"threadId": "tb"}));
+    assert_eq!(refused.recv_blocking().unwrap().unwrap_err(), "Not connected");
+    client.forget(&env_b);
+    assert_eq!(client.route(Some(&json!({"threadId": "tb"}))), env_a);
+    drop(rt);
+}
+
+#[test]
+fn a_revoked_session_blocks_until_retried() {
+    let rt = runtime();
+    let fake = rt.block_on(fake("env-box", "Box", "p", vec![]));
+    fake.accept.store(false, std::sync::atomic::Ordering::Relaxed);
+    let client = start_with(false, EnvId::new("env-box"));
+    client.connect(&saved(&fake, "env-box", "tok-1"));
+    let blocked = expect(&client, "env-box", |e| match e {
+        Event::State(state) if state.phase == SupervisorPhase::Blocked => Some(state.clone()),
+        _ => None,
+    });
+    let failure = blocked.last_failure.unwrap();
+    assert_eq!(failure.reason, Reason::Authentication);
+    assert_eq!(blocked.refused_routes, vec!["bearer:env-box:x".to_owned()]);
+    // Approved again on the host, a retry connects at once.
+    fake.accept.store(true, std::sync::atomic::Ordering::Relaxed);
+    client.retry(&EnvId::new("env-box"));
+    let connected = expect(&client, "env-box", |e| match e {
+        Event::State(state) if state.phase == SupervisorPhase::Connected => Some(state.clone()),
+        _ => None,
+    });
+    assert!(connected.refused_routes.is_empty());
+    drop(rt);
+}
+
+#[test]
+fn an_unreachable_environment_backs_off_and_retries() {
+    let rt = runtime();
+    // Bound and closed again: nothing answers there.
+    let port = rt.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        listener.local_addr().unwrap().port()
+    });
+    let dead = Fake {
+        http_base: format!("http://127.0.0.1:{port}/"),
+        ws_base: format!("ws://127.0.0.1:{port}/"),
+        calls: Arc::default(),
+        accept: Arc::default(),
+    };
+    let client = start_with(false, EnvId::new("env-gone"));
+    client.connect(&saved(&dead, "env-gone", "tok-1"));
+    let backoff = expect(&client, "env-gone", |e| match e {
+        Event::State(state) if state.phase == SupervisorPhase::Backoff => Some(state.clone()),
+        _ => None,
+    });
+    let failure = backoff.last_failure.unwrap();
+    assert!(!failure.blocked);
+    assert_eq!(failure.reason, Reason::Network);
+    let wait = backoff.retry_at.unwrap() - auth::now_ms() as i64;
+    assert!((0..=2_100).contains(&wait), "the first retry waits 1-2s, not {wait}ms");
+    client.retry(&EnvId::new("env-gone"));
+    let next = expect(&client, "env-gone", |e| match e {
+        Event::State(state) if state.phase == SupervisorPhase::Connecting => Some(state.attempt),
+        _ => None,
+    });
+    assert_eq!(next, 2);
+    // A relay-only environment cannot be dialled without a T3 Connect sign-in.
+    let mut relay = saved(&dead, "env-relay", "");
+    relay.routes = vec![SavedRoute::Relay];
+    client.connect(&relay);
+    let blocked = expect(&client, "env-relay", |e| match e {
+        Event::State(state) if state.phase == SupervisorPhase::Blocked => Some(state.clone()),
+        _ => None,
+    });
+    assert_eq!(blocked.last_failure.unwrap().reason, Reason::SignedOut);
+    drop(rt);
+}
