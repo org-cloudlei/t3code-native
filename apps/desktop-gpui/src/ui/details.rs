@@ -25,7 +25,9 @@ pub mod workspace;
 
 use super::chat::{lane_gutter, top_bar};
 use super::widgets::{Typography, lucide, tip};
+use crate::i18n::{t, t_ctx, t_with};
 use crate::model::diff::DiffPreview;
+use crate::i18n::t_jsx;
 use crate::model::vcs::EnvMode;
 use crate::state::{Route, Stores};
 use gpui_kit::assets::IconName as Lucide;
@@ -505,6 +507,16 @@ pub(crate) fn editor_label(id: &str) -> &'static str {
         .iter()
         .find(|(editor, _)| *editor == id)
         .map_or("Editor", |(_, label)| label)
+}
+
+/// [`editor_label`] in the UI language: the file managers and the fallback are translated.
+pub(crate) fn editor_name(id: &str) -> String {
+    match editor_label(id) {
+        "File Explorer" => t_ctx("File Explorer", "the Windows file manager app"),
+        "Files" => t_ctx("Files", "the Linux file manager app"),
+        "Editor" => t_ctx("Editor", "noun, a code editor app"),
+        name => name.to_owned(),
+    }
 }
 
 /// The installed editors the picker offers, in its order.
@@ -1684,7 +1696,7 @@ impl DetailsView {
             })
         };
         let workspace_label = match &card.draft {
-            Some(_) => workspace::mode_label(mode, card.worktree.as_deref()).to_owned(),
+            Some(_) => workspace::mode_label(mode, card.worktree.as_deref()),
             None => workspace::locked_label(card.worktree.as_deref(), mode),
         };
         let workspace_icon = if offers {
@@ -1708,7 +1720,7 @@ impl DetailsView {
         let context_menu = move |menu: gpui_kit::component::menu::PopupMenu, _: &mut Window, _: &mut Context<gpui_kit::component::menu::PopupMenu>| {
             let Some(copy) = copy.clone() else { return menu };
             menu.item(
-                PopupMenuItem::new("Copy full path")
+                PopupMenuItem::new(t("Copy full path"))
                     .icon(lucide(Lucide::Copy))
                     .on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
@@ -1804,8 +1816,8 @@ impl DetailsView {
         let fill = fill(cx);
         let preferred = card.preferred;
         let title = preferred.map_or_else(
-            || "Open in editor".to_owned(),
-            |id| format!("Open in {}", editor_label(id)),
+            || t("Open in editor"),
+            |id| t_with("Open in {editor}", &[("editor", &editor_name(id))]),
         );
         let primary = row("details-open-in", cx)
             .child(match preferred {
@@ -1840,7 +1852,7 @@ impl DetailsView {
                     .cursor_pointer()
                     .hover(move |s| s.bg(fill)),
                 open: false,
-                tooltip: "Choose editor".into(),
+                tooltip: t("Choose editor").into(),
             })
             .on_open_change(move |open, _, cx| {
                 let open = *open;
@@ -1853,14 +1865,14 @@ impl DetailsView {
                 let popover = cx.entity();
                 let mut menu = super::popup::menu(cx).w(px(menu_width));
                 if editors.is_empty() {
-                    return menu.child(disabled_item("No installed editors found", cx));
+                    return menu.child(disabled_item(t_jsx("No installed editors found"), cx));
                 }
                 for editor in &editors {
                     let (stores, popover, editor) = (stores.clone(), popover.clone(), *editor);
                     menu = menu.child(
                         super::popup::item(SharedString::from(format!("editor-{editor}")), cx)
                             .child(editor_icon(editor, 16., cx))
-                            .child(label(editor_label(editor)))
+                            .child(label(editor_name(editor)))
                             .when_some(
                                 favorite.clone().filter(|(id, _)| *id == editor),
                                 |item, (_, shortcut)| item.child(super::keys::menu_shortcut(shortcut, cx)),
@@ -1919,7 +1931,7 @@ impl DetailsView {
                     .context_menu(move |menu, _, _| {
                     let Some(copy) = copy.clone() else { return menu };
                     menu.item(
-                        PopupMenuItem::new("Copy branch name")
+                        PopupMenuItem::new(t("Copy branch name"))
                             .icon(lucide(Lucide::Copy))
                             .on_click(move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
@@ -1942,9 +1954,9 @@ impl DetailsView {
                 .as_deref()
                 .is_some_and(|cwd| store::entity(cx).is_some_and(|g| g.read(cx).initializing(cwd)));
             let text = if initializing {
-                "Initializing..."
+                t_jsx("Initializing...")
             } else {
-                "Initialize Git"
+                t_jsx("Initialize Git")
             };
             let content = row("details-init-git", cx)
                 .child(lucide(Lucide::GitBranchPlus).size(px(14.)).flex_none())
@@ -1982,9 +1994,9 @@ impl DetailsView {
         let extra = crate::theme::extra(cx);
         let fill = fill(cx);
         let totals = card.totals.clone();
-        let base = totals.as_ref().map(|t| match &t.base_ref {
-            Some(base) => format!("vs {base}"),
-            None => "Uncommitted".to_owned(),
+        let base = totals.as_ref().map(|totals| match &totals.base_ref {
+            Some(base) => t_with("vs {ref}", &[("ref", base)]),
+            None => t("Uncommitted"),
         });
         let (insertions, deletions) = totals.map_or((0, 0), |t| (t.insertions, t.deletions));
         let count = |prefix: &str, value: u64, color: Hsla| {
@@ -2007,7 +2019,7 @@ impl DetailsView {
                     .flex_1()
                     .min_w_0()
                     .gap(px(6.))
-                    .child(div().flex_none().child("Changes"))
+                    .child(div().flex_none().child(t_jsx("Changes")))
                     .when_some(base, |r, base| {
                         r.child(
                             div()
@@ -2036,7 +2048,7 @@ impl DetailsView {
 }
 
 /// A `MenuItem` that is `disabled`.
-fn disabled_item(text: &'static str, cx: &App) -> Div {
+fn disabled_item(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .flex()
         .items_center()
@@ -2047,7 +2059,7 @@ fn disabled_item(text: &'static str, cx: &App) -> Div {
         .tw_sm()
         .text_color(cx.theme().foreground)
         .opacity(0.64)
-        .child(text)
+        .child(text.into())
 }
 
 impl DetailsView {

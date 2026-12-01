@@ -3,6 +3,7 @@
 //! response from its card or chip (`assistantCitationNavigation`, `AssistantCitationSource`),
 //! which marks the quote for a few seconds.
 
+use crate::i18n::t;
 use crate::model::prompt;
 use crate::state::{Route, Stores};
 use crate::ui::markdown::{self, Citation, Painted};
@@ -277,7 +278,11 @@ impl Toolbar {
                     .size(px(14.))
                     .text_color(theme.muted_foreground),
             )
-            .child(if too_long { "Shorten selection" } else { "Cite" })
+            .child(if too_long {
+                t("Shorten selection")
+            } else {
+                crate::i18n::t_ctx("Cite", "verb, button that quotes the selected text")
+            })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
@@ -431,8 +436,8 @@ impl Timeline {
         };
         let (Some(row), Some(entry)) = (row, entry) else {
             Stores::get(cx).show_toast(
-                crate::state::Toast::warning("Could not open the cited response")
-                    .description("Click the citation to try again."),
+                crate::state::Toast::warning(t("Could not open the cited response"))
+                    .description(t("Click the citation to try again.")),
                 cx,
             );
             return (None, false);
@@ -457,8 +462,8 @@ impl Timeline {
                 }
                 None => {
                     Stores::get(cx).show_toast(
-                        crate::state::Toast::warning("The quoted text has changed")
-                            .description("Showing the source response. The saved quote is unchanged."),
+                        crate::state::Toast::warning(t("The quoted text has changed"))
+                            .description(t("Showing the source response. The saved quote is unchanged.")),
                         cx,
                     );
                     (None, false)
@@ -512,8 +517,8 @@ pub fn reveal(citation: &Citation, window: &mut Window, cx: &mut App) {
     let shell = &stores.shell.read(cx).shell;
     let Some(thread) = shell.thread(&citation.thread_id) else {
         stores.show_toast(
-            crate::state::Toast::warning("Could not open the cited response")
-                .description("Click the citation to try again."),
+            crate::state::Toast::warning(t("Could not open the cited response"))
+                .description(t("Click the citation to try again.")),
             cx,
         );
         return;

@@ -6,6 +6,7 @@
 //! is the floating field over the timeline. The timeline reads [`FindStore::view`] to paint the
 //! matches and scroll to the selected one.
 
+use crate::i18n::t;
 use crate::client::StreamItem;
 use crate::model::thread_find::{
     self as model, FindMatch, LocalSelection, SearchResult, Start, Target,
@@ -105,8 +106,8 @@ pub fn open_from_palette(cx: &mut App) {
     if !open_shown(cx) {
         let stores = Stores::get(cx);
         stores.show_toast(
-            Toast::new(None, "Thread search is unavailable on this server.")
-                .description("Update the server to enable it."),
+            Toast::new(None, t("Thread search is unavailable on this server."))
+                .description(t("Update the server to enable it.")),
             cx,
         );
     }
@@ -614,7 +615,7 @@ impl FindBar {
     pub fn new(store: Entity<FindStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Find in thread")
+                .placeholder(t("Find in thread"))
                 .validate(|text, _| text.chars().count() <= model::MAX_QUERY)
         });
         let focus_request = store.read(cx).focus_request();
@@ -679,7 +680,7 @@ impl Focusable for FindBar {
 fn step_button(
     id: &'static str,
     icon: Lucide,
-    label: &'static str,
+    label: String,
     enabled: bool,
     cx: &App,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
@@ -715,8 +716,8 @@ impl Render for FindBar {
             .unwrap_or(0);
         let no_results = has_query && status.is_none() && count == 0;
         let label: SharedString = match status {
-            Some(Status::Loading) => "Searching…".into(),
-            Some(Status::Error) => "Search failed".into(),
+            Some(Status::Loading) => t("Searching…").into(),
+            Some(Status::Error) => t("Search failed").into(),
             None if !has_query => SharedString::default(),
             None if counting => "1/…".into(),
             None => model::format_count(active_index, count).into(),
@@ -785,7 +786,7 @@ impl Render for FindBar {
                                 .tw_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .hover(move |b| b.bg(accent))
-                                .child("Retry")
+                                .child(crate::i18n::t_jsx("Retry"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.store.update(cx, |store, cx| store.retry(cx))
                                 })),
@@ -795,7 +796,7 @@ impl Render for FindBar {
                         step_button(
                             "thread-find-previous",
                             Lucide::ChevronUp,
-                            "Previous match",
+                            t("Previous match"),
                             navigable,
                             cx,
                         )
@@ -807,7 +808,7 @@ impl Render for FindBar {
                         step_button(
                             "thread-find-next",
                             Lucide::ChevronDown,
-                            "Next match",
+                            t("Next match"),
                             navigable,
                             cx,
                         )
@@ -816,7 +817,7 @@ impl Render for FindBar {
                         }),
                     )
                     .child(
-                        step_button("thread-find-close", Lucide::X, "Close find", true, cx)
+                        step_button("thread-find-close", Lucide::X, t("Close find"), true, cx)
                             .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
                     ),
             )

@@ -4,6 +4,8 @@
 
 use super::voice::{OpenVoiceSettings, VoiceField};
 use crate::environment::EnvId;
+use crate::i18n::{t, t_with};
+use crate::i18n::t_jsx;
 use crate::ui::dialog::{self, Variant};
 use crate::ui::widgets::{Typography, lucide, tip};
 use crate::voice::microphones::{self, Device, Entry};
@@ -74,8 +76,8 @@ impl VoiceField {
                 this.setup.catalog_failed = catalog.is_none();
                 this.setup.error = match (&choice, &catalog) {
                     (Some(_), _) => None,
-                    (None, Some(_)) => Some("No model matches your language. Choose a model or change the language in Voice settings.".into()),
-                    (None, None) => Some("Could not load transcription models. Check the connection and try again.".into()),
+                    (None, Some(_)) => Some(t("No model matches your language. Choose a model or change the language in Voice settings.")),
+                    (None, None) => Some(t("Could not load transcription models. Check the connection and try again.")),
                 };
                 if let Some(choice) = choice {
                     let mut model = choice.model;
@@ -124,14 +126,14 @@ impl VoiceField {
             let downloaded = match wire::download(&client, &model_id).await {
                 Ok(downloaded) => downloaded,
                 Err(_) => {
-                    return fail(&this, "Could not download the model. Check this environment's connection and try again.", cx);
+                    return fail(&this, &t("Could not download the model. Check this environment's connection and try again."), cx);
                 }
             };
             let outcome = wire::download_outcome(&downloaded, &model_id);
             if outcome == DownloadOutcome::NeedsSelection
                 && wire::model_action(&client, "select", &model_id).await.is_err()
             {
-                return fail(&this, "The model downloaded, but this environment could not select it. Try again.", cx);
+                return fail(&this, &t("The model downloaded, but this environment could not select it. Try again."), cx);
             }
             let Ok(probe) = this.update(cx, |this, cx| this.session.update(cx, |s, cx| s.probe_status(&env, true, cx))) else { return };
             let next = probe.await;
@@ -155,7 +157,7 @@ impl VoiceField {
                     this.setup.error = None;
                     this.refresh_devices(cx);
                 } else {
-                    this.setup.error = Some("The model is not ready. Try downloading it again.".into());
+                    this.setup.error = Some(t("The model is not ready. Try downloading it again."));
                 }
                 cx.notify();
             });
@@ -233,7 +235,7 @@ impl VoiceField {
                         this.setup.devices_error = None;
                     }
                     _ => {
-                        this.setup.devices_error = Some("Couldn’t list microphones. The system default still works.".into());
+                        this.setup.devices_error = Some(t("Couldn’t list microphones. The system default still works."));
                     }
                 }
                 cx.notify();
@@ -261,14 +263,17 @@ impl VoiceField {
         let env = self.session.read(cx).destination().granted().map(|g| g.env.clone());
         let env_label = env.as_ref().and_then(|env| crate::voice::session::VoiceSession::env_label(&stores, env, cx));
         let step = self.setup.step;
-        let title = if step == 0 { "Set up voice input" } else { "Voice input is ready" };
+        let title = if step == 0 { t("Set up voice input") } else { t("Voice input is ready") };
         let description = if step == 0 {
             match &env_label {
-                Some(label) => format!("Download a speech model once. Your audio is transcribed on {label}."),
-                None => "Download a speech model once. Your audio is transcribed on your transcription environment.".into(),
+                Some(label) => t_with(
+                    "Download a speech model once. Your audio is transcribed on {destination}.",
+                    &[("destination", label)],
+                ),
+                None => t("Download a speech model once. Your audio is transcribed on your transcription environment."),
             }
         } else {
-            "Pick a microphone, then start talking.".into()
+            t("Pick a microphone, then start talking.")
         };
         let header = v_flex()
             .gap_2()
@@ -295,20 +300,20 @@ impl VoiceField {
             let downloading = self.setup.downloading;
             let can_manage = true;
             let label = if downloading {
-                "Downloading…"
+                t("Downloading…")
             } else if self.setup.error.is_some() {
-                "Try again"
+                t("Try again")
             } else if can_manage {
-                "Download model"
+                t("Download model")
             } else {
-                "Needs an admin to download"
+                t("Needs an admin to download")
             };
             let mut actions = h_flex().gap_2();
             if self.setup.catalog_failed {
-                actions = actions.child(dialog::button("voice-setup-retry", None, "Retry loading models", Variant::Primary, cx).on_click(on(|this, _, cx| this.retry_catalog(cx))));
+                actions = actions.child(dialog::button("voice-setup-retry", None, t_jsx("Retry loading models"), Variant::Primary, cx).on_click(on(|this, _, cx| this.retry_catalog(cx))));
             }
             if downloading {
-                actions = actions.child(dialog::button("voice-setup-cancel", None, "Cancel download", Variant::Outline, cx).on_click(on(|this, _, cx| this.cancel_setup_download(cx))));
+                actions = actions.child(dialog::button("voice-setup-cancel", None, t_jsx("Cancel download"), Variant::Outline, cx).on_click(on(|this, _, cx| this.cancel_setup_download(cx))));
             }
             if model {
                 let enabled = can_manage && !downloading && status_ok;
@@ -323,7 +328,7 @@ impl VoiceField {
                 .px_6()
                 .py_4()
                 .child(
-                    dialog::button("voice-setup-models", None, if model { "Other models" } else { "Choose a model" }, Variant::Ghost, cx)
+                    dialog::button("voice-setup-models", None, if model { t("Other models") } else { t("Choose a model") }, Variant::Ghost, cx)
                         .on_click(on(|this, window, cx| this.open_settings(window, cx))),
                 )
                 .child(actions)
@@ -333,9 +338,9 @@ impl VoiceField {
                 .gap_2()
                 .px_6()
                 .py_4()
-                .child(dialog::button("voice-setup-settings", None, "Voice settings", Variant::Ghost, cx).on_click(on(|this, window, cx| this.open_settings(window, cx))))
+                .child(dialog::button("voice-setup-settings", None, t_jsx("Voice settings"), Variant::Ghost, cx).on_click(on(|this, window, cx| this.open_settings(window, cx))))
                 .child(
-                    dialog::button("voice-setup-start", Some(Lucide::Mic), "Start dictating", Variant::Primary, cx).on_click(on(|this, window, cx| {
+                    dialog::button("voice-setup-start", Some(Lucide::Mic), t_jsx("Start dictating"), Variant::Primary, cx).on_click(on(|this, window, cx| {
                         this.setup.open = false;
                         this.start(window, cx);
                     })),
@@ -382,16 +387,18 @@ impl VoiceField {
             let percent = model.downloaded.map(|d| speech::download_percent(d, model.size));
             let language = self.setup.language.as_deref().map(speech::language_label);
             let note = match (&language, model.recommended) {
-                (Some(language), true) => format!("Recommended for {language}. Includes a 1.2 MB silence detector."),
-                _ => "Includes a 1.2 MB silence detector.".into(),
+                (Some(language), true) => {
+                    crate::i18n::t_text("Recommended for {1}. Includes a 1.2 MB silence detector.", &[language], None)
+                }
+                _ => t_jsx("Includes a 1.2 MB silence detector."),
             };
             let progress = self.setup.downloading.then(|| {
                 let text = if model.state == speech::ModelState::Verifying {
-                    "Verifying…".to_owned()
+                    t("Verifying…")
                 } else {
                     match percent {
-                        None => "Starting download…".into(),
-                        Some(percent) => format!("{percent}% downloaded"),
+                        None => t("Starting download…"),
+                        Some(percent) => t_with("{progress}% downloaded", &[("progress", &crate::i18n::number(percent))]),
                     }
                 };
                 v_flex()
@@ -426,14 +433,17 @@ impl VoiceField {
                                     .flex_none()
                                     .tw_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child(format!("{} MB", (model.size / 1024. / 1024.).round() as i64)),
+                                    .child(t_with(
+                                        "{size} MB",
+                                        &[("size", &crate::i18n::number((model.size / 1024. / 1024.).round() as i64))],
+                                    )),
                             ),
                     )
                     .child(div().tw_xs().text_color(theme.muted_foreground).child(note))
                     .children(progress),
             );
         } else if self.setup.error.is_none() {
-            section = section.child(div().text_color(theme.muted_foreground).child("Loading transcription models…"));
+            section = section.child(div().text_color(theme.muted_foreground).child(t_jsx("Loading transcription models…")));
         }
         if let Some(error) = &self.setup.error {
             section = section.child(
@@ -459,17 +469,20 @@ impl VoiceField {
         let selected = microphones::preferred_id(&order, devices);
         let unavailable = !selected.is_empty() && !devices.iter().any(|d| d.device_id == selected);
         let label = if selected.is_empty() {
-            "System default".to_owned()
+            t("System default")
         } else {
             devices
                 .iter()
                 .find(|d| d.device_id == selected)
                 .map(|d| d.label.clone())
-                .unwrap_or_else(|| "Selected microphone (Unavailable)".into())
+                .unwrap_or_else(|| t("Selected microphone (Unavailable)"))
         };
-        let mut choices = vec![crate::ui::settings::kit::choice("system-default", "System default")];
+        let mut choices = vec![crate::ui::settings::kit::choice("system-default", t_jsx("System default"))];
         if unavailable {
-            choices.push(crate::ui::settings::kit::choice(format!("device:{selected}"), "Selected microphone (Unavailable)"));
+            choices.push(crate::ui::settings::kit::choice(
+                format!("device:{selected}"),
+                t_jsx("Selected microphone (Unavailable)"),
+            ));
         }
         for device in devices {
             choices.push(crate::ui::settings::kit::choice(format!("device:{}", device.device_id), device.label.clone()));
@@ -497,7 +510,7 @@ impl VoiceField {
         .enabled(!self.setup.devices_loading);
         let loading = self.setup.devices_loading;
         let refresh = crate::ui::widgets::icon_button("voice-setup-refresh", Lucide::RefreshCw, 28., 14., cx)
-            .tooltip(tip("Refresh microphones"))
+            .tooltip(tip(t("Refresh microphones")))
             .when(loading, |b| b.opacity(0.64))
             .when(!loading, |b| b.on_click(cx.listener(|this, _, _, cx| this.refresh_devices(cx))));
         v_flex()
@@ -505,7 +518,7 @@ impl VoiceField {
             .tw_sm()
             .child(h_flex().gap_2().child(div().flex_1().min_w_0().child(select)).child(refresh))
             .when(unavailable, |d| {
-                d.child(div().tw_xs().text_color(theme.danger).child("That microphone is unplugged. Pick another one."))
+                d.child(div().tw_xs().text_color(theme.danger).child(t_jsx("That microphone is unplugged. Pick another one.")))
             })
             .children(self.setup.devices_error.clone().map(|error| div().tw_xs().text_color(theme.muted_foreground).child(error)))
             .into_any_element()

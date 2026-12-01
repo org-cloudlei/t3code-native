@@ -25,6 +25,8 @@ pub use mermaid::{
 pub use parse::{UserChips, rendered_text};
 pub use syntax::ICONS;
 
+use crate::i18n::t;
+use crate::i18n::t_jsx;
 use super::popup;
 use super::widgets::{Typography, lucide, tip};
 use crate::theme;
@@ -838,31 +840,31 @@ impl Renderer {
         // `GITHUB_ALERT_PRESENTATIONS`: Tailwind's -500/70 borders and -600 (dark -400) titles.
         let (label, icon, border, title) = match kind {
             Alert::Note => (
-                "Note",
+                t("Note"),
                 Lucide::Info,
                 0x2b7fff,
                 if dark { 0x51a2ff } else { 0x155dfc },
             ),
             Alert::Tip => (
-                "Tip",
+                t("Tip"),
                 Lucide::Lightbulb,
                 0x00bc7d,
                 if dark { 0x00d492 } else { 0x009966 },
             ),
             Alert::Important => (
-                "Important",
+                t("Important"),
                 Lucide::MessageSquareWarning,
                 0xad46ff,
                 if dark { 0xc27aff } else { 0x9810fa },
             ),
             Alert::Warning => (
-                "Warning",
+                t("Warning"),
                 Lucide::TriangleAlert,
                 0xfe9a00,
                 if dark { 0xfe9a00 } else { 0xe17100 },
             ),
             Alert::Caution => (
-                "Caution",
+                t("Caution"),
                 Lucide::OctagonAlert,
                 0xfb2c36,
                 if dark { 0xff6467 } else { 0xe7000b },
@@ -1166,9 +1168,9 @@ impl Renderer {
         };
 
         let wrap_label = if wrapped {
-            "Disable line wrap"
+            t("Disable line wrap")
         } else {
-            "Wrap lines"
+            t("Wrap lines")
         };
         let entry = self.entry.clone();
         let view = self.view;
@@ -1189,7 +1191,7 @@ impl Renderer {
                 if copied { Lucide::Check } else { Lucide::Copy },
                 false,
             )
-            .tooltip(tip(if copied { "Copied" } else { "Copy code" }))
+            .tooltip(tip(if copied { t("Copied") } else { t("Copy code") }))
             .on_click(move |_, window, cx| copy(copy_text.to_string(), window, cx));
 
         let header = h_flex()
@@ -1235,9 +1237,9 @@ impl Renderer {
             false,
         )
         .tooltip(tip(if showing_code {
-            "Show diagram"
+            t("Show diagram")
         } else {
-            "Show code"
+            t("Show code")
         }))
         .on_click(move |_, _, cx| {
             let mut ui = entry.ui.borrow_mut();
@@ -1262,7 +1264,7 @@ impl Renderer {
                 if copied { Lucide::Check } else { Lucide::Copy },
                 false,
             )
-            .tooltip(tip(if copied { "Copied" } else { "Copy code" }))
+            .tooltip(tip(if copied { t("Copied") } else { t("Copy code") }))
             .on_click(move |_, window, cx| copy(copy_text.to_string(), window, cx));
         let header = h_flex()
             .justify_end()
@@ -1316,7 +1318,7 @@ impl Renderer {
                         crate::ui::media::viewer::open(
                             crate::ui::media::Preview {
                                 items: vec![crate::ui::media::Item {
-                                    name: "Mermaid diagram".into(),
+                                    name: t("Mermaid diagram").into(),
                                     kind: crate::ui::media::Kind::Diagram(expand.clone(), key),
                                     vector: true,
                                     snapshot: None,
@@ -1359,9 +1361,11 @@ impl Renderer {
                             .tw_xs()
                             .text_color(pal.danger)
                             // A `<p>`: the message's line breaks read as spaces.
-                            .child(format!(
-                                "Unable to render diagram: {}",
-                                failure.message.split_whitespace().collect::<Vec<_>>().join(" ")
+                            .child(crate::i18n::t_text(
+                                "Unable to render diagram: {1}",
+                                // The renderer's own errors pass through; its fixed fallbacks translate.
+                                &[&t(&failure.message).split_whitespace().collect::<Vec<_>>().join(" ")],
+                                None,
                             )),
                     )
                     .when(failure.load, |d| {
@@ -1378,7 +1382,7 @@ impl Renderer {
                                 .text_color(pal.fg)
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(accent))
-                                .child("Retry")
+                                .child(t_jsx("Retry"))
                                 .on_click(move |_, _, cx| {
                                     mermaid::retry(&retry_source, cx);
                                     cx.notify(view);
@@ -1529,7 +1533,7 @@ impl Renderer {
                 if copied { Lucide::Check } else { Lucide::Copy },
                 false,
             )
-            .tooltip(tip(if copied { "Copied" } else { "Copy table" }));
+            .tooltip(tip(if copied { t("Copied") } else { t("Copy table") }));
         let cells: Rc<Vec<Vec<String>>> = Rc::new(
             table
                 .rows
@@ -1547,11 +1551,11 @@ impl Renderer {
             .trigger(popup::trigger(button))
             .content(move |_, _, cx| {
                 let popover = cx.entity();
-                let formats: [(&str, String); 4] = [
-                    ("Copy as Markdown", source.trim().to_owned()),
-                    ("Copy as CSV", table_csv(&cells)),
-                    ("Copy as HTML", table_html(&cells)),
-                    ("Copy for chat apps", table_for_chat(&cells, &align)),
+                let formats: [(String, String); 4] = [
+                    (t_jsx("Copy as Markdown"), source.trim().to_owned()),
+                    (t_jsx("Copy as CSV"), table_csv(&cells)),
+                    (t_jsx("Copy as HTML"), table_html(&cells)),
+                    (t_jsx("Copy for chat apps"), table_for_chat(&cells, &align)),
                 ];
                 let mut menu = popup::menu(cx);
                 for (index, (label, text)) in formats.into_iter().enumerate() {

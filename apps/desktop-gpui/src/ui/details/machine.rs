@@ -2,6 +2,7 @@
 //! thread runs on, from `server.getHostResources` (the web's `liveHostResources`, which asks
 //! every 5 seconds while the block shows), colored by whether work there stalls.
 
+use crate::i18n::{t, t_ctx, t_with};
 use super::usage::{Line, Tone, UsageRow};
 use crate::model::host_pressure::format_bytes;
 use serde_json::Value;
@@ -91,17 +92,19 @@ pub fn rows(sample: &Sample, pressure: Option<&Value>) -> Vec<UsageRow> {
         tone(worst)
     });
     let mut rows = vec![UsageRow {
-        label: "CPU".into(),
+        label: t_ctx("CPU", "machine load row label"),
         fill: sample.cpu.map(percent),
         tone: cpu_tone,
         tick: None,
         value: sample
             .cpu
-            .map_or_else(|| "Unavailable".into(), |cpu| format!("{}%", percent(cpu))),
+            .map_or_else(|| t("Unavailable"), |cpu| format!("{}%", percent(cpu))),
         tooltip: vec![Line::strong(match cpu_tone {
-            None if sample.cpu_count == 1 => "1 CPU".to_owned(),
-            None => format!("{} CPUs", sample.cpu_count),
-            Some(_) => "Work waits for a free CPU or for the disk, so agents run slowly.".into(),
+            None => t_with(
+                "{count, plural, one {{count} CPU} other {{count} CPUs}}",
+                &[("count", &crate::i18n::number(sample.cpu_count))],
+            ),
+            Some(_) => t("Work waits for a free CPU or for the disk, so agents run slowly."),
         })],
         muted: true,
         opens_usage: false,
@@ -110,7 +113,7 @@ pub fn rows(sample: &Sample, pressure: Option<&Value>) -> Vec<UsageRow> {
     let used = sample.total_memory.saturating_sub(sample.available_memory);
     let memory = level("memory");
     rows.push(UsageRow {
-        label: "Memory".into(),
+        label: t_ctx("Memory", "machine load row label"),
         fill: (sample.total_memory > 0).then(|| percent(used as f64 / sample.total_memory as f64)),
         tone: tone(memory),
         tick: None,
@@ -120,8 +123,8 @@ pub fn rows(sample: &Sample, pressure: Option<&Value>) -> Vec<UsageRow> {
             format_bytes(sample.total_memory)
         ),
         tooltip: vec![Line::strong(match memory {
-            None | Some("none") => format!("{} available", format_bytes(sample.available_memory)),
-            Some(_) => "Agents keep waiting while the system frees up memory.".into(),
+            None | Some("none") => t_with("{available} available", &[("available", &format_bytes(sample.available_memory))]),
+            Some(_) => t("Agents keep waiting while the system frees up memory."),
         })],
         muted: true,
         opens_usage: false,
@@ -131,12 +134,12 @@ pub fn rows(sample: &Sample, pressure: Option<&Value>) -> Vec<UsageRow> {
         && total > 0
     {
         rows.push(UsageRow {
-            label: "Disk".into(),
+            label: t_ctx("Disk", "machine load row label"),
             fill: Some(percent(total.saturating_sub(free) as f64 / total as f64)),
             tone: tone(level("disk")),
             tick: None,
-            value: format!("{} free", format_bytes(free)),
-            tooltip: vec![Line::strong("Where T3 Code keeps its data and worktrees")],
+            value: t_with("{free} free", &[("free", &format_bytes(free))]),
+            tooltip: vec![Line::strong(t("Where T3 Code keeps its data and worktrees"))],
             muted: true,
             opens_usage: false,
             set_up: false,

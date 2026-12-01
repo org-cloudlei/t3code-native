@@ -3,8 +3,75 @@
 //! `packages/client-runtime/src/work-log/presentation.ts`.
 
 use super::thread::{ThreadDetail, TurnItem};
+use crate::i18n;
 use serde_json::Value;
 use std::collections::HashSet;
+
+/// Timeline copy the view translates as it draws, so rows built before a language switch read
+/// in the new language.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Label {
+    /// Server or user text, shown as is.
+    Raw(String),
+    /// A catalog message: its source, `$context` and ICU arguments.
+    Msg(&'static str, Option<&'static str>, Vec<(&'static str, Label)>),
+    /// A number the web passes as a JS number, grouped in the locale.
+    Number(f64),
+    /// `formatDuration` of a span in milliseconds.
+    Duration(i64),
+    /// `toolGroupSummary`'s clauses: lowercased after the first, joined into one sentence.
+    Clauses(Vec<Label>),
+    /// Parts written one after another.
+    Concat(Vec<Label>),
+}
+
+impl Label {
+    pub fn t(source: &'static str) -> Self {
+        Self::Msg(source, None, Vec::new())
+    }
+
+    pub fn t_ctx(source: &'static str, context: &'static str) -> Self {
+        Self::Msg(source, Some(context), Vec::new())
+    }
+
+    pub fn t_with(source: &'static str, args: Vec<(&'static str, Label)>) -> Self {
+        Self::Msg(source, None, args)
+    }
+
+    pub fn raw(text: impl Into<String>) -> Self {
+        Self::Raw(text.into())
+    }
+
+    pub fn count(n: usize) -> Self {
+        Self::Number(n as f64)
+    }
+
+    /// The text in the active locale.
+    pub fn text(&self) -> String {
+        match self {
+            Self::Raw(text) => text.clone(),
+            Self::Msg(source, context, args) => {
+                let values: Vec<(&str, String)> = args.iter().map(|(name, arg)| (*name, arg.text())).collect();
+                let args: Vec<(&str, &str)> = values.iter().map(|(name, value)| (*name, value.as_str())).collect();
+                match context {
+                    Some(context) => i18n::t_ctx_with(source, context, &args),
+                    None => i18n::t_with(source, &args),
+                }
+            }
+            Self::Number(n) => i18n::number(n),
+            Self::Duration(ms) => format_duration(*ms),
+            Self::Concat(parts) => parts.iter().map(Label::text).collect(),
+            Self::Clauses(items) => {
+                let items: Vec<String> = items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, item)| if i == 0 { item.text() } else { lowercase_first(&item.text()) })
+                    .collect();
+                join_clauses(&items)
+            }
+        }
+    }
+}
 
 /// Lucide icons the timeline draws; mapped to assets in the view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,10 +106,10 @@ enum Action {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub item: usize,
-    pub label: String,
+    pub label: Label,
     pub icon: WorkIcon,
     /// Command text, file list or reasoning shown when the entry expands.
-    pub detail: Option<String>,
+    pub detail: Option<Label>,
     pub failed: bool,
     pub in_progress: bool,
     pub at_ms: Option<i64>,
@@ -66,14 +133,14 @@ pub enum Row {
     /// Several entries collapsed under a summary.
     WorkGroup {
         key: String,
-        summary: String,
+        summary: Label,
         icon: WorkIcon,
         at_ms: Option<i64>,
         expanded: bool,
         entries: Vec<Entry>,
     },
     WorkLive {
-        label: String,
+        label: Label,
         thought: Option<String>,
         icon: WorkIcon,
     },
@@ -90,11 +157,11 @@ pub enum Row {
         started_ms: Option<i64>,
     },
     Thinking {
-        label: String,
+        label: Label,
     },
     TurnFold {
         run_id: String,
-        label: String,
+        label: Label,
         expanded: bool,
         at_ms: Option<i64>,
         /// Anchors of the run's collapsed work groups, whose work loads when the fold opens.
@@ -138,26 +205,30 @@ const EVENT_KINDS: &[&str] = &[
 
 /// `formatDuration` from `packages/shared/src/orchestrationTimingCopy.ts`.
 pub fn format_duration(ms: i64) -> String {
+    let n = |n: i64| i18n::number(n);
     if ms < 0 {
-        return "0ms".into();
+        return i18n::t_with("{ms}ms", &[("ms", "0")]);
     }
     if ms < 1_000 {
-        return format!("{}ms", ms.max(1));
+        return i18n::t_with("{ms}ms", &[("ms", &n(ms.max(1)))]);
     }
     if ms < 10_000 {
         let tenths = (ms as f64 / 100.0).round() / 10.0;
-        return format!("{tenths}s");
+        return i18n::t_with("{seconds}s", &[("seconds", &i18n::number(tenths))]);
     }
     let total = (ms as f64 / 1000.0).round() as i64;
     if total < 60 {
-        return format!("{total}s");
+        return i18n::t_with("{seconds}s", &[("seconds", &n(total))]);
     }
     let (h, m, s) = (total / 3600, (total % 3600) / 60, total % 60);
     match (h, m, s) {
-        (0, m, s) => format!("{m}m {s}s"),
-        (h, m, s) if m > 0 => format!("{h}h {m}m {s}s"),
-        (h, 0, s) if s > 0 => format!("{h}h {s}s"),
-        (h, _, _) => format!("{h}h"),
+        (0, m, s) => i18n::t_with("{minutes}m {seconds}s", &[("minutes", &n(m)), ("seconds", &n(s))]),
+        (h, m, s) if m > 0 => i18n::t_with(
+            "{hours}h {minutes}m {seconds}s",
+            &[("hours", &n(h)), ("minutes", &n(m)), ("seconds", &n(s))],
+        ),
+        (h, 0, s) if s > 0 => i18n::t_with("{hours}h {seconds}s", &[("hours", &n(h)), ("seconds", &n(s))]),
+        (h, _, _) => i18n::t_with("{hours}h", &[("hours", &n(h))]),
     }
 }
 
@@ -165,17 +236,9 @@ pub fn format_duration(ms: i64) -> String {
 pub fn format_elapsed(ms: i64) -> String {
     let seconds = ms.max(0) / 1000;
     if seconds < 60 {
-        format!("{seconds}s")
+        i18n::t_with("{seconds}s", &[("seconds", &i18n::number(seconds))])
     } else {
         format_duration(seconds * 1000)
-    }
-}
-
-fn plural(count: usize, one: &str, many: &str) -> String {
-    if count == 1 {
-        one.replace("{n}", "1")
-    } else {
-        many.replace("{n}", &count.to_string())
     }
 }
 
@@ -306,21 +369,24 @@ fn action_icon(action: Action) -> WorkIcon {
     }
 }
 
-fn action_label(action: Action, count: usize) -> String {
-    match action {
-        Action::Read => plural(count, "Read {n} file", "Read {n} files"),
-        Action::Edit => plural(count, "Changed {n} file", "Changed {n} files"),
-        Action::Command => plural(count, "Ran {n} command", "Ran {n} commands"),
-        Action::Search => plural(
-            count,
-            "Searched the web {n} time",
-            "Searched the web {n} times",
-        ),
-        Action::CodeSearch => plural(count, "Searched code {n} time", "Searched code {n} times"),
-        Action::ThreadCreate => plural(count, "Created {n} thread", "Created {n} threads"),
-        Action::Other => plural(count, "Used {n} tool", "Used {n} tools"),
-        Action::Update => plural(count, "Received {n} update", "Received {n} updates"),
-    }
+fn action_label(action: Action, count: usize) -> Label {
+    let source = match action {
+        Action::Read => "{count, plural, one {Read {count} file} other {Read {count} files}}",
+        Action::Edit => "{count, plural, one {Changed {count} file} other {Changed {count} files}}",
+        Action::Command => "{count, plural, one {Ran {count} command} other {Ran {count} commands}}",
+        Action::Search => {
+            "{count, plural, one {Searched the web {count} time} other {Searched the web {count} times}}"
+        }
+        Action::CodeSearch => {
+            "{count, plural, one {Searched code {count} time} other {Searched code {count} times}}"
+        }
+        Action::ThreadCreate => {
+            "{count, plural, one {Created {count} thread} other {Created {count} threads}}"
+        }
+        Action::Other => "{count, plural, one {Used {count} tool} other {Used {count} tools}}",
+        Action::Update => "{count, plural, one {Received {count} update} other {Received {count} updates}}",
+    };
+    Label::t_with(source, vec![("count", Label::count(count))])
 }
 
 fn lowercase_first(text: &str) -> String {
@@ -335,19 +401,19 @@ fn join_clauses(items: &[String]) -> String {
     match items {
         [] => String::new(),
         [one] => one.clone(),
-        [a, b] => format!("{a} and {b}"),
-        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+        [first, second] => i18n::t_with("{first} and {second}", &[("first", first), ("second", second)]),
+        [rest @ .., last] => i18n::t_with("{items}, and {last}", &[("items", &rest.join(", ")), ("last", last)]),
     }
 }
 
 /// `toolGroupSummary`: up to two action buckets, commands and edits first.
-fn group_summary(items: &[&TurnItem]) -> (String, WorkIcon) {
+fn group_summary(items: &[&TurnItem]) -> (Label, WorkIcon) {
     let tools: Vec<&&TurnItem> = items.iter().filter(|i| i.kind != "reasoning").collect();
     if tools.is_empty() {
         let label = if items.len() <= 1 {
-            "Thought".to_owned()
+            Label::t_ctx("Thought", "noun, a reasoning step")
         } else {
-            format!("Thought (×{})", items.len())
+            Label::t_with("Thought (×{count})", vec![("count", Label::count(items.len()))])
         };
         return (label, WorkIcon::Brain);
     }
@@ -369,34 +435,22 @@ fn group_summary(items: &[&TurnItem]) -> (String, WorkIcon) {
     } else {
         WorkIcon::Mixed
     };
-    let mut clauses: Vec<String> = counts
+    let mut clauses: Vec<Label> = counts
         .iter()
         .take(2)
         .map(|(action, count)| action_label(*action, *count))
         .collect();
     let others: usize = counts.iter().skip(2).map(|(_, count)| count).sum();
     if others > 0 {
-        clauses.push(plural(
-            others,
-            "Performed {n} other action",
-            "Performed {n} other actions",
+        clauses.push(Label::t_with(
+            "{count, plural, one {Performed {count} other action} other {Performed {count} other actions}}",
+            vec![("count", Label::count(others))],
         ));
     }
-    let clauses: Vec<String> = clauses
-        .iter()
-        .enumerate()
-        .map(|(i, c)| {
-            if i == 0 {
-                c.clone()
-            } else {
-                lowercase_first(c)
-            }
-        })
-        .collect();
-    (join_clauses(&clauses), icon)
+    (Label::Clauses(clauses), icon)
 }
 
-fn todo_label(item: &TurnItem) -> String {
+fn todo_label(item: &TurnItem) -> Label {
     let steps = item
         .raw
         .get("steps")
@@ -412,9 +466,13 @@ fn todo_label(item: &TurnItem) -> String {
         .find(|s| status(s) == "running")
         .or_else(|| steps.iter().find(|s| status(s) == "pending"))
         .and_then(|s| s.get("text").and_then(Value::as_str));
+    let (done, total) = (Label::count(done), Label::count(steps.len()));
     match current {
-        Some(current) => format!("Tasks {done}/{} · {current}", steps.len()),
-        None => format!("Tasks {done}/{}", steps.len()),
+        Some(current) => Label::t_with(
+            "Tasks {done}/{total} · {current}",
+            vec![("done", done), ("total", total), ("current", Label::raw(current))],
+        ),
+        None => Label::t_with("Tasks {done}/{total}", vec![("done", done), ("total", total)]),
     }
 }
 
@@ -461,22 +519,25 @@ fn entry_for(index: usize, item: &TurnItem, live: bool) -> Entry {
         "reasoning" => {
             let text = item.text();
             let label = first_line(text);
-            let label = if label.is_empty() {
-                if in_progress { "Thinking" } else { "Thought" }.to_owned()
+            let label = if !label.is_empty() {
+                Label::Raw(label)
+            } else if in_progress {
+                Label::t("Thinking")
             } else {
-                label
+                Label::t("Thought")
             };
-            (label, WorkIcon::Brain, Some(text.to_owned()))
+            (label, WorkIcon::Brain, Some(Label::raw(text)))
         }
         "command_execution" => {
             let input = item.str("input").unwrap_or("");
+            let program = |source| Label::t_with(source, vec![("program", Label::raw(program_name(input).unwrap_or_default()))]);
             let label = match (title, program_name(input)) {
-                (_, Some(program)) if in_progress => format!("Running {program}"),
-                (_, Some(program)) if failed => format!("Failed {program}"),
-                (Some(title), _) => title.to_owned(),
-                (None, Some(program)) => format!("Ran {program}"),
-                (None, None) if in_progress => "Running command".into(),
-                (None, None) => "Ran command".into(),
+                (_, Some(_)) if in_progress => program("Running {program}"),
+                (_, Some(_)) if failed => program("Failed {program}"),
+                (Some(title), _) => Label::raw(title),
+                (None, Some(_)) => program("Ran {program}"),
+                (None, None) if in_progress => Label::t("Running command"),
+                (None, None) => Label::t("Ran command"),
             };
             let output = item.str("output").unwrap_or("");
             let detail = if output.is_empty() {
@@ -484,7 +545,7 @@ fn entry_for(index: usize, item: &TurnItem, live: bool) -> Entry {
             } else {
                 format!("$ {input}\n{output}")
             };
-            (label, WorkIcon::Command, Some(detail))
+            (label, WorkIcon::Command, Some(Label::Raw(detail)))
         }
         "file_change" => {
             let changes = item
@@ -494,56 +555,56 @@ fn entry_for(index: usize, item: &TurnItem, live: bool) -> Entry {
                 .map(|c| c.len())
                 .unwrap_or(0);
             let label = match (title, item.str("fileName")) {
-                (Some(title), _) if changes <= 1 => title.to_owned(),
-                _ if changes > 1 => format!("Changed {changes} files"),
-                (_, Some(name)) => format!("Changed {name}"),
-                (Some(title), None) => title.to_owned(),
-                (None, None) => "Changed files".into(),
+                (Some(title), _) if changes <= 1 => Label::raw(title),
+                _ if changes > 1 => Label::t_with(
+                    "{count, plural, one {Changed {count} file} other {Changed {count} files}}",
+                    vec![("count", Label::count(changes))],
+                ),
+                (_, Some(name)) => Label::t_with("Changed {fileName}", vec![("fileName", Label::raw(name))]),
+                (Some(title), None) => Label::raw(title),
+                (None, None) => Label::t_with(
+                    "{count, plural, one {Changed {count} file} other {Changed {count} files}}",
+                    vec![("count", Label::count(changes.max(1)))],
+                ),
             };
-            let detail = item.str("diffStr").map(str::to_owned);
+            let detail = item.str("diffStr").map(Label::raw);
             (label, WorkIcon::Edit, detail)
         }
         "file_search" => (
-            title.unwrap_or("Searched files").to_owned(),
+            title.map_or_else(|| Label::t("Searched files"), Label::raw),
             WorkIcon::CodeSearch,
-            item.str("pattern").map(str::to_owned),
+            item.str("pattern").map(Label::raw),
         ),
         "web_search" => (
-            title.unwrap_or("Searched the web").to_owned(),
+            title.map_or_else(|| Label::t("Searched the web"), Label::raw),
             WorkIcon::Web,
             item.raw.get("patterns").and_then(Value::as_array).map(|p| {
                 p.iter()
                     .filter_map(Value::as_str)
                     .collect::<Vec<_>>()
                     .join("\n")
-            }),
+            }).map(Label::Raw),
         ),
         "dynamic_tool" => {
             let label = title
                 .or(item.str("toolName"))
-                .unwrap_or("Tool call")
-                .to_owned();
+                .map_or_else(|| Label::t_ctx("Tool call", "noun"), Label::raw);
             let input = item.raw.get("input").map(|v| match v {
                 Value::String(s) => s.clone(),
                 other => serde_json::to_string_pretty(other).unwrap_or_default(),
             });
-            (label, action_icon(action(item)), input)
+            (label, action_icon(action(item)), input.map(Label::Raw))
         }
-        "todo_list" => (todo_label(item), WorkIcon::Todo, Some(todo_detail(item))),
+        "todo_list" => (todo_label(item), WorkIcon::Todo, Some(Label::Raw(todo_detail(item)))),
         "approval_request" => (
-            title.unwrap_or("Approval requested").to_owned(),
+            title.map_or_else(|| Label::t("Approval requested"), Label::raw),
             WorkIcon::Message,
-            item.str("prompt").map(str::to_owned),
+            item.str("prompt").map(Label::raw),
         ),
         "user_input_request" => {
             let answered = item.raw.get("questionAnswer").is_some() || item.status == "completed";
             (
-                if answered {
-                    "Answered questions"
-                } else {
-                    "Input requested"
-                }
-                .to_owned(),
+                Label::t(if answered { "Answered questions" } else { "Input requested" }),
                 WorkIcon::Message,
                 None,
             )
@@ -551,7 +612,7 @@ fn entry_for(index: usize, item: &TurnItem, live: bool) -> Entry {
         "system_notice" => {
             let level = item.str("level");
             (
-                item.str("message").or(title).unwrap_or("Notice").to_owned(),
+                Label::raw(item.str("message").or(title).unwrap_or("")),
                 if level == Some("info") {
                     WorkIcon::Zap
                 } else {
@@ -572,12 +633,12 @@ fn entry_for(index: usize, item: &TurnItem, live: bool) -> Entry {
             // `providerErrorPresentation`.
             let (label, detail) = match item.raw.get("retry") {
                 None => (
-                    if usage {
-                        "Usage limit reached".to_owned()
-                    } else {
-                        title.unwrap_or("Provider error").trim().to_owned()
+                    match title.map(str::trim).filter(|t| !t.is_empty()) {
+                        _ if usage => Label::t("Usage limit reached"),
+                        Some(title) => Label::raw(title),
+                        None => Label::t("Provider error"),
                     },
-                    message,
+                    Label::Raw(message),
                 ),
                 Some(retry) => {
                     let attempt = retry.get("attempt").and_then(Value::as_i64).unwrap_or(1);
@@ -585,12 +646,22 @@ fn entry_for(index: usize, item: &TurnItem, live: bool) -> Entry {
                         Some(max) => format!("{attempt}/{max}"),
                         None => attempt.to_string(),
                     };
+                    let counts = vec![("progress", Label::raw(&progress)), ("attempt", Label::Number(attempt as f64))];
                     let label = match item.status.as_str() {
-                        "running" => format!("Retrying provider ({progress})"),
-                        "completed" => format!("Provider recovered ({progress} retries)"),
-                        "failed" if usage => format!("Usage limit reached after {progress} retries"),
-                        "failed" => format!("Provider error after {progress} retries"),
-                        _ => format!("Provider retry stopped ({progress})"),
+                        "running" => Label::t_with("Retrying provider ({progress})", vec![("progress", Label::raw(&progress))]),
+                        "completed" => Label::t_with(
+                            "{attempt, plural, one {Provider recovered ({progress} retries)} other {Provider recovered ({progress} retries)}}",
+                            counts,
+                        ),
+                        "failed" if usage => Label::t_with(
+                            "{attempt, plural, one {Usage limit reached after {progress} retries} other {Usage limit reached after {progress} retries}}",
+                            counts,
+                        ),
+                        "failed" => Label::t_with(
+                            "{attempt, plural, one {Provider error after {progress} retries} other {Provider error after {progress} retries}}",
+                            counts,
+                        ),
+                        _ => Label::t_with("Provider retry stopped ({progress})", vec![("progress", Label::raw(&progress))]),
                     };
                     let delay = retry
                         .get("retryDelayMs")
@@ -598,31 +669,31 @@ fn entry_for(index: usize, item: &TurnItem, live: bool) -> Entry {
                         .filter(|d| item.status == "running" && *d > 0)
                         .map(|d| {
                             if d < 1_000 {
-                                format!(" Retrying in {d}ms.")
+                                Label::t_with("Retrying in {delay}ms.", vec![("delay", Label::Number(d as f64))])
                             } else {
                                 let seconds = format!("{:.1}", d as f64 / 1_000.);
-                                format!(" Retrying in {}s.", seconds.trim_end_matches(".0"))
+                                let seconds = seconds.trim_end_matches(".0").to_owned();
+                                Label::t_with("Retrying in {delay}s.", vec![("delay", Label::Raw(seconds))])
                             }
-                        })
-                        .unwrap_or_default();
-                    (label, format!("{message}{delay}"))
+                        });
+                    let detail = match delay {
+                        Some(delay) => Label::Concat(vec![Label::Raw(format!("{message} ")), delay]),
+                        None => Label::Raw(message),
+                    };
+                    (label, detail)
                 }
             };
             (label, WorkIcon::Alert, Some(detail))
         }
-        "compaction" => (
-            title.unwrap_or("Compacted context").to_owned(),
-            WorkIcon::Zap,
-            item.str("summary").map(str::to_owned),
-        ),
+        "compaction" => (compaction_label(item), WorkIcon::Zap, item.str("summary").map(Label::raw)),
         "notification" => (
-            item.str("summary").or(title).unwrap_or("Update").to_owned(),
+            Label::raw(item.str("summary").or(title).unwrap_or("")),
             WorkIcon::Bot,
-            item.str("detail").map(str::to_owned),
+            item.str("detail").map(Label::raw),
         ),
-        "thread_created" => ("Created thread".into(), WorkIcon::Bot, None),
-        _ => (
-            title.unwrap_or("Tool call").to_owned(),
+        "thread_created" => (Label::t("Created thread"), WorkIcon::Bot, None),
+        kind => (
+            Label::Raw(title.map_or_else(|| kind.replace('_', " "), str::to_owned)),
             WorkIcon::Tool,
             None,
         ),
@@ -631,10 +702,30 @@ fn entry_for(index: usize, item: &TurnItem, live: bool) -> Entry {
         item: index,
         label,
         icon,
-        detail: detail.filter(|d| !d.trim().is_empty()),
+        detail: detail.filter(|d| !matches!(d, Label::Raw(text) if text.trim().is_empty())),
         failed,
         in_progress,
         at_ms: item.started_ms(),
+    }
+}
+
+/// `contextCompactionLabel`.
+fn compaction_label(item: &TurnItem) -> Label {
+    let tokens = |key| item.raw.get(key).and_then(Value::as_f64);
+    match item.status.as_str() {
+        "failed" => Label::t("Context compaction failed"),
+        "cancelled" | "interrupted" => Label::t("Context compaction stopped"),
+        "pending" | "running" | "waiting" => Label::t("Compacting context"),
+        _ => match (tokens("beforeTokenCount"), tokens("afterTokenCount")) {
+            (Some(before), Some(after)) => Label::t_with(
+                "Context compacted {before} → {after} tokens",
+                vec![
+                    ("before", Label::Raw(super::usage::format_tokens(before))),
+                    ("after", Label::Raw(super::usage::format_tokens(after))),
+                ],
+            ),
+            _ => Label::t("Context compacted"),
+        },
     }
 }
 
@@ -775,7 +866,7 @@ pub fn build_rows(detail: &ThreadDetail, expansion: &Expansion) -> Vec<Row> {
                     let entry = entry_for(*index, item, true);
                     (entry.label, entry.icon)
                 }
-                None => ("Thinking".to_owned(), WorkIcon::Brain),
+                None => (Label::t("Thinking"), WorkIcon::Brain),
             };
             rows.push(Row::WorkLive {
                 label,
@@ -824,8 +915,8 @@ pub fn build_rows(detail: &ThreadDetail, expansion: &Expansion) -> Vec<Row> {
             folded_runs.insert(run.to_owned());
             let run_data = detail.run(run).expect("foldable runs exist");
             let label = match (run_data.started_ms(), run_data.completed_ms()) {
-                (Some(start), Some(end)) => format!("Worked for {}", format_duration(end - start)),
-                _ => "Worked".to_owned(),
+                (Some(start), Some(end)) => Label::t_with("Worked for {duration}", vec![("duration", Label::Duration(end - start))]),
+                _ => Label::t("Worked"),
             };
             rows.push(Row::TurnFold {
                 run_id: run.to_owned(),
@@ -950,7 +1041,7 @@ pub fn build_rows(detail: &ThreadDetail, expansion: &Expansion) -> Vec<Row> {
             .map(|(_, i)| thought_line(i.text()))
             .filter(|t| !t.is_empty());
         rows.push(Row::Thinking {
-            label: latest_reasoning.unwrap_or_else(|| "Thinking".into()),
+            label: latest_reasoning.map_or_else(|| Label::t("Thinking"), Label::Raw),
         });
     }
     rows
@@ -971,7 +1062,7 @@ pub fn day_aware_time(ms: i64, now_ms: i64) -> String {
     if days <= 0 {
         time
     } else if days == 1 {
-        format!("yesterday at {time}")
+        i18n::t_with("yesterday at {time}", &[("time", &time)])
     } else if at.year() == now.year() {
         format!("{} {time}", at.format("%-m/%-d"))
     } else {
@@ -1078,7 +1169,7 @@ mod tests {
         assert_eq!(rows.len(), 3, "{rows:#?}");
         assert!(matches!(rows[0], Row::User { agent: false, .. }));
         assert!(
-            matches!(&rows[1], Row::TurnFold { label, expanded: false, .. } if label == "Worked for 5.1s")
+            matches!(&rows[1], Row::TurnFold { label, expanded: false, .. } if label.text() == "Worked for 5.1s")
         );
         assert!(matches!(rows[2], Row::Assistant { footer: true, .. }));
     }
@@ -1095,8 +1186,8 @@ mod tests {
                 Row::User { .. } => "user".into(),
                 Row::TurnFold { .. } => "fold".into(),
                 Row::Assistant { footer, .. } => format!("assistant footer={footer}"),
-                Row::Work(entry) => format!("work {}", entry.label),
-                Row::WorkGroup { summary, .. } => format!("group {summary}"),
+                Row::Work(entry) => format!("work {}", entry.label.text()),
+                Row::WorkGroup { summary, .. } => format!("group {}", summary.text()),
                 other => format!("{other:?}"),
             })
             .collect();
@@ -1135,7 +1226,7 @@ mod tests {
         ));
         assert!(
             rows.iter()
-                .any(|r| matches!(r, Row::WorkLive { label, .. } if label == "Running cargo"))
+                .any(|r| matches!(r, Row::WorkLive { label, .. } if label.text() == "Running cargo"))
         );
         assert!(!rows.iter().any(|r| matches!(r, Row::TurnFold { .. })));
     }
@@ -1152,7 +1243,7 @@ mod tests {
             "running",
         );
         let rows = build_rows(&detail, &Expansion::default());
-        assert!(matches!(rows.last(), Some(Row::Thinking { label }) if label == "Thinking"));
+        assert!(matches!(rows.last(), Some(Row::Thinking { label }) if label.text() == "Thinking"));
     }
 
     #[test]
@@ -1207,9 +1298,12 @@ mod tests {
         );
         let refs: Vec<&TurnItem> = detail.items.iter().collect();
         assert_eq!(
-            group_summary(&refs).0,
+            group_summary(&refs).0.text(),
             "Ran 2 commands, read 1 file, and performed 1 other action"
         );
+        crate::i18n::set_locale("de");
+        assert_eq!(group_summary(&refs).0.text(), "2 Befehle ausgeführt, 1 Datei gelesen und 1 weitere Aktion ausgeführt");
+        crate::i18n::set_locale("en");
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! `threadDetailsItems`, `threadDetailsOrder` and retired `threadDetailsUsageEnabled` client
 //! settings, sparse as the web stores them, so ids are never renamed.
 
+use crate::i18n::{t, t_ctx};
 use crate::prefs::Prefs;
 use serde_json::{Map, Value, json};
 
@@ -77,6 +78,17 @@ impl Item {
             Item::Usage => "Usage limits",
             Item::Context => "Context window",
             Item::MachineLoad => "Machine load",
+        }
+    }
+
+    /// [`Self::label`] in the UI language (`THREAD_DETAILS_ITEMS`' messages).
+    pub fn title(self) -> String {
+        match self {
+            Item::Changes => t_ctx("Changes", "thread details item: version control changes"),
+            Item::Servers => t_ctx("Servers", "thread details item: running dev servers"),
+            Item::Lineage => t_ctx("Lineage", "thread details item: parent and child agents"),
+            Item::MachineLoad => t_ctx("Machine load", "thread details item: CPU, memory and disk use"),
+            item => t(item.label()),
         }
     }
 
@@ -274,6 +286,15 @@ impl Block {
             Block::Usage => "Usage limits",
             Block::Context => "Context window",
             Block::MachineLoad => "Machine load",
+        }
+    }
+
+    /// [`Self::label`] in the UI language (`THREAD_DETAILS_BLOCKS`' messages).
+    pub fn title(self) -> String {
+        match self {
+            Block::Servers => t_ctx("Servers", "thread details item: running dev servers"),
+            Block::MachineLoad => t_ctx("Machine load", "thread details item: CPU, memory and disk use"),
+            block => t(block.label()),
         }
     }
 

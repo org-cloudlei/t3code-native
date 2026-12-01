@@ -2,6 +2,8 @@
 //! add/edit dialog (`projectScriptEditor.tsx`), saved through server settings
 //! (`useProjectScriptEditing.ts`).
 
+use crate::i18n::{t, t_ctx, t_with};
+use crate::i18n::{t_jsx, t_jsx_ctx};
 use super::overlay;
 use crate::state::{Route, Stores, ToastKind};
 use crate::ui::dialog::{self, Variant};
@@ -92,9 +94,9 @@ pub fn resolve_scripts(settings: &Value, project_id: &str, own: &[Value]) -> Vec
 fn menu_label(script: &Value) -> String {
     let name = text(script, "name");
     match (flag(script, "runOnWorktreeCreate"), flag(script, "runOnSettle")) {
-        (true, true) => format!("{name} (setup, on settle)"),
-        (true, false) => format!("{name} (setup)"),
-        (false, true) => format!("{name} (on settle)"),
+        (true, true) => t_with("{name} (setup, on settle)", &[("name", name)]),
+        (true, false) => t_with("{name} (setup)", &[("name", name)]),
+        (false, true) => t_with("{name} (on settle)", &[("name", name)]),
         _ => name.to_owned(),
     }
 }
@@ -358,7 +360,7 @@ fn run(stores: &Stores, project_id: &str, script: &Value, cx: &mut App) {
         &thread_id,
         open,
         format!(" {}\r", text(script, "command")),
-        format!("Failed to run script \"{name}\"."),
+        t_with("Failed to run script \"{name}\".", &[("name", &name)]),
         cx,
     );
 }
@@ -405,12 +407,12 @@ pub fn render_row(
             super::row("details-add-script", cx)
                 .cursor_pointer()
                 .hover(move |s| s.bg(fill))
-                .tooltip(tip("Add project script"))
+                .tooltip(tip(t("Add project script")))
                 .on_click(move |_, window, cx| {
                     ScriptEditor::open(&stores, &project_id, None, window, cx)
                 })
                 .child(lucide(Lucide::Plus).size(px(14.)).flex_none())
-                .child(super::label("Add project script").ml(px(2.)))
+                .child(super::label(t("Add project script")).ml(px(2.)))
                 .into_any_element(),
         );
     }
@@ -430,24 +432,24 @@ pub fn render_row(
                     (stores.clone(), project_id.clone(), script.clone());
                 row.cursor_pointer()
                     .hover(move |s| s.bg(fill))
-                    .tooltip(tip(format!("Run {name}")))
+                    .tooltip(tip(t_with("Run {name}", &[("name", &name)])))
                     .on_click(move |_, _, cx| run(&stores, &project_id, &script, cx))
             } else {
-                row.opacity(0.64).tooltip(tip(format!("Run {name}")))
+                row.opacity(0.64).tooltip(tip(t_with("Run {name}", &[("name", &name)])))
             }
         }
         None => super::row("details-script", cx)
             .cursor_pointer()
             .hover(move |s| s.bg(fill))
             .child(super::icon(Lucide::Wrench, 16., cx))
-            .child(super::label("Actions")),
+            .child(super::label(t_jsx_ctx("Actions", "project actions menu"))),
     };
     let menu = {
         let (stores, project_id) = (stores.clone(), project_id.clone());
         let tooltip = if primary.is_some() {
-            "Script actions"
+            t("Script actions")
         } else {
-            "Choose project action"
+            t("Choose project action")
         };
         Popover::new("details-scripts-menu")
             .appearance(false)
@@ -503,7 +505,7 @@ fn render_menu(
                 .invisible()
                 .group_hover(group.clone(), |s| s.visible())
                 .hover(move |s| s.bg(accent))
-                .tooltip(tip(format!("Edit {}", text(script, "name"))))
+                .tooltip(tip(t_with("Edit {name}", &[("name", text(script, "name"))])))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
@@ -553,7 +555,7 @@ fn render_menu(
     }
     let (stores, project_id) = (stores.clone(), project_id.to_owned());
     menu.child(
-        super::menu_item("script-add", Lucide::Plus, "Add project script", true, cx).on_click(
+        super::menu_item("script-add", Lucide::Plus, t("Add project script"), true, cx).on_click(
             move |_, window, cx| {
                 popover.update(cx, |state, cx| state.dismiss(window, cx));
                 ScriptEditor::open(&stores, &project_id, None, window, cx);
@@ -610,7 +612,7 @@ impl ScriptEditor {
             let initial = |key: &str| script.as_ref().map(|s| text(s, key).to_owned()).unwrap_or_default();
             let name = cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("Test")
+                    .placeholder(t_ctx("Test", "example action name"))
                     .default_value(initial("name"))
             });
             let command = cx.new(|cx| {
@@ -688,12 +690,12 @@ impl ScriptEditor {
         }
         let input = self.input(cx);
         if input.name.is_empty() {
-            self.error = Some("Name is required.".into());
+            self.error = Some(t("Name is required."));
             cx.notify();
             return;
         }
         if input.command.is_empty() {
-            self.error = Some("Command is required.".into());
+            self.error = Some(t("Command is required."));
             cx.notify();
             return;
         }
@@ -744,7 +746,7 @@ impl ScriptEditor {
                         cx.notify();
                     }
                     Err(_) => {
-                        this.error = Some("Failed to save action.".into());
+                        this.error = Some(t("Failed to save action."));
                         cx.notify();
                     }
                 }
@@ -763,7 +765,7 @@ impl ScriptEditor {
         let name = scripts
             .iter()
             .find(|s| text(s, "id") == id)
-            .map_or("Unknown".to_owned(), |s| text(s, "name").to_owned());
+            .map_or(t_ctx("Unknown", "fallback name of a deleted action").to_owned(), |s| text(s, "name").to_owned());
         let next = scripts.into_iter().filter(|s| text(s, "id") != id).collect();
         let reply = save_scripts(&self.stores, &self.project_id, next, cx);
         let stores = self.stores.clone();
@@ -776,7 +778,7 @@ impl ScriptEditor {
                     save_keybinding(&stores, &command_for(&id), previous, None);
                     stores.toast(
                         ToastKind::Success,
-                        format!("Deleted action \"{name}\""),
+                        t_with("Deleted action \"{name}\"", &[("name", &name)]),
                         None,
                         Some(5),
                         cx,
@@ -784,7 +786,7 @@ impl ScriptEditor {
                 }
                 Ok(Err(error)) => stores.toast(
                     ToastKind::Error,
-                    "Could not delete action",
+                    t("Could not delete action"),
                     Some(crate::model::vcs::error_message(&error).into()),
                     Some(5),
                     cx,
@@ -814,7 +816,7 @@ impl ScriptEditor {
     fn switch_row(
         &self,
         id: &'static str,
-        label: &'static str,
+        label: String,
         checked: bool,
         enabled: bool,
         toggle: fn(&mut Self),
@@ -854,8 +856,8 @@ impl Render for ScriptEditor {
         let theme = cx.theme().clone();
         let editing = self.script_id.is_some();
         let has_preview = !self.preview.read(cx).value().trim().is_empty();
-        let label = |text: &'static str| div().tw(14., 16.).font_weight(FontWeight::MEDIUM).child(text);
-        let hint = |text: &'static str| div().tw_xs().text_color(theme.muted_foreground).child(text);
+        let label = |text: String| div().tw(14., 16.).font_weight(FontWeight::MEDIUM).child(text);
+        let hint = |text: String| div().tw_xs().text_color(theme.muted_foreground).child(text);
         let icon = self.icon.clone();
         let view = cx.entity().downgrade();
         let icon_picker = Popover::new("script-icon-picker")
@@ -865,7 +867,7 @@ impl Render for ScriptEditor {
                 dialog::button("script-icon", Some(script_icon(Some(&icon))), "", Variant::Outline, cx)
                     .size(px(36.))
                     .px_0()
-                    .tooltip(tip("Choose icon")),
+                    .tooltip(tip(t("Choose icon"))),
             ))
             .content(move |_, _, cx| {
                 let popover = cx.entity();
@@ -903,7 +905,7 @@ impl Render for ScriptEditor {
                                 popover.update(cx, |state, cx| state.dismiss(window, cx));
                             })
                             .child(lucide(script_icon(Some(id))).size_4())
-                            .child(name),
+                            .child(t(name)),
                     );
                 }
                 popup::surface(cx).rounded(px(12.)).p_4().child(grid)
@@ -920,14 +922,14 @@ impl Render for ScriptEditor {
             .on_click(cx.listener(|this, _, window, cx| this.keybinding_focus.focus(window, cx)))
             .child(match &self.keybinding {
                 Some(key) => div().tw_sm().child(key.clone()),
-                None => div().tw_sm().text_color(theme.muted_foreground).child("Press shortcut"),
+                None => div().tw_sm().text_color(theme.muted_foreground).child(t("Press shortcut")),
             });
         let field = |content: AnyElement| v_flex().gap(px(6.)).child(content);
         let form = v_flex()
             .gap_4()
             .when(self.saving, |f| f.opacity(0.64))
             .child(
-                field(label("Name").into_any_element()).child(
+                field(label(t_jsx("Name")).into_any_element()).child(
                     h_flex()
                         .gap_2()
                         .child(icon_picker)
@@ -941,14 +943,17 @@ impl Render for ScriptEditor {
                 ),
             )
             .child(
-                field(label("Keybinding").into_any_element())
+                field(label(t_jsx("Keybinding")).into_any_element())
                     .child(keybinding_field)
                     .child(hint(
-                        "Press a shortcut. Use Backspace to clear. Shortcuts are environment-wide. Projects using the same action share its shortcut.",
+                        crate::i18n::t_fill(
+                            "Press a shortcut. Use <code>Backspace</code> to clear. Shortcuts are environment-wide. Projects using the same action share its shortcut.",
+                            &[],
+                        ),
                     )),
             )
             .child(
-                field(label("Command").into_any_element()).child(
+                field(label(t_jsx("Command")).into_any_element()).child(
                     // The textarea keeps 4px of its own padding inside the frame's.
                     super::field_frame(cx)
                         .min_h(px(70.))
@@ -958,18 +963,18 @@ impl Render for ScriptEditor {
                 ),
             )
             .child(
-                field(label("Preview URL (optional)").into_any_element())
+                field(label(t_jsx("Preview URL (optional)")).into_any_element())
                     .child(
                         super::field_frame(cx)
                             .h(px(32.))
                             .px(px(11.))
                             .child(Input::new(&self.preview).appearance(false).p_0().tw_sm()),
                     )
-                    .child(hint("Open this URL in the in-app preview when this action runs.")),
+                    .child(hint(t_jsx("Open this URL in the in-app preview when this action runs."))),
             )
             .child(self.switch_row(
                 "script-worktree-create",
-                "Run automatically on worktree creation",
+                t_jsx("Run automatically on worktree creation"),
                 self.run_on_worktree_create,
                 true,
                 |this| this.run_on_worktree_create = !this.run_on_worktree_create,
@@ -977,7 +982,7 @@ impl Render for ScriptEditor {
             ))
             .child(self.switch_row(
                 "script-wait",
-                "Wait for it to finish before the agent starts",
+                t_jsx("Wait for it to finish before the agent starts"),
                 self.wait_for_setup,
                 self.run_on_worktree_create,
                 |this| this.wait_for_setup = !this.wait_for_setup,
@@ -985,7 +990,7 @@ impl Render for ScriptEditor {
             ))
             .child(self.switch_row(
                 "script-settle",
-                "Run in the thread's worktree when the thread settles",
+                t_jsx("Run in the thread's worktree when the thread settles"),
                 self.run_on_settle,
                 true,
                 |this| this.run_on_settle = !this.run_on_settle,
@@ -993,7 +998,7 @@ impl Render for ScriptEditor {
             ))
             .child(self.switch_row(
                 "script-stop",
-                "Stop this action when the thread settles",
+                t_jsx("Stop this action when the thread settles"),
                 self.stop_on_settle,
                 true,
                 |this| this.stop_on_settle = !this.stop_on_settle,
@@ -1001,7 +1006,7 @@ impl Render for ScriptEditor {
             ))
             .child(self.switch_row(
                 "script-preview",
-                "Open preview automatically when this action runs",
+                t_jsx("Open preview automatically when this action runs"),
                 self.auto_open_preview,
                 has_preview,
                 |this| this.auto_open_preview = !this.auto_open_preview,
@@ -1022,7 +1027,7 @@ impl Render for ScriptEditor {
                     dialog::button_with(
                         "script-delete",
                         None,
-                        "Delete",
+                        t_jsx_ctx("Delete", "verb, delete the action"),
                         Variant::DestructiveOutline,
                         !self.saving,
                         cx,
@@ -1037,7 +1042,7 @@ impl Render for ScriptEditor {
                 )
             })
             .child(
-                dialog::button("script-cancel", None, "Cancel", Variant::Outline, cx)
+                dialog::button("script-cancel", None, t_jsx("Cancel"), Variant::Outline, cx)
                     .on_click(|_, window, cx| overlay::close(window, cx)),
             )
             .child(
@@ -1045,11 +1050,11 @@ impl Render for ScriptEditor {
                     "script-save",
                     None,
                     if self.saving {
-                        "Saving…"
+                        t_jsx("Saving…")
                     } else if editing {
-                        "Save changes"
+                        t_jsx("Save changes")
                     } else {
-                        "Save action"
+                        t_jsx("Save action")
                     },
                     Variant::Primary,
                     !self.saving,
@@ -1069,14 +1074,14 @@ impl Render for ScriptEditor {
                 .child(
                     dialog::popup("script-delete-popup", 512., cx)
                         .child(dialog::header(
-                            format!("Delete action \"{delete_name}\"?"),
-                            Some("This action cannot be undone.".into()),
+                            crate::i18n::t_text("Delete action \"{1}\"?", &[&delete_name], None),
+                            Some(t_jsx("This action cannot be undone.").into()),
                             cx,
                         ))
                         .child(
                             dialog::footer(cx)
                                 .child(
-                                    dialog::button("script-delete-cancel", None, "Cancel", Variant::Outline, cx)
+                                    dialog::button("script-delete-cancel", None, t_jsx("Cancel"), Variant::Outline, cx)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.confirm_delete = false;
                                             cx.notify();
@@ -1086,7 +1091,7 @@ impl Render for ScriptEditor {
                                     dialog::button(
                                         "script-delete-confirm-button",
                                         None,
-                                        "Delete action",
+                                        t_jsx("Delete action"),
                                         Variant::Destructive,
                                         cx,
                                     )
@@ -1123,9 +1128,9 @@ impl Render for ScriptEditor {
                 dialog::popup("script-editor-popup", 512., cx)
                     .child(
                         dialog::header(
-                            if editing { "Edit Action" } else { "Add Action" },
+                            if editing { t_jsx("Edit Action") } else { t_jsx("Add Action") },
                             Some(
-                                "Actions are project-scoped commands you can run from the top bar or keybindings."
+                                t_jsx("Actions are project-scoped commands you can run from the top bar or keybindings.")
                                     .into(),
                             ),
                             cx,

@@ -2,6 +2,7 @@
 //! workspace select on the left, the branch picker before the permissions on the right. Each
 //! is a small view, so the composer only places them.
 
+use crate::i18n::t;
 use super::branch::{BranchPicker, Target};
 use super::{Chip, actions, chip, store, workspace};
 use crate::environment::EnvId;
@@ -313,15 +314,16 @@ impl Render for HostChip {
         let active = options.iter().find(|(id, ..)| *id == env).cloned();
         let auto = self.stores.environments.read(cx).auto_balance;
         let balancing = self.balancing.clone();
-        let auto_label = auto.then_some(match balancing {
-            Balancing::Checking => "Checking machines…",
-            Balancing::Failed => "Auto balance unavailable",
-            Balancing::Idle => "Auto balance",
+        let auto_label = auto.then(|| match balancing {
+            Balancing::Checking => t("Checking machines…"),
+            Balancing::Failed => t("Auto balance unavailable"),
+            Balancing::Idle => t("Auto balance"),
         });
         let label: SharedString = auto_label
+            .clone()
             .map(SharedString::from)
             .or_else(|| active.as_ref().map(|(_, label, ..)| label.clone().into()))
-            .unwrap_or_else(|| "Run on".into());
+            .unwrap_or_else(|| t("Run on").into());
         let icon = if auto {
             Lucide::Scale
         } else {
@@ -371,11 +373,11 @@ impl Render for HostChip {
             .trigger(Chip::new(trigger).tooltip(tooltip))
             .content(move |_, _, cx| {
                 let popover = cx.entity();
-                let mut items = vec![popup::label("Run on", cx).into_any_element()];
+                let mut items = vec![popup::label(crate::i18n::t_jsx("Run on"), cx).into_any_element()];
                 if balancing_on {
                     let (popover, chip, project_id) = (popover.clone(), chip.clone(), project_id.clone());
                     items.push(
-                        host_row("draft-host-auto", Lucide::Scale, auto_label.unwrap_or("Auto balance").into(), auto, cx)
+                        host_row("draft-host-auto", Lucide::Scale, auto_label.clone().unwrap_or_else(|| t("Auto balance")).into(), auto, cx)
                             .on_click(move |_, window, cx| {
                                 popover.update(cx, |state, cx| state.dismiss(window, cx));
                                 let _ = chip.update(cx, |chip, cx| chip.auto_balance(project_id.clone(), cx));
@@ -475,7 +477,7 @@ impl WorkspaceChip {
                 .unwrap_or("Worktree")
                 .to_owned()
                 .into(),
-            None => "Local checkout".into(),
+            None => t("Local checkout").into(),
         };
         let tooltip: SharedString = worktree.map_or_else(|| label.clone(), SharedString::from);
         let theme = cx.theme();
@@ -510,7 +512,7 @@ impl Render for BranchChip {
         };
         let label = target.label(cx);
         BranchPicker::new("draft-branch-picker", target, None, move |open, disabled, cx| {
-            let tooltip = format!("Branch: {label}");
+            let tooltip = crate::i18n::t_with("Branch: {branch}", &[("branch", &label)]);
             super::chip_state(
                 chip("draft-branch", cx)
                     .child(lucide(Lucide::GitBranch).size_3().flex_none())

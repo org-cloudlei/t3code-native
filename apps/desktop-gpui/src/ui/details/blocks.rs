@@ -6,6 +6,7 @@
 //! up front, split like the web's `fittingHeight`: lists that scroll as they grow count toward
 //! the card's height but not toward its density.
 
+use crate::i18n::t_jsx;
 use super::items::{Block, Group, Item, Order, Settings};
 use super::{Density, ROW};
 use crate::state::Stores;
@@ -407,7 +408,7 @@ pub fn overlay(drag: &Drag, bounds: &Measured, cx: &App) -> Option<AnyElement> {
                 .size_3()
                 .text_color(theme.muted_foreground),
         )
-        .child(drag.block.label());
+        .child(drag.block.title());
     Some(
         deferred(
             anchored()
@@ -485,7 +486,7 @@ pub fn menu(
                 }
             }
         })
-        .child(crate::ui::popup::label("Show in thread details", cx));
+        .child(crate::ui::popup::label(t_jsx("Show in thread details"), cx));
     for item in Item::ALL {
         let checked = visibility.shows(item);
         let stores = stores.clone();
@@ -504,7 +505,7 @@ pub fn menu(
                     .justify_center()
                     .when(checked, |d| d.child(lucide(Lucide::Check).size(px(16.)))),
             )
-            .child(div().flex_1().child(item.label()))
+            .child(div().flex_1().child(item.title()))
             .on_click(move |_, _, cx| {
                 stores.prefs.update(cx, |prefs, cx| {
                     prefs.update(
@@ -544,7 +545,7 @@ pub fn menu(
         reset.opacity(0.64)
     };
     menu.child(crate::ui::popup::separator(cx))
-        .child(reset.child("Reset to default"))
+        .child(reset.child(t_jsx("Reset to default")))
 }
 
 /// The items menu as a layer over the card at `position` (`side="bottom" align="start"`, 4px
@@ -600,7 +601,7 @@ pub fn empty_control(
                     .inset_0(),
                 )
                 .child(super::icon(Lucide::SlidersHorizontal, 16., cx))
-                .child(super::label("Choose what to show").ml(px(2.))),
+                .child(super::label(t_jsx("Choose what to show")).ml(px(2.))),
         )
         .into_any_element()
 }

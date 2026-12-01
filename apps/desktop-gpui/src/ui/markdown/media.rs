@@ -3,6 +3,7 @@
 //! click on a file, thread, citation or media link does (`MarkdownFileLink`, `MarkdownThreadLink`,
 //! `ChatMarkdown`'s `a` renderer).
 
+use crate::i18n::{t, t_ctx};
 use super::Pal;
 use super::links;
 use super::parse::{Block, Document, Media};
@@ -171,7 +172,11 @@ fn item_for(media: &Media, source: Source) -> Item {
         _ => None,
     };
     Item {
-        name: if name.is_empty() { "image".into() } else { name.to_owned().into() },
+        name: if name.is_empty() {
+            t_ctx("image", "fallback name of an image without alt text").into()
+        } else {
+            name.to_owned().into()
+        },
         vector: media::is_vector(&media.src),
         kind: media::Kind::Image(source),
         snapshot: None,
@@ -196,11 +201,12 @@ fn open_gallery(doc: &Document, place: &Place, index: usize, window: &mut Window
 /// `ChatMarkdownMediaUnavailableLabel`.
 fn unavailable_label(kind: MediaKind, alt: &str, detail: Option<&str>) -> String {
     let label = match kind {
-        MediaKind::Audio => "Audio unavailable",
-        MediaKind::Video => "Video unavailable",
-        MediaKind::Image => "Image unavailable",
+        MediaKind::Audio => t("Audio unavailable"),
+        MediaKind::Video => t("Video unavailable"),
+        MediaKind::Image => t("Image unavailable"),
     };
-    [Some(label), Some(alt).filter(|a| !a.is_empty()), detail]
+    let detail = detail.map(t);
+    [Some(label.as_str()), Some(alt).filter(|a| !a.is_empty()), detail.as_deref()]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
@@ -487,7 +493,7 @@ pub fn open_link(url: &str, place: &Place, window: &mut Window, cx: &mut App) {
             stores.navigate(Route::Thread(thread.thread_id), cx);
         } else {
             stores.show_toast(
-                crate::state::Toast::error("Thread unavailable")
+                crate::state::Toast::error(crate::i18n::t_jsx("Thread unavailable"))
                     .description("This thread is not on a connected environment."),
                 cx,
             );
@@ -643,7 +649,7 @@ pub fn show_file_menu(url: &str, place: &Place, position: Point<Pixels>, window:
     };
     let mut items: Vec<MenuItem> = Vec::new();
     if matches!(media::media_kind(&target.path), Some(MediaKind::Image)) && place.thread_id.is_some() {
-        items.push(MenuItem::action("Preview media", action(FileChoice::Preview)));
+        items.push(MenuItem::action(t("Preview media"), action(FileChoice::Preview)));
     }
     let last = Stores::get(cx).prefs.read(cx).prefs.last_editor.clone();
     let local = crate::backend::http_base().is_some();
@@ -651,24 +657,24 @@ pub fn show_file_menu(url: &str, place: &Place, position: Point<Pixels>, window:
         && let Some(editor) = crate::ui::details::preferred_editor(last.as_deref(), &available_editors(cx))
     {
         items.push(MenuItem::action(
-            format!("Open in {}", crate::ui::details::editor_label(editor)),
+            crate::i18n::t_with("Open in {editor}", &[("editor", &crate::ui::details::editor_name(editor))]),
             action(FileChoice::Open),
         ));
     }
     if local {
         let reveal = if cfg!(target_os = "macos") {
-            "Reveal in Finder"
+            t("Reveal in Finder")
         } else if cfg!(target_os = "windows") {
-            "Show in File Explorer"
+            t("Reveal in File Explorer")
         } else {
-            "Open containing folder"
+            t("Reveal in Files")
         };
         items.push(MenuItem::action(reveal, action(FileChoice::Reveal)));
     }
     if place.relative(&target.path).is_some() {
-        items.push(MenuItem::action("Copy relative path", action(FileChoice::CopyRelative)));
+        items.push(MenuItem::action(t("Copy relative path"), action(FileChoice::CopyRelative)));
     }
-    items.push(MenuItem::action("Copy full path", action(FileChoice::CopyFull)));
+    items.push(MenuItem::action(t("Copy full path"), action(FileChoice::CopyFull)));
     let _ = thread_menu::entries;
     NativeMenu::from(Menu::new("").items(items)).show(position, window, cx);
 }

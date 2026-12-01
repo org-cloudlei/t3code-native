@@ -138,8 +138,8 @@ impl ChatView {
                 });
                 if !inserted {
                     crate::state::Stores::get(cx).show_toast(
-                        crate::state::Toast::warning("The composer is not ready").description(
-                            "Try citing the selection after the connection or pending input is resolved.",
+                        crate::state::Toast::warning(crate::i18n::t("The composer is not ready")).description(
+                            crate::i18n::t("Try citing the selection after the connection or pending input is resolved."),
                         ),
                         cx,
                     );

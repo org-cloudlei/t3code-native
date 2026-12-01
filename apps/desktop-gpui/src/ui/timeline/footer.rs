@@ -4,12 +4,14 @@
 
 use super::{Ctx, Tone, icon_xs, inline_button};
 use crate::commands;
+use crate::i18n::{t, t_with};
 use crate::model::activity::{self, RunStop};
 use crate::model::shell::ThreadShell;
 use crate::model::thread::ThreadDetail;
 use crate::model::timeline::{format_duration, now_ms};
 use crate::state::{Toast, ToastKind};
 use crate::theme;
+use crate::i18n::{t_jsx, t_jsx_ctx};
 use crate::ui::dialog::Variant;
 use crate::ui::widgets::{Typography, lucide, tip};
 use gpui_kit::assets::IconName as Lucide;
@@ -105,17 +107,23 @@ fn child_title(children: &[&ThreadShell]) -> String {
         "you"
     };
     let side = children.iter().filter(|c| c.lineage.side_chat == Some(true)).count();
-    let (one, many) = if side == children.len() {
-        ("Side chat", "side chats")
+    let kind = if side == children.len() {
+        "sideChat"
     } else if side == 0 {
-        ("Subagent", "subagents")
+        "subagent"
     } else {
-        ("Thread", "threads")
+        "thread"
     };
     if children.len() == 1 {
-        format!("{one} needs {need}")
+        t_with(
+            "{kind, select, sideChat {{need, select, input {Side chat needs input} approval {Side chat needs approval} other {Side chat needs you}}} other {{need, select, input {Subagent needs input} approval {Subagent needs approval} other {Subagent needs you}}}}",
+            &[("kind", kind), ("need", need)],
+        )
     } else {
-        format!("{} {many} need {need}", children.len())
+        t_with(
+            "{kind, select, sideChat {{need, select, input {{count} side chats need input} approval {{count} side chats need approval} other {{count} side chats need you}}} subagent {{need, select, input {{count} subagents need input} approval {{count} subagents need approval} other {{count} subagents need you}}} other {{need, select, input {{count} threads need input} approval {{count} threads need approval} other {{count} threads need you}}}}",
+            &[("kind", kind), ("need", need), ("count", &children.len().to_string())],
+        )
     }
 }
 
@@ -273,7 +281,7 @@ fn run_stop_line(ctx: &Ctx, stop: &RunStop, cx: &App) -> AnyElement {
         actions.push(
             inline_button(
                 "force-stop",
-                if forcing { "Force stopping..." } else { "Force stop" },
+                if forcing { t_jsx("Force stopping...") } else { t_jsx("Force stop") },
                 Tone::Default,
                 !forcing,
                 cx,
@@ -285,13 +293,13 @@ fn run_stop_line(ctx: &Ctx, stop: &RunStop, cx: &App) -> AnyElement {
     if stop.unresponsive {
         line(
             icon(Lucide::TriangleAlert, Some(extra.warning_foreground)),
-            div().child("Agent not responding to Stop").into_any_element(),
-            Some(div().child("It may be short on memory. Force stop kills its processes.").into_any_element()),
+            div().child(t_jsx("Agent not responding to Stop")).into_any_element(),
+            Some(div().child(t_jsx("It may be short on memory. Force stop kills its processes.")).into_any_element()),
             actions,
             cx,
         )
     } else {
-        line(icon(Lucide::CircleStop, None), div().child("Stopping").into_any_element(), None, actions, cx)
+        line(icon(Lucide::CircleStop, None), div().child(t("Stopping")).into_any_element(), None, actions, cx)
     }
 }
 
@@ -312,7 +320,7 @@ fn force_stop(ctx: &Ctx, run_id: &str, cx: &mut App) {
             match result {
                 Err(error) => {
                     stores.show_toast(
-                        Toast::error("Could not force stop the agent")
+                        Toast::error(t("Could not force stop the agent"))
                             .error_description(crate::model::vcs::error_message(&error)),
                         cx,
                     );
@@ -325,19 +333,21 @@ fn force_stop(ctx: &Ctx, run_id: &str, cx: &mut App) {
                     match value.get("outcome").and_then(Value::as_str) {
                         Some("releasing") => stores.toast(
                             ToastKind::Info,
-                            "Turn stopped; the agent is still shutting down",
+                            t("Turn stopped; the agent is still shutting down"),
                             None,
                             Some(5),
                             cx,
                         ),
                         Some("shared") => stores.toast(
                             ToastKind::Info,
-                            "Turn stopped; the agent process kept running",
-                            Some(match others {
-                                0 => "It is shared with other working threads. Stop those to free it.".into(),
-                                1 => "It is shared with 1 working thread. Stop that thread to free it.".into(),
-                                n => format!("It is shared with {n} working threads. Stop those to free it.").into(),
-                            }),
+                            t("Turn stopped; the agent process kept running"),
+                            Some(
+                                t_with(
+                                    "{others, plural, =0 {It is shared with other working threads. Stop those to free it.} one {It is shared with {others} working thread. Stop that thread to free it.} other {It is shared with {others} working threads. Stop those to free it.}}",
+                                    &[("others", &crate::i18n::number(others))],
+                                )
+                                .into(),
+                            ),
                             Some(5),
                             cx,
                         ),
@@ -375,7 +385,7 @@ fn child_input_line(ctx: &Ctx, children: &[&ThreadShell], cx: &App) -> AnyElemen
         Some(titles.into_any_element()),
         vec![open(
             &first.id,
-            if approvals { "Open approval".into() } else { "Open question".into() },
+            if approvals { t_jsx("Open approval") } else { t_jsx("Open question") },
             Tone::Default,
             cx,
         )
@@ -446,7 +456,7 @@ fn background_line(ctx: &Ctx, detail: &ThreadDetail, thread: &ThreadShell, cx: &
         .collect();
     let (ctx2, tasks2) = (ctx.clone(), tasks.clone());
     actions.push(
-        inline_button("background-details", "Details", Tone::Default, true, cx)
+        inline_button("background-details", t_jsx("Details"), Tone::Default, true, cx)
             .on_click(move |_, window, cx| super::background::BackgroundDialog::open(&ctx2, &tasks2, window, cx))
             .into_any_element(),
     );
@@ -459,7 +469,7 @@ fn background_line(ctx: &Ctx, detail: &ThreadDetail, thread: &ThreadShell, cx: &
     actions.push(
         inline_button(
             "background-stop",
-            if stopping { "Stopping..." } else { "Stop" },
+            if stopping { t_jsx("Stopping...") } else { t_jsx_ctx("Stop", "verb, stops background work") },
             Tone::Default,
             enabled,
             cx,
@@ -518,7 +528,7 @@ fn goal_line(goal: &Value, working: bool, edit: &QueueEdit, cx: &App) -> Option<
             h_flex()
                 .gap(px(10.))
                 .child(
-                    inline_button("goal-resume", "Resume", Tone::Default, true, cx)
+                    inline_button("goal-resume", t_jsx_ctx("Resume", "verb, resumes the goal"), Tone::Default, true, cx)
                         .on_click(move |_, _, cx| send("/goal resume", cx)),
                 )
                 .child("·")
@@ -527,7 +537,7 @@ fn goal_line(goal: &Value, working: bool, edit: &QueueEdit, cx: &App) -> Option<
     }
     let send = edit.send_command.clone();
     actions.push(
-        inline_button("goal-clear", "Clear", Tone::Muted, true, cx)
+        inline_button("goal-clear", t_jsx_ctx("Clear", "verb, clears the goal"), Tone::Muted, true, cx)
             .on_click(move |_, _, cx| send("/goal clear", cx))
             .into_any_element(),
     );
@@ -570,7 +580,7 @@ fn thread_status(ctx: &Ctx, thread: &ThreadShell, cx: &App) -> Option<AnyElement
         let waking = state.unsnoozing;
         let (ctx2, recovery) = (ctx.clone(), thread.limit_recovery.clone());
         let owns = held_by_recovery(thread);
-        let action = inline_button("wake-now", if waking { "Waking..." } else { "Wake now" }, Tone::Default, !waking, cx)
+        let action = inline_button("wake-now", if waking { t("Waking...") } else { t("Wake now") }, Tone::Default, !waking, cx)
             .when(!waking, |b| {
                 b.on_click(move |_, _, cx| {
                     let command = match (owns, &recovery) {
@@ -586,23 +596,23 @@ fn thread_status(ctx: &Ctx, thread: &ThreadShell, cx: &App) -> Option<AnyElement
                 })
             });
         let label = match wake {
-            Some(wake) => format!("Snoozed, {wake} left"),
-            None => "Snoozed".into(),
+            Some(wake) => t_with("Snoozed, {remaining} left", &[("remaining", &wake)]),
+            None => crate::i18n::t_ctx("Snoozed", "thread status"),
         };
         return Some(status_line(Lucide::AlarmClock, label, action, cx));
     }
     if thread.settled_override.as_deref() == Some("settled") {
         let busy = state.unsettling;
         let ctx2 = ctx.clone();
-        let action = inline_button("unsettle", if busy { "Un-settling..." } else { "Un-settle" }, Tone::Default, !busy, cx)
+        let action = inline_button("unsettle", if busy { t("Un-settling...") } else { t("Un-settle") }, Tone::Default, !busy, cx)
             .when(!busy, |b| {
                 b.on_click(move |_, _, cx| {
                     triage(&ctx2, commands::unsettle(&ctx2.thread_id), false, "Failed to un-settle thread", cx)
                 })
             });
         let label = match thread.settled_at.as_deref() {
-            Some(at) => format!("Settled {}", crate::model::relative_time(at, chrono::Utc::now())),
-            None => "Settled".into(),
+            Some(at) => t_with("Settled {time}", &[("time", &crate::model::relative_time(at, chrono::Utc::now()))]),
+            None => crate::i18n::t_ctx("Settled", "thread status"),
         };
         return Some(status_line(Lucide::CircleCheck, label, action, cx));
     }
@@ -636,7 +646,7 @@ fn triage(ctx: &Ctx, command: Value, wake: bool, failure: &'static str, cx: &mut
         cards.footer.unsettling = false;
         if let Err(error) = result {
             stores.show_toast(
-                Toast::error(failure)
+                Toast::error(t(failure))
                     .error_description(crate::model::vcs::error_message(&error))
                     .stacked(),
                 cx,
@@ -692,16 +702,24 @@ fn queue(ctx: &Ctx, detail: &ThreadDetail, edit: &QueueEdit, cx: &App) -> Option
             || (workflow.can_promote && !stop_blocks && (!fresh || workflow.promote_skips_compaction));
         let goal = text.trim_start().starts_with("/goal");
         let moves_command_first = slash && !goal;
-        let send_label = if workflow.can_send_now {
-            "Start a turn with this message"
-        } else if workflow.promote_skips_compaction {
-            "Skip compaction and send this message"
-        } else if moves_command_first {
-            "Move this command to the front of the queue"
-        } else {
-            "Send into the current turn"
+        let send_tip = match steer_shortcut.clone().filter(|_| index == 0) {
+            Some(shortcut) => {
+                let shortcut = [("shortcut", shortcut.as_str())];
+                if workflow.can_send_now {
+                    t_with("Start a turn with this message ({shortcut})", &shortcut)
+                } else if workflow.promote_skips_compaction {
+                    t_with("Skip compaction and send this message ({shortcut})", &shortcut)
+                } else if moves_command_first {
+                    t_with("Move this command to the front of the queue ({shortcut})", &shortcut)
+                } else {
+                    t_with("Send into the current turn ({shortcut})", &shortcut)
+                }
+            }
+            None if workflow.can_send_now => t("Start a turn with this message"),
+            None if workflow.promote_skips_compaction => t("Skip compaction and send this message"),
+            None if moves_command_first => t("Move this command to the front of the queue"),
+            None => t("Send into the current turn"),
         };
-        let send_tip = crate::ui::keys::with_shortcut(send_label, steer_shortcut.clone().filter(|_| index == 0));
         let group: SharedString = format!("queued-{}", run.id).into();
         let mut controls = h_flex().gap_0p5().pr_1().tw_xs().text_color(theme.muted_foreground);
         if let Some(message) = message {
@@ -723,7 +741,7 @@ fn queue(ctx: &Ctx, detail: &ThreadDetail, edit: &QueueEdit, cx: &App) -> Option
                 super::button(
                     SharedString::from(format!("queued-send-{}", run.id)),
                     Some(Lucide::ArrowUp),
-                    "Send now",
+                    t_jsx("Send now"),
                     Variant::GhostMuted,
                     super::Size::Xs,
                     !busy,
@@ -736,12 +754,12 @@ fn queue(ctx: &Ctx, detail: &ThreadDetail, edit: &QueueEdit, cx: &App) -> Option
         if editing {
             let cancel = edit.cancel.clone();
             controls = controls
-                .child(div().px_1().text_color(theme.foreground).child("Editing in the composer"))
+                .child(div().px_1().text_color(theme.foreground).child(t_jsx("Editing in the composer")))
                 .child(
                     super::button(
                         SharedString::from(format!("queued-cancel-edit-{}", run.id)),
                         None,
-                        "Cancel",
+                        t_jsx("Cancel"),
                         Variant::Ghost,
                         super::Size::Xs,
                         true,
@@ -752,11 +770,11 @@ fn queue(ctx: &Ctx, detail: &ThreadDetail, edit: &QueueEdit, cx: &App) -> Option
         } else {
             let guest = message.is_some_and(|m| m.raw.pointer("/context/guest").is_some());
             let can_edit = !guest && !busy && edit.blocked.is_none();
-            let edit_tip = edit.blocked.map(str::to_owned).unwrap_or_else(|| {
-                crate::ui::keys::with_shortcut(
-                    "Edit in the composer",
-                    edit_shortcut.clone().filter(|_| index + 1 == count),
-                )
+            let edit_tip = edit.blocked.map(t).unwrap_or_else(|| {
+                match edit_shortcut.clone().filter(|_| index + 1 == count) {
+                    Some(shortcut) => t_with("Edit in the composer ({shortcut})", &[("shortcut", &shortcut)]),
+                    None => t("Edit in the composer"),
+                }
             });
             let (begin, run_id, full) = (edit.begin.clone(), run.id.clone(), text.clone());
             controls = controls
@@ -768,7 +786,7 @@ fn queue(ctx: &Ctx, detail: &ThreadDetail, edit: &QueueEdit, cx: &App) -> Option
                 .child({
                     let (ctx2, run_id) = (ctx.clone(), run.id.clone());
                     icon_xs(SharedString::from(format!("queued-remove-{}", run.id)), Lucide::X, Variant::GhostMuted, !busy, cx)
-                        .tooltip(tip("Remove from queue"))
+                        .tooltip(tip(t_jsx("Remove from queue")))
                         .when(!busy, |b| b.on_click(move |_, _, cx| remove(&ctx2, &run_id, cx)))
                 });
         }
@@ -786,7 +804,7 @@ fn queue(ctx: &Ctx, detail: &ThreadDetail, edit: &QueueEdit, cx: &App) -> Option
                             .mr_1()
                             .tw_2xs()
                             .text_color(theme.muted_foreground.opacity(0.7))
-                            .child("Sent by T3 Code"),
+                            .child(t_jsx("Sent by T3 Code")),
                     )
                 })
                 .child(
@@ -825,9 +843,12 @@ fn queue(ctx: &Ctx, detail: &ThreadDetail, edit: &QueueEdit, cx: &App) -> Option
             .items_center()
             .gap_0p5()
             .child(if show_all {
-                "Show fewer".to_owned()
+                t("Show fewer")
             } else {
-                format!("Show all {count} queued")
+                t_with(
+                    "{count, plural, one {Show all {count} queued} other {Show all {count} queued}}",
+                    &[("count", &crate::i18n::number(count))],
+                )
             })
             .child(lucide(if show_all { Lucide::ChevronUp } else { Lucide::ChevronDown }).size(px(14.)))
             .on_click(move |_, _, cx| {
@@ -868,7 +889,7 @@ fn send_now(ctx: &Ctx, run_id: &str, start: bool, target: Option<&str>, cx: &mut
         cards.footer.busy_run = None;
         if let Err(error) = result {
             stores.show_toast(
-                Toast::error("Could not send queued message")
+                Toast::error(t("Could not send queued message"))
                     .error_description(crate::model::vcs::error_message(&error)),
                 cx,
             );

@@ -53,11 +53,15 @@ impl ComposerView {
                 }
             });
         Some(
-            Notice::new("reply-to", glyph(Lucide::Reply, cx), "Replying to")
+            Notice::new(
+                "reply-to",
+                glyph(Lucide::Reply, cx),
+                crate::i18n::t_ctx("Replying to", "banner title; the message being replied to follows"),
+            )
                 .variant(Variant::Default)
                 .description(source.into_any_element())
                 .dismiss(
-                    "Cancel reply",
+                    crate::i18n::t("Cancel reply"),
                     cx.listener(move |this, _, _, cx| {
                         this.replies.remove(&key);
                         cx.notify();

@@ -3,6 +3,7 @@
 //! `client-runtime/src/state/threadRequests.ts`.
 
 use super::thread::TurnItem;
+use crate::i18n::{t, t_ctx, t_with};
 use serde_json::{Value, json};
 
 fn field<'a>(item: &'a TurnItem, key: &str) -> Option<&'a str> {
@@ -31,18 +32,18 @@ pub enum Outcome {
 pub fn secret_display(item: &TurnItem) -> Display {
     match field(item, "secretStatus").unwrap_or("pending") {
         "pending" if item.local => Display::Pending,
-        "pending" => Display::Elsewhere("Waiting for an answer in the original thread".into()),
+        "pending" => Display::Elsewhere(t("Waiting for an answer in the original thread")),
         "saved" => Display::Answered {
             outcome: Outcome::Done,
-            label: "Saved securely and kept private".into(),
+            label: t("Saved securely and kept private"),
         },
         "declined" => Display::Answered {
             outcome: Outcome::Ended,
-            label: "Declined".into(),
+            label: t("Declined"),
         },
         _ => Display::Answered {
             outcome: Outcome::Ended,
-            label: "Request ended".into(),
+            label: t("Request ended"),
         },
     }
 }
@@ -64,7 +65,7 @@ pub fn secret_inputs(item: &TurnItem) -> Vec<SecretInput> {
         None => vec![SecretInput {
             key: String::new(),
             label: field(item, "label").unwrap_or("").to_owned(),
-            placeholder: field(item, "placeholder").unwrap_or("Paste the secret").to_owned(),
+            placeholder: field(item, "placeholder").map_or_else(|| t("Paste the secret"), str::to_owned),
             secret: true,
         }],
         Some(fields) => fields
@@ -80,13 +81,13 @@ pub fn secret_inputs(item: &TurnItem) -> Vec<SecretInput> {
 }
 
 /// `secretRequestPrivacyNote`: a `file` request lets the agent's commands read the value.
-pub fn secret_privacy_note(item: &TurnItem) -> &'static str {
+pub fn secret_privacy_note(item: &TurnItem) -> String {
     if field(item, "delivery") != Some("file") {
-        "Stored securely, never shown to the agent"
+        t("Stored securely, never shown to the agent")
     } else if item.raw.get("fields").is_none() {
-        "Kept out of chat, in a private file this agent's commands can read for 24 hours"
+        t("Kept out of chat, in a private file this agent's commands can read for 24 hours")
     } else {
-        "Kept out of chat, in private files this agent's commands can read for 24 hours"
+        t("Kept out of chat, in private files this agent's commands can read for 24 hours")
     }
 }
 
@@ -251,16 +252,22 @@ pub fn failure_message(error: &str, tags: &[&str], generic: &str) -> String {
 }
 
 /// `accessConfig`: an access level's label and what it allows.
-pub fn access_label(access: &str) -> (&'static str, &'static str) {
+pub fn access_label(access: &str) -> (String, String) {
     match access {
         "read-only" => (
-            "Read only",
-            "Read projects and threads. Cannot start, message or change anything.",
+            t("Read only"),
+            t("Read projects and threads. Cannot start, message or change anything."),
         ),
-        "auto-accept-edits" => ("Auto-accept edits", "Auto-approve edits, ask before other actions."),
-        "auto" => ("Auto", "Supported providers approve routine actions; others still ask."),
-        "full-access" => ("Full access", "Allow commands and edits without prompts."),
-        _ => ("Supervised", "Ask before commands and file changes."),
+        "auto-accept-edits" => (t("Auto-accept edits"), t("Auto-approve edits, ask before other actions.")),
+        "auto" => (
+            t_ctx("Auto", "permission mode, provider approves routine actions"),
+            t("Supported providers approve routine actions; others still ask."),
+        ),
+        "full-access" => (t("Full access"), t("Allow commands and edits without prompts.")),
+        _ => (
+            t_ctx("Supervised", "permission mode, agent asks before acting"),
+            t("Ask before commands and file changes."),
+        ),
     }
 }
 
@@ -280,24 +287,26 @@ pub fn link_destination(address: &str) -> String {
 
 /// `linkRequestTargetName`.
 pub fn link_target_name(item: &TurnItem) -> String {
-    field(item, "url").map_or_else(|| "a machine".into(), link_destination)
+    field(item, "url").map_or_else(|| t("a machine"), link_destination)
 }
 
 /// `linkRequestDisplay`.
 pub fn link_display(item: &TurnItem) -> Display {
     match field(item, "linkStatus").unwrap_or("pending") {
         "pending" if item.local => Display::Pending,
-        "pending" => Display::Elsewhere("Waiting for an answer in the original thread".into()),
+        "pending" => Display::Elsewhere(t("Waiting for an answer in the original thread")),
         "linked" => {
             let target = field(item, "linkedLabel")
                 .map(str::to_owned)
                 .or_else(|| field(item, "url").map(link_destination));
             let access = field(item, "linkedAccess").map(|a| access_label(a).0);
             let label = match (target, access) {
-                (None, None) => "Linked a machine".into(),
-                (Some(t), None) => format!("Linked {t}"),
-                (None, Some(a)) => format!("Linked a machine · {a}"),
-                (Some(t), Some(a)) => format!("Linked {t} · {a}"),
+                (None, None) => t("Linked a machine"),
+                (Some(target), None) => t_with("Linked {target}", &[("target", &target)]),
+                (None, Some(access)) => t_with("Linked a machine · {access}", &[("access", &access)]),
+                (Some(target), Some(access)) => {
+                    t_with("Linked {target} · {access}", &[("target", &target), ("access", &access)])
+                }
             };
             Display::Answered {
                 outcome: Outcome::Done,
@@ -306,18 +315,18 @@ pub fn link_display(item: &TurnItem) -> Display {
         }
         "declined" => Display::Answered {
             outcome: Outcome::Ended,
-            label: "Declined".into(),
+            label: t("Declined"),
         },
         "failed" => Display::Answered {
             outcome: Outcome::Failed,
             label: match field(item, "failure") {
-                Some(failure) => format!("Could not link: {failure}"),
-                None => "Could not link: the other environment refused".into(),
+                Some(failure) => t_with("Could not link: {failure}", &[("failure", failure)]),
+                None => t("Could not link: the other environment refused"),
             },
         },
         _ => Display::Answered {
             outcome: Outcome::Ended,
-            label: "Request ended".into(),
+            label: t("Request ended"),
         },
     }
 }
@@ -391,21 +400,21 @@ pub fn link_answer(item: &TurnItem, answer: LinkAnswer) -> Option<Value> {
 pub fn handoff_display(item: &TurnItem) -> Display {
     match field(item, "handoffStatus").unwrap_or("pending") {
         "pending" if item.local => Display::Pending,
-        "pending" => Display::Elsewhere("Waiting in the original thread".into()),
+        "pending" => Display::Elsewhere(t("Waiting in the original thread")),
         "accepted" => Display::Answered {
             outcome: Outcome::Done,
             label: match field(item, "acceptedLabel") {
-                Some(machine) => format!("Accepted for {machine}"),
-                None => "Accepted".into(),
+                Some(machine) => t_with("Accepted for {machine}", &[("machine", machine)]),
+                None => t("Accepted"),
             },
         },
         "declined" => Display::Answered {
             outcome: Outcome::Ended,
-            label: "Declined".into(),
+            label: t("Declined"),
         },
         _ => Display::Answered {
             outcome: Outcome::Ended,
-            label: "Closed".into(),
+            label: t("Closed"),
         },
     }
 }
@@ -414,18 +423,18 @@ pub fn handoff_display(item: &TurnItem) -> Display {
 pub fn feedback_display(item: &TurnItem) -> Display {
     match field(item, "feedbackStatus").unwrap_or("pending") {
         "pending" if item.local => Display::Pending,
-        "pending" => Display::Elsewhere("Waiting in the original thread".into()),
+        "pending" => Display::Elsewhere(t("Waiting in the original thread")),
         "sent" => Display::Answered {
             outcome: Outcome::Done,
-            label: "Sent".into(),
+            label: t("Sent"),
         },
         "declined" => Display::Answered {
             outcome: Outcome::Ended,
-            label: "Not sent".into(),
+            label: t("Not sent"),
         },
         _ => Display::Answered {
             outcome: Outcome::Ended,
-            label: "Closed without sending".into(),
+            label: t("Closed without sending"),
         },
     }
 }
@@ -443,21 +452,21 @@ pub fn feedback_preview(item: &TurnItem, include_conversation: bool) -> Value {
 }
 
 /// `feedbackPreviewFields`: the report's fields in reading order, empty ones left out.
-pub fn feedback_fields(preview: &Value) -> Vec<(&'static str, String)> {
+pub fn feedback_fields(preview: &Value) -> Vec<(String, String)> {
     let text = |key: &str| preview.get(key).and_then(Value::as_str).unwrap_or("").to_owned();
     let kind = match preview.get("kind").and_then(Value::as_str) {
-        Some("bug") => "Bug",
-        Some("confusing") => "Confusing",
-        Some("missing_capability") => "Missing capability",
-        Some("wrong_docs") => "Wrong docs",
-        _ => "Other",
+        Some("bug") => t("Bug"),
+        Some("confusing") => t("Confusing"),
+        Some("missing_capability") => t("Missing capability"),
+        Some("wrong_docs") => t("Wrong docs"),
+        _ => t("Other"),
     };
     [
-        ("Kind", kind.to_owned()),
-        ("About", text("subject")),
-        ("Expected", text("expected")),
-        ("Happened", text("actual")),
-        ("Did instead", text("workaround")),
+        (t("Kind"), kind),
+        (t("About"), text("subject")),
+        (t("Expected"), text("expected")),
+        (t("Happened"), text("actual")),
+        (t("Did instead"), text("workaround")),
     ]
     .into_iter()
     .filter(|(_, value)| !value.is_empty())
@@ -491,16 +500,16 @@ pub fn feedback_trace_lines(trace: &Value) -> Vec<(String, Option<String>)> {
                 .collect::<Vec<_>>()
                 .join(" · ")
             } else {
-                let speaker = if s("type") == Some("user") { "You" } else { "Agent" };
+                let speaker = if s("type") == Some("user") { t("You") } else { t("Agent") };
                 let count = entry.get("length").and_then(Value::as_i64).unwrap_or(0);
-                if count == 1 {
-                    format!("{speaker} · 1 character")
-                } else {
-                    format!("{speaker} · {count} characters")
-                }
+                t_with(
+                    "{count, plural, one {{speaker} · {count} character} other {{speaker} · {count} characters}}",
+                    &[("speaker", &speaker), ("count", &crate::i18n::number(count))],
+                )
             };
             let turn = entry.get("turn").and_then(Value::as_i64).unwrap_or(0);
-            (format!("Turn {turn} · {what}"), s("text").map(str::to_owned))
+            let line = t_with("Turn {turn} · {what}", &[("turn", &crate::i18n::number(turn)), ("what", &what)]);
+            (line, s("text").map(str::to_owned))
         })
         .collect()
 }
@@ -523,30 +532,23 @@ fn text_span(trace: &Value) -> i64 {
 pub fn feedback_trace_summary(trace: &Value) -> String {
     let turns = trace.get("turns").and_then(Value::as_i64).unwrap_or(0);
     let text_turns = text_span(trace);
-    let turns_text = if turns == 1 {
-        "1 recent turn".to_owned()
-    } else {
-        format!("{turns} recent turns")
-    };
-    let texts = match text_turns {
-        0 => "no message text".to_owned(),
-        1 => "message text of the last turn".to_owned(),
-        n => format!("message text of the last {n} turns"),
-    };
-    let truncated = if trace.get("truncated").and_then(Value::as_bool) == Some(true) {
-        ", shortened to fit"
-    } else {
-        ""
-    };
-    format!("Outline of {turns_text}, {texts}{truncated}")
+    let truncated = if trace.get("truncated").and_then(Value::as_bool) == Some(true) { "yes" } else { "no" };
+    t_with(
+        "Outline of {turns, plural, one {{turns} recent turn} other {{turns} recent turns}}, {textTurns, plural, =0 {no message text} one {message text of the last turn} other {message text of the last {textTurns} turns}}{truncated, select, yes {, shortened to fit} other {}}",
+        &[
+            ("turns", &crate::i18n::number(turns)),
+            ("textTurns", &crate::i18n::number(text_turns)),
+            ("truncated", truncated),
+        ],
+    )
 }
 
 /// `feedbackConversationHint`.
 pub fn feedback_conversation_hint(trace: &Value) -> String {
-    match text_span(trace) {
-        1 => "Adds the text of your messages and the agent's replies in the last turn.".into(),
-        n => format!("Adds the text of your messages and the agent's replies in the last {n} turns."),
-    }
+    t_with(
+        "Adds the text of your messages and the agent's replies in the last {textTurns, plural, one {turn} other {{textTurns} turns}}.",
+        &[("textTurns", &crate::i18n::number(text_span(trace)))],
+    )
 }
 
 /// `ApprovalTextPart`: a run of text, or the names of characters a screen would not draw.

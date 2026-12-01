@@ -9,6 +9,7 @@ use super::search::{
     self, Builtin, Skill, SlashCommand, SlashItem, Trigger, TriggerKind, detect_trigger,
 };
 use crate::commands;
+use crate::i18n::{t, t_ctx};
 use crate::model::palette::{MentionThread, mention_candidates};
 use crate::model::prompt;
 use crate::model::str_field;
@@ -80,11 +81,11 @@ impl MenuItem {
                 .map(|slash| path[..slash].to_owned())
                 .unwrap_or_default(),
             MenuItem::Slash(item) => item.description.clone(),
-            MenuItem::Skill(skill) => skill.menu_description("Run provider skill"),
+            MenuItem::Skill(skill) => skill.menu_description(&t("Run provider skill")),
             MenuItem::Thread(thread) => thread.description.to_owned(),
             MenuItem::Model(model) => model.description.clone(),
             MenuItem::PullRequest { description, .. } => description.clone(),
-            MenuItem::Machine(_) => "Machine".into(),
+            MenuItem::Machine(_) => t_ctx("Machine", "noun, search result type"),
         }
     }
 }
@@ -145,8 +146,7 @@ fn parse_commands(value: Option<&Value>) -> Vec<(String, String)> {
                     let name = str_field(command, "name")?.to_owned();
                     let description = str_field(command, "description")
                         .or_else(|| command.pointer("/input/hint").and_then(Value::as_str))
-                        .unwrap_or("Run provider command")
-                        .to_owned();
+                        .map_or_else(|| t("Run provider command"), str::to_owned);
                     Some((name, description))
                 })
                 .collect()
@@ -317,26 +317,17 @@ impl ComposerView {
             && blank(text.get(..trigger.start))
             && blank(text.get(trigger.end..))
             && self.route_attachments().is_empty();
-        let builtin = |builtin, description: &str| SlashItem {
+        let builtin = |builtin, description: String| SlashItem {
             command: SlashCommand::Builtin(builtin),
-            description: description.to_owned(),
+            description,
         };
-        let mut items = vec![builtin(
-            Builtin::Model,
-            "Switch response model for this thread",
-        )];
+        let mut items = vec![builtin(Builtin::Model, t("Switch response model for this thread"))];
         if thread {
-            items.push(builtin(
-                Builtin::Side,
-                "Ask a side question in a new side chat",
-            ));
-            items.push(builtin(Builtin::Btw, "Same as /side"));
+            items.push(builtin(Builtin::Side, t("Ask a side question in a new side chat")));
+            items.push(builtin(Builtin::Btw, t("Same as /side")));
         }
         if fresh {
-            items.push(builtin(
-                Builtin::Clear,
-                "Start a fresh session; earlier messages stay visible",
-            ));
+            items.push(builtin(Builtin::Clear, t("Start a fresh session; earlier messages stay visible")));
         }
         let (skills, commands) = self.provider_catalog(cx);
         let prefs = &self.stores.prefs.read(cx).prefs;
@@ -775,15 +766,13 @@ impl ComposerView {
         let active = self.active_index();
         let body = if menu.items.is_empty() {
             let text: String = match (kind, menu.loading) {
-                (TriggerKind::Path, true) => "Searching workspace files...".into(),
-                (TriggerKind::PullRequest, true) => "Finding pull request...".into(),
-                (_, true) => "Searching workspace skills...".into(),
-                (TriggerKind::Skill, false) => {
-                    "No skills found. Try / to browse provider commands.".into()
-                }
-                (TriggerKind::Path, false) => "No matching files or folders.".into(),
+                (TriggerKind::Path, true) => t("Searching workspace files..."),
+                (TriggerKind::PullRequest, true) => t("Finding pull request..."),
+                (_, true) => t("Searching workspace skills..."),
+                (TriggerKind::Skill, false) => t("No skills found. Try / to browse provider commands."),
+                (TriggerKind::Path, false) => t("No matching files or folders."),
                 (TriggerKind::PullRequest, false) => menu.empty.clone().unwrap_or_default(),
-                (TriggerKind::SlashCommand, false) => "No matching command.".into(),
+                (TriggerKind::SlashCommand, false) => t("No matching command."),
             };
             // `px-5 pt-3.5 pb-7`, less the surface's 1px border.
             div()
@@ -956,16 +945,8 @@ impl ComposerView {
                             .text_color(extra.secondary_label)
                             .child(item.description()),
                     )
-                    .when_some(source, |row, (short, long)| {
-                        row.child(skill_badge(
-                            item_source_icon(short),
-                            if kind == TriggerKind::Skill {
-                                long
-                            } else {
-                                short
-                            },
-                            cx,
-                        ))
+                    .when_some(source, |row, (short, _)| {
+                        row.child(skill_badge(item_source_icon(short), source_label(short, kind == TriggerKind::Skill), cx))
                     }),
             )
             .on_mouse_move(cx.listener(move |this, _, _, cx| {
@@ -990,7 +971,26 @@ fn item_source_icon(short: &str) -> Lucide {
 }
 
 /// `SkillSourceBadge`: `Badge variant="secondary"` at its desktop size.
-fn skill_badge(icon: Lucide, label: &'static str, cx: &App) -> Div {
+/// `SKILL_SOURCE_LABEL_BY_KIND`: the badge, or with " Skill" in the `$` menu.
+fn source_label(short: &str, skill: bool) -> String {
+    const BADGE: &str = "skill source badge";
+    match (short, skill) {
+        ("App", false) => t_ctx("App", BADGE),
+        ("App", true) => t("App Skill"),
+        ("Repo", false) => t_ctx("Repo", BADGE),
+        ("Repo", true) => t("Repo Skill"),
+        ("Project", false) => t_ctx("Project", BADGE),
+        ("Project", true) => t("Project Skill"),
+        ("Personal", false) => t_ctx("Personal", BADGE),
+        ("Personal", true) => t("Personal Skill"),
+        ("System", false) => t_ctx("System", BADGE),
+        ("System", true) => t("System Skill"),
+        (_, false) => t_ctx("Provider", BADGE),
+        (_, true) => t("Provider Skill"),
+    }
+}
+
+fn skill_badge(icon: Lucide, label: String, cx: &App) -> Div {
     let theme = cx.theme();
     h_flex()
         .ml_auto()

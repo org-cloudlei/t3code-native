@@ -9,7 +9,9 @@ use crate::model::vcs::{
     self, ActionIcon, ActionState, MenuId, MenuNotice, Operation, QuickKind, RUN_ACTION_LABEL,
     StackedAction, VcsStatus,
 };
+use crate::i18n::{t, t_with};
 use crate::state::{Stores, Toast};
+use crate::i18n::{t_jsx, t_jsx_ctx};
 use crate::theme;
 use crate::ui::dialog::{self, Variant};
 use crate::ui::popup;
@@ -205,7 +207,7 @@ fn run(
                             kept.borrow_mut().entry(target.cwd.clone()).or_insert(message);
                         });
                     }
-                    let toast = Toast::error("Action failed")
+                    let toast = Toast::error(t("Action failed"))
                         .description(description)
                         .sticky();
                     stores.show_toast(scoped(toast, &target), cx);
@@ -228,7 +230,7 @@ fn pull(stores: &Stores, target: &GitTarget, cx: &mut App) {
         Some(ActionState::begin(
             Operation::Pull,
             new_id(),
-            "Pulling latest changes...",
+            &t("Pulling latest changes..."),
             now,
         )),
         cx,
@@ -245,7 +247,7 @@ fn pull(stores: &Stores, target: &GitTarget, cx: &mut App) {
             match result {
                 Ok(Ok(value)) => store::show_success(&cwd, Some(vcs::pull_success(&value)), cx),
                 Ok(Err(error)) => {
-                    let toast = Toast::error("Pull failed")
+                    let toast = Toast::error(t("Pull failed"))
                         .description(vcs::error_message(&error))
                         .sticky();
                     stores.show_toast(scoped(toast, &target), cx);
@@ -279,7 +281,7 @@ pub fn init_git(stores: &Stores, cwd: &str, cx: &mut App) {
         cx.update(|cx| {
             store::set_initializing(&cwd, false, cx);
             if let Ok(Err(error)) = result {
-                let toast = Toast::error("Git initialization failed")
+                let toast = Toast::error(t("Git initialization failed"))
                     .error_description(vcs::error_message(&error));
                 let toast = match thread {
                     Some(thread) => toast.thread(thread),
@@ -442,7 +444,7 @@ pub fn render_row(
         let reason = quick
             .hint
             .clone()
-            .unwrap_or_else(|| "This action is currently unavailable.".into());
+            .unwrap_or_else(|| t("This action is currently unavailable."));
         primary.opacity(0.64).tooltip(tip(reason))
     } else {
         let (stores, target, kind) = (stores.clone(), target.clone(), quick.kind);
@@ -472,7 +474,7 @@ pub fn render_row(
             .anchor(Anchor::TopRight)
             .trigger(super::Chevron::new(
                 chevron.cursor_pointer().hover(move |s| s.bg(fill)),
-                "Git action options",
+                t_jsx("Git action options"),
             ))
             .on_open_change({
                 let (stores, cwd) = (stores.clone(), target.cwd.clone());
@@ -565,7 +567,7 @@ fn render_menu(
             super::menu_item(
                 "git-menu-publish",
                 Lucide::CloudUpload,
-                "Publish repository...",
+                t_jsx("Publish repository..."),
                 !busy,
                 cx,
             )
@@ -580,7 +582,7 @@ fn render_menu(
     for notice in vcs::menu_notices(status) {
         let text = match notice {
             MenuNotice::Detached(text) => text,
-            MenuNotice::Behind => "Behind upstream. Pull/rebase first.".into(),
+            MenuNotice::Behind => t_jsx("Behind upstream. Pull/rebase first."),
         };
         menu = menu.child(
             div()
@@ -634,7 +636,7 @@ impl CommitDialog {
             let message = cx.new(|cx| {
                 let mut state = TextareaState::new(window, cx)
                     .auto_grow(3, 12)
-                    .placeholder("Leave empty to auto-generate");
+                    .placeholder(t("Leave empty to auto-generate"));
                 if let Some(kept) = &kept {
                     state.set_value(kept.clone(), window, cx);
                 }
@@ -735,13 +737,13 @@ impl Render for CommitDialog {
         let branch = status
             .as_ref()
             .and_then(|s| s.ref_name.clone())
-            .unwrap_or_else(|| "(detached HEAD)".into());
+            .unwrap_or_else(|| t("(detached HEAD)"));
         let is_default = status.as_ref().is_some_and(|s| s.is_default_ref);
         let mono = theme.mono_font_family.clone();
         let file_list = if files.is_empty() {
             div()
                 .font_weight(FontWeight::MEDIUM)
-                .child("none")
+                .child(t_jsx_ctx("none", "no files"))
                 .into_any_element()
         } else {
             let mut rows = v_flex().gap_1().p_1();
@@ -787,7 +789,7 @@ impl Render for CommitDialog {
                                     div()
                                         .flex_none()
                                         .text_color(muted)
-                                        .child("Excluded")
+                                        .child(t_jsx("Excluded"))
                                         .into_any_element()
                                 } else {
                                     counts(*insertions, *deletions).into_any_element()
@@ -838,7 +840,7 @@ impl Render for CommitDialog {
             dialog::button(
                 "commit-edit-files",
                 None,
-                if self.editing { "Done" } else { "Edit" },
+                if self.editing { t_jsx_ctx("Done", "button, finish editing the file list") } else { t_jsx_ctx("Edit", "verb") },
                 Variant::Ghost,
                 cx,
             )
@@ -880,12 +882,18 @@ impl Render for CommitDialog {
                             })),
                         )
                     })
-                    .child(div().text_color(muted).child("Files"))
+                    .child(div().text_color(muted).child(t_jsx("Files")))
                     .when(!all_selected && !self.editing, |h| {
                         h.child(
                             div()
                                 .text_color(muted)
-                                .child(format!("({} of {})", selected.len(), files.len())),
+                                .child(t_with(
+                                    "({selected} of {total})",
+                                    &[
+                                        ("selected", &crate::i18n::number(selected.len())),
+                                        ("total", &crate::i18n::number(files.len())),
+                                    ],
+                                )),
                         )
                     }),
             )
@@ -912,7 +920,7 @@ impl Render for CommitDialog {
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(div().w(px(48.)).flex_none().text_color(muted).child("Folder"))
+                            .child(div().w(px(48.)).flex_none().text_color(muted).child(t_jsx_ctx("Folder", "the folder Git actions run in")))
                             .child(
                                 div()
                                     .flex_1()
@@ -925,7 +933,7 @@ impl Render for CommitDialog {
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(div().w(px(48.)).flex_none().text_color(muted).child("Branch"))
+                            .child(div().w(px(48.)).flex_none().text_color(muted).child(t_jsx_ctx("Branch", "git branch")))
                             .child(
                                 h_flex()
                                     .flex_1()
@@ -937,7 +945,7 @@ impl Render for CommitDialog {
                                         h.child(
                                             div()
                                                 .text_color(extra.warning_foreground)
-                                                .child("Default branch"),
+                                                .child(t_jsx("Default branch")),
                                         )
                                     }),
                             ),
@@ -969,9 +977,9 @@ impl Render for CommitDialog {
                 dialog::popup("commit-popup", 512., cx)
                     .child(
                         dialog::header(
-                            "Commit changes",
+                            t("Commit changes"),
                             Some(
-                                "Review and confirm your commit. Leave the message blank to auto-generate one."
+                                t("Review and confirm your commit. Leave the message blank to auto-generate one.")
                                     .into(),
                             ),
                             cx,
@@ -992,7 +1000,7 @@ impl Render for CommitDialog {
                                         div()
                                             .tw_sm()
                                             .font_weight(FontWeight::MEDIUM)
-                                            .child("Commit message (optional)"),
+                                            .child(t_jsx("Commit message (optional)")),
                                     )
                                     .child(message_field),
                             ),
@@ -1007,7 +1015,7 @@ impl Render for CommitDialog {
                                 super::small(dialog::button(
                                     "commit-cancel",
                                     None,
-                                    "Cancel",
+                                    t_jsx("Cancel"),
                                     Variant::Outline,
                                     cx,
                                 ))
@@ -1017,7 +1025,7 @@ impl Render for CommitDialog {
                                 super::small(dialog::button_with(
                                     "commit-feature",
                                     None,
-                                    "Commit on new branch",
+                                    t_jsx("Commit on new branch"),
                                     Variant::Outline,
                                     !none_selected,
                                     cx,
@@ -1032,7 +1040,7 @@ impl Render for CommitDialog {
                                 super::small(dialog::button_with(
                                     "commit-submit",
                                     None,
-                                    "Commit",
+                                    t_jsx_ctx("Commit", "verb"),
                                     Variant::Primary,
                                     !none_selected,
                                     cx,
@@ -1139,7 +1147,7 @@ impl Render for DefaultBranchDialog {
                                 super::small(dialog::button(
                                     "default-branch-abort",
                                     None,
-                                    "Abort",
+                                    t_jsx("Abort"),
                                     Variant::Outline,
                                     cx,
                                 ))
@@ -1162,7 +1170,7 @@ impl Render for DefaultBranchDialog {
                                 super::small(dialog::button_with(
                                     "default-branch-feature",
                                     None,
-                                    "Check out feature branch & continue",
+                                    t_jsx("Check out feature branch & continue"),
                                     Variant::Primary,
                                     feature,
                                     cx,

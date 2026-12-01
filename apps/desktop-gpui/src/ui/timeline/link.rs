@@ -3,8 +3,10 @@
 
 use super::plan::input_frame;
 use super::{Ctx, Size, button, card, error_line, row_icon, work_log_row};
+use crate::i18n::{t, t_with};
 use crate::model::requests::{self, Display, LinkAnswer, Outcome};
 use crate::model::thread::TurnItem;
+use crate::i18n::t_jsx;
 use crate::ui::dialog::{self, Variant};
 use crate::ui::widgets::{Typography, lucide};
 use gpui_kit::assets::IconName as Lucide;
@@ -48,9 +50,9 @@ pub fn render(ctx: &Ctx, item: &TurnItem, cx: &mut App) -> AnyElement {
     let declining = state.is_some_and(|s| s.declining);
     let error = state.and_then(|s| s.error.clone());
     let title = if item.str("url").is_none() {
-        "Link a machine to this environment".to_owned()
+        t("Link a machine to this environment")
     } else {
-        format!("Link {} to this environment", requests::link_target_name(item))
+        t_with("Link {target} to this environment", &[("target", &requests::link_target_name(item))])
     };
     let reason = item.str("reason").unwrap_or("").trim().to_owned();
     let decline = {
@@ -70,7 +72,7 @@ pub fn render(ctx: &Ctx, item: &TurnItem, cx: &mut App) -> AnyElement {
                 let state = cards.links.entry(key).or_default();
                 state.declining = false;
                 if let Err(error) = result {
-                    state.error = Some(requests::failure_message(&error, TAGS, GENERIC));
+                    state.error = Some(requests::failure_message(&error, TAGS, &t(GENERIC)));
                 }
             }, cx);
         }
@@ -109,7 +111,7 @@ pub fn render(ctx: &Ctx, item: &TurnItem, cx: &mut App) -> AnyElement {
                     button(
                         SharedString::from(format!("link-decline-{}", item.id)),
                         None,
-                        "Decline",
+                        t_jsx("Decline"),
                         Variant::GhostMuted,
                         Size::Xs,
                         !declining,
@@ -121,7 +123,7 @@ pub fn render(ctx: &Ctx, item: &TurnItem, cx: &mut App) -> AnyElement {
                     button(
                         SharedString::from(format!("link-review-{}", item.id)),
                         None,
-                        if picks_machine(item) { "Choose machine…" } else { "Review link…" },
+                        if picks_machine(item) { t("Choose machine…") } else { t("Review link…") },
                         Variant::Primary,
                         Size::Xs,
                         !declining,
@@ -165,7 +167,7 @@ impl LinkDialog {
                 .placeholder("https://machine.tailnet.ts.net")
                 .default_value(item.str("url").unwrap_or("").to_owned())
         });
-        let code = cx.new(|cx| InputState::new(window, cx).placeholder("Paste the code"));
+        let code = cx.new(|cx| InputState::new(window, cx).placeholder(t("Paste the code")));
         let subscriptions = [&address, &code]
             .into_iter()
             .map(|input| {
@@ -274,9 +276,9 @@ impl LinkDialog {
                     // The card switches to its answered line once the item updates.
                     Ok(Ok(_)) => crate::ui::details::overlay::close(window, cx),
                     Ok(Err(error)) => {
-                        this.error = Some(requests::failure_message(&error, TAGS, GENERIC))
+                        this.error = Some(requests::failure_message(&error, TAGS, &t(GENERIC)))
                     }
-                    Err(_) => this.error = Some(GENERIC.into()),
+                    Err(_) => this.error = Some(t(GENERIC)),
                 }
                 cx.notify();
             });
@@ -334,16 +336,16 @@ impl Render for LinkDialog {
             .unwrap_or_else(|| requests::link_target_name(&self.item));
         let unnamed = self.item.str("url").is_none() && existing.is_none();
         let title = if picks || unnamed {
-            "Link a machine".to_owned()
+            t("Link a machine")
         } else {
-            format!("Link {target}")
+            t_with("Link {targetName}", &[("targetName", &target)])
         };
         let close = move |window: &mut Window, cx: &mut App| {
             if !busy {
                 crate::ui::details::overlay::close(window, cx)
             }
         };
-        let label = |text: &'static str| {
+        let label = |text: String| {
             div()
                 .tw_xs()
                 .font_weight(FontWeight::MEDIUM)
@@ -352,7 +354,8 @@ impl Render for LinkDialog {
         };
         let mut body = v_flex().gap_4();
         if picks {
-            let mut list = v_flex().gap_2().child(label("Machine"));
+            let mut list =
+                v_flex().gap_2().child(label(crate::i18n::t_ctx("Machine", "label for a list of machines to choose from")));
             for linked in self.linked.iter().flatten() {
                 let id = linked.environment_id.clone();
                 list = list.child(
@@ -373,7 +376,7 @@ impl Render for LinkDialog {
             list = list.child(
                 Self::radio(
                     "link-machine-address".into(),
-                    "Another address…".into(),
+                    t_jsx("Another address…"),
                     self.choice.is_none(),
                     !busy,
                     cx,
@@ -390,7 +393,7 @@ impl Render for LinkDialog {
                 body = body.child(
                     v_flex()
                         .gap(px(6.))
-                        .child(label("Address"))
+                        .child(label(t_jsx("Address")))
                         .child(input_frame(&self.address, cx)),
                 );
             } else {
@@ -403,22 +406,28 @@ impl Render for LinkDialog {
                 );
             }
             let hint = if unnamed {
-                "Create a link on a machine: Settings → Sharing & access → Authorized clients → Create link, then paste its code here.".to_owned()
+                t_jsx("Create a link on a machine: Settings → Sharing & access → Authorized clients → Create link, then paste its code here.")
             } else {
-                format!("Create a link on {target}: Settings → Sharing & access → Authorized clients → Create link, then paste its code here.")
+                crate::i18n::t_text(
+                    "Create a link on {1}: Settings → Sharing & access → Authorized clients → Create link, then paste its code here.",
+                    &[&target],
+                    None,
+                )
             };
             body = body
                 .child(
                     v_flex()
                         .gap(px(6.))
-                        .child(label("Pairing code"))
+                        .child(label(t_jsx("Pairing code")))
                         .child(input_frame(&self.code, cx))
                         .child(div().tw_xs().text_color(theme.muted_foreground).child(hint)),
                 )
                 .child(self.render_access(cx));
         } else {
-            body = body.child(div().tw_xs().text_color(theme.muted_foreground).child(format!(
-                "This environment is already linked to {target}. The agent can use that link as it is; change its access in Settings → Environments."
+            body = body.child(div().tw_xs().text_color(theme.muted_foreground).child(crate::i18n::t_text(
+                "This environment is already linked to {1}. The agent can use that link as it is; change its access in Settings → Environments.",
+                &[&target],
+                None,
             )));
         }
         if let Some(error) = &self.error {
@@ -426,11 +435,11 @@ impl Render for LinkDialog {
         }
         let ready = self.ready(cx);
         let submit_label = if busy {
-            "Linking…"
+            t("Linking…")
         } else if existing.is_some() {
-            "Use this link"
+            t("Use this link")
         } else {
-            "Link"
+            crate::i18n::t_ctx("Link", "verb, button that links two machines")
         };
         dialog::overlay("link-request", cx)
             .track_focus(&self.focus)
@@ -446,7 +455,7 @@ impl Render for LinkDialog {
                     .child(dialog::header(
                         title,
                         Some(
-                            "Agents here can then launch, message and wait on threads there. Revoke it in that machine's Sharing & access."
+                            t("Agents here can then launch, message and wait on threads there. Revoke it in that machine's Sharing & access.")
                                 .into(),
                         ),
                         cx,
@@ -455,7 +464,7 @@ impl Render for LinkDialog {
                     .child(
                         dialog::footer(cx)
                             .child(
-                                dialog::button_with("link-cancel", None, "Cancel", Variant::Outline, !busy, cx)
+                                dialog::button_with("link-cancel", None, t_jsx("Cancel"), Variant::Outline, !busy, cx)
                                     .when(!busy, |b| {
                                         b.on_click(|_, window, cx| crate::ui::details::overlay::close(window, cx))
                                     }),
@@ -517,11 +526,12 @@ impl LinkDialog {
                 div()
                     .tw_xs()
                     .font_weight(FontWeight::MEDIUM)
-                    .child("What agents here may do there"),
+                    .child(t_jsx("What agents here may do there")),
             )
             .child(list)
             .child(div().tw_xs().text_color(theme.muted_foreground).child(format!(
-                "{description} An agent never gets more access there than its own mode here. Below full access, it can change only threads this link started, not that machine's own threads, projects or settings."
+                "{description} {}",
+                t_jsx("An agent never gets more access there than its own mode here. Below full access, it can change only threads this link started, not that machine's own threads, projects or settings.")
             )))
             .into_any_element()
     }

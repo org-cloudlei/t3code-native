@@ -113,8 +113,7 @@ manifest) and an empty `stitched_shaders.metal` in gpui-pre-apple's `OUT_DIR`.
 - **Settings:** SnapShots, adding or editing Expo and Simlock device sources, and secret-reference
   API keys; switching the update track only saves it (the native app has no updater yet).
 - **Files:** an EPUB's own styles, fonts and media, Excel cell selection, PowerPoint notes, links
-  inside Office files, PDF text selection; a comment draft in a file covers the lines under it
-  instead of pushing them down.
+  inside Office files, PDF text selection.
 - **Everything else:** auto-update and installers, and translations.
 
 ## Performance

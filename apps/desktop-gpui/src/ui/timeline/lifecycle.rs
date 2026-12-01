@@ -3,6 +3,7 @@
 //! ("New session", a model switch).
 
 use super::{Ctx, Detail, Divider, info_color, success_color};
+use crate::i18n::{t, t_with};
 use crate::model::activity;
 use crate::model::thread::{ThreadDetail, TurnItem};
 use crate::model::timeline::now_ms;
@@ -20,7 +21,7 @@ pub fn render(ctx: &Ctx, detail: &ThreadDetail, item: &TurnItem, cx: &App) -> Op
         "run_interrupt_result" => Some(
             Divider {
                 wrap: true,
-                ..Divider::new(format!("interrupt-{}", item.id), "Run interrupted")
+                ..Divider::new(format!("interrupt-{}", item.id), t("Run interrupted"))
                     .icon(Lucide::CircleStop)
                     .detail(Detail::Text(activity::stop_reason_label(
                         item.str("message").unwrap_or(""),
@@ -41,11 +42,11 @@ pub fn render(ctx: &Ctx, detail: &ThreadDetail, item: &TurnItem, cx: &App) -> Op
             Some(
                 Divider::new(
                     format!("fork-{}", item.id),
-                    if from_run { "Forked from conversation" } else { "Conversation fork" },
+                    if from_run { t("Forked from conversation") } else { t("Conversation fork") },
                 )
                 .icon(Lucide::GitFork)
                 .action(
-                    if from_run { "Open source conversation" } else { "Open fork" },
+                    if from_run { t("Open source conversation") } else { t("Open fork") },
                     move |_, cx| super::open_thread(&stores, &current, &related, false, cx),
                 )
                 .render(cx),
@@ -125,7 +126,7 @@ pub fn handoff_row(
         separator: false,
         ..Divider::new(
             format!("handoff-{id}"),
-            if pending { "Context handoff pending" } else { "Context handoff" },
+            if pending { t("Context handoff pending") } else { t("Context handoff") },
         )
         .icon(Lucide::ArrowRightLeft)
         .detail(Detail::Element(parts.into_any_element()))
@@ -138,7 +139,7 @@ pub fn user_preamble(item: &TurnItem, cx: &App) -> Vec<AnyElement> {
     let mut rows = Vec::new();
     if item.raw.get("freshContext").and_then(Value::as_bool) == Some(true) {
         rows.push(
-            Divider::new(format!("fresh-{}", item.id), "New session")
+            Divider::new(format!("fresh-{}", item.id), t("New session"))
                 .icon(Lucide::Eraser)
                 .render(cx),
         );
@@ -306,7 +307,7 @@ fn elapsed(status: &str, started: Option<i64>, completed: Option<i64>) -> Option
 fn subagent_link(ctx: &Ctx, detail: &ThreadDetail, item: &TurnItem, cx: &App) -> AnyElement {
     let theme = cx.theme().clone();
     let agent = agent(detail, item);
-    let title = activity::display_title(item.str("title").unwrap_or("Subagent"));
+    let title = activity::display_title(&item.str("title").map_or_else(|| t("Subagent"), str::to_owned));
     let settled = activity::is_settled(&agent.status);
     let raw = if settled {
         agent.result.clone().filter(|r| !r.trim().is_empty()).or(agent.progress.clone())
@@ -349,7 +350,7 @@ fn subagent_link(ctx: &Ctx, detail: &ThreadDetail, item: &TurnItem, cx: &App) ->
                                     .flex_none()
                                     .tw_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child(format!("on {label}")),
+                                    .child(t_with("on {environment}", &[("environment", &label)])),
                             )
                         }),
                 )
@@ -419,11 +420,10 @@ pub fn subagent_group(
     let active = activity::group_active(&statuses);
     let failed = statuses.contains(&"failed");
     let summary = activity::status_summary(&statuses);
-    let label = if members.len() == 1 {
-        "1 subagent".to_owned()
-    } else {
-        format!("{} subagents", members.len())
-    };
+    let label = t_with(
+        "{count, plural, one {{count} subagent} other {{count} subagents}}",
+        &[("count", &crate::i18n::number(members.len()))],
+    );
     let timing: Vec<(&str, Option<i64>, Option<i64>)> = agents
         .iter()
         .map(|a| (a.status.as_str(), a.started_ms, a.completed_ms))

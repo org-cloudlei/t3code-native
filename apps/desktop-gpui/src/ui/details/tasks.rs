@@ -1,6 +1,7 @@
 //! Agent tasks: `chat/ThreadDetailsTasks.tsx` over `findLatestTaskList` (`session-logic.ts`).
 //! Collapsed, or in a short card, it keeps only the current step.
 
+use crate::i18n::t;
 use super::blocks::{SECTION_PADDING, Size, heading, section};
 use crate::model::thread::ThreadDetail;
 use crate::model::timeline::format_duration;
@@ -211,7 +212,7 @@ pub fn render(
     if compact {
         let text = list
             .current()
-            .map_or_else(|| "All done".to_owned(), |s| s.text.clone());
+            .map_or_else(|| t("All done"), |s| s.text.clone());
         return section(vec![
             h_flex()
                 .h_6()
@@ -223,7 +224,7 @@ pub fn render(
                     div()
                         .flex_none()
                         .text_color(theme.muted_foreground)
-                        .child("Tasks"),
+                        .child(t("Tasks")),
                 )
                 .child(
                     div()
@@ -270,14 +271,14 @@ pub fn render(
                 .py_1()
                 .tw_xs()
                 .text_color(muted.opacity(0.6))
-                .child("All done")
+                .child(t("All done"))
                 .into_any_element(),
         ]
     } else {
         steps.into_iter().map(|step| item(step, cx)).collect()
     };
     section(vec![
-        heading("Tasks", Some(toggle.into_any_element()), cx),
+        heading(t("Tasks"), Some(toggle.into_any_element()), cx),
         div()
             .id("details-tasks-list")
             .h(px(list_height))

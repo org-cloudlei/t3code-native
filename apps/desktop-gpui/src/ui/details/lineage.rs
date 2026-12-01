@@ -2,6 +2,7 @@
 //! `ThreadRelationshipsPanel`, on `client-runtime/src/state/threadRelationships.ts`'s graph.
 //! A row opens the related thread; a side chat opens as a tab of this thread's panel.
 
+use crate::i18n::{t, t_ctx, t_with};
 use super::{ROW, fill, icon};
 use crate::model::Shell;
 use crate::model::thread::ThreadDetail;
@@ -364,8 +365,8 @@ pub fn resolve(
 }
 
 /// `threadRelationshipStatusLabel`.
-pub fn status_label(status: Option<&str>) -> &'static str {
-    match status {
+pub fn status_label(status: Option<&str>) -> String {
+    let label = match status {
         Some("preparing" | "starting") => "Starting",
         Some("running" | "in_progress") => "Running",
         Some("pending" | "queued") => "Queued",
@@ -380,7 +381,8 @@ pub fn status_label(status: Option<&str>) -> &'static str {
         Some("superseded") => "Superseded",
         Some("idle") => "Idle",
         _ => "Unknown",
-    }
+    };
+    t_ctx(label, "agent status")
 }
 
 /// What the rows' lists show past their first page, and whether "Previous agents" is open
@@ -501,16 +503,16 @@ pub(super) fn tooltip(title: String, hint: SharedString) -> impl Fn(&mut Window,
 }
 
 /// `relationshipHint`.
-fn hint(relation: &Relation) -> &'static str {
+fn hint(relation: &Relation) -> String {
     if relation.side_chat {
-        return "Open side chat";
+        return t("Open side chat");
     }
     match relation.kind {
-        EdgeKind::Transfer => "Open context transfer in this chat",
-        EdgeKind::Subagent if relation.outgoing => "Open subagent",
-        EdgeKind::Subagent => "Open parent agent in this chat",
-        EdgeKind::Fork if relation.outgoing => "Open fork in this chat",
-        EdgeKind::Fork => "Open parent thread in this chat",
+        EdgeKind::Transfer => t("Open context transfer in this chat"),
+        EdgeKind::Subagent if relation.outgoing => t("Open subagent"),
+        EdgeKind::Subagent => t("Open parent agent in this chat"),
+        EdgeKind::Fork if relation.outgoing => t("Open fork in this chat"),
+        EdgeKind::Fork => t("Open parent thread in this chat"),
     }
 }
 
@@ -602,7 +604,7 @@ fn merge_back(stores: &Stores, source: &str, target: &str, run: &str, cx: &mut A
         let result = reply.recv().await;
         cx.update(|cx| match result {
             Ok(Ok(_)) => stores.navigate(Route::Thread(target), cx),
-            _ => stores.toast(ToastKind::Error, "Could not merge back", None, Some(5), cx),
+            _ => stores.toast(ToastKind::Error, t("Could not merge back"), None, Some(5), cx),
         });
     })
     .detach();
@@ -642,7 +644,7 @@ fn detach(stores: &Stores, thread_id: &str, cx: &mut App) {
                 cx.update(|cx| {
                     stores.toast(
                         ToastKind::Error,
-                        "Could not disconnect agent session",
+                        t("Could not disconnect agent session"),
                         None,
                         Some(5),
                         cx,
@@ -754,7 +756,7 @@ impl Sections<'_> {
                         .flex_none()
                         .tw_2xs()
                         .text_color(status_color)
-                        .child(status),
+                        .child(status.clone()),
                 )
             });
         let open_relation = |content: Stateful<Div>| {
@@ -795,9 +797,9 @@ impl Sections<'_> {
         let run = self.relationships.merge_run.clone();
         let can_merge = run.is_some();
         let merge_tip = if !can_merge {
-            "Complete a run in this fork before merging it back".to_owned()
+            t("Complete a run in this fork before merging it back")
         } else {
-            format!("Merge this conversation back into {parent_title}")
+            t_with("Merge this conversation back into {parentTitle}", &[("parentTitle", &parent_title)])
         };
         let (stores, source, target) = (
             self.stores.clone(),
@@ -907,7 +909,11 @@ impl Sections<'_> {
                         .cursor_pointer()
                         .hover(move |s| s.bg(fill).text_color(hover))
                         .child(lucide(Lucide::Plus).size(px(16.)).flex_none())
-                        .child(format!("Show {} more", hidden.min(PAGE_COUNT)))
+                        .child(crate::i18n::t_text(
+                            "Show {1} more",
+                            &[&crate::i18n::number(hidden.min(PAGE_COUNT))],
+                            None,
+                        ))
                         .on_click(move |_, _, cx| on_more(group, cx)),
                 )
             })
@@ -992,9 +998,9 @@ impl Sections<'_> {
                 }
             }
             let title = if r.running > 0 {
-                format!("Lineage · {} running", r.running)
+                t_with("Lineage · {runningCount} running", &[("runningCount", &crate::i18n::number(r.running))])
             } else {
-                "Lineage".to_owned()
+                t_ctx("Lineage", "thread details section: parent and child agents")
             };
             let actions = r.can_detach.then(|| self.more_menu(cx));
             out.push(self.section(title, r.show_heading, actions, body, above, cx));
@@ -1007,9 +1013,9 @@ impl Sections<'_> {
                 .filter(|s| s.status.as_deref() == Some("running"))
                 .count();
             let title = if running > 0 {
-                format!("Side chats · {running} running")
+                t_with("Side chats · {runningSideChats} running", &[("runningSideChats", &crate::i18n::number(running))])
             } else {
-                "Side chats".to_owned()
+                t("Side chats")
             };
             let body = vec![self.list("side-chats", &r.side_chats, more, &shared, cx)];
             out.push(self.section(title, true, None, body, above, cx));
@@ -1045,7 +1051,7 @@ impl Sections<'_> {
             .cursor_pointer()
             .hover(move |s| s.bg(fill))
             .child(icon(Lucide::Bot, 16., cx))
-            .child(div().flex_1().min_w_0().truncate().child("Previous agents"))
+            .child(div().flex_1().min_w_0().truncate().child(t("Previous agents")))
             .when(failed > 0, |h| {
                 h.child(
                     div()
@@ -1053,7 +1059,7 @@ impl Sections<'_> {
                         .text_size(px(10.))
                         .line_height(px(10.))
                         .text_color(crate::theme::extra(cx).error_foreground)
-                        .child(format!("{failed} failed")),
+                        .child(crate::i18n::t_text("{1} failed", &[&crate::i18n::number(failed)], None)),
                 )
             })
             .when(!open, |h| {
@@ -1103,7 +1109,7 @@ impl Sections<'_> {
                     .rounded(px(6.))
                     .cursor_pointer()
                     .hover(move |s| s.bg(fill))
-                    .tooltip(crate::ui::widgets::tip("More thread actions"))
+                    .tooltip(crate::ui::widgets::tip(t("More thread actions")))
                     .child(icon(Lucide::Ellipsis, 14., cx)),
                 open: false,
             })
@@ -1118,7 +1124,7 @@ impl Sections<'_> {
                                 .size(px(14.))
                                 .text_color(cx.theme().muted_foreground),
                         )
-                        .child("Disconnect agent session")
+                        .child(crate::i18n::t_jsx("Disconnect agent session"))
                         .on_click(move |_, window, cx| {
                             detach(&stores, &thread, cx);
                             popover.update(cx, |state, cx| state.dismiss(window, cx));

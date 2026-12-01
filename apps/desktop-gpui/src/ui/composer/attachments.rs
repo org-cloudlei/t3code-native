@@ -5,8 +5,10 @@
 
 use super::ComposerView;
 use crate::commands;
+use crate::i18n::{t, t_with};
 use crate::theme;
 use crate::ui::file_icon::file_icon;
+use crate::i18n::t_jsx_ctx;
 use crate::ui::popup;
 use crate::ui::widgets::{Typography, control, icon_button, lucide, tip};
 use gpui_kit::assets::IconName as Lucide;
@@ -125,28 +127,27 @@ pub(super) fn classify(name: &str) -> (bool, &'static str) {
 /// `formatAttachmentSize`.
 pub(super) fn format_size(bytes: u64) -> String {
     if bytes == 0 {
-        return "0 bytes".into();
+        return t("0 bytes");
     }
     let kilobytes = bytes.div_ceil(1024).max(1);
     if kilobytes >= 1024 {
-        format!("{:.1} MB", bytes as f64 / MB as f64)
+        t_with("{size} MB", &[("size", &format!("{:.1}", bytes as f64 / MB as f64))])
     } else {
-        format!("{kilobytes} KB")
+        t_with("{size} KB", &[("size", &crate::i18n::number(kilobytes))])
     }
 }
 
 /// `fileAttachmentTooLargeMessage`.
 pub(super) fn too_large(name: &str, limit: u64) -> String {
+    let n = crate::i18n::number;
     let size = if limit >= MB && limit.is_multiple_of(MB) {
-        format!("{} MB", limit / MB)
+        t_with("{count} MB", &[("count", &n(limit / MB))])
     } else if limit >= 1024 && limit.is_multiple_of(1024) {
-        format!("{} KB", limit / 1024)
-    } else if limit == 1 {
-        "1 byte".into()
+        t_with("{count} KB", &[("count", &n(limit / 1024))])
     } else {
-        format!("{limit} bytes")
+        t_with("{count, plural, one {{count} byte} other {{count} bytes}}", &[("count", &n(limit))])
     };
-    format!("'{name}' exceeds the {size} attachment limit.")
+    t_with("''{name}'' exceeds the {size} attachment limit.", &[("name", name), ("size", &size)])
 }
 
 /// A thumbnail cropped to fill the tile, in the BGRA GPUI paints.
@@ -221,7 +222,7 @@ impl ComposerView {
                 }
                 Ok(meta) => files.push((file_name(&path), meta.len(), Source::Path(path))),
                 Err(_) => self.stores.notify_error(
-                    format!("'{}' is empty or could not be read.", file_name(&path)),
+                    t_with("''{name}'' is empty or could not be read.", &[("name", &file_name(&path))]),
                     cx,
                 ),
             }
@@ -317,16 +318,17 @@ impl ComposerView {
                 continue;
             }
             let rejection = if list.len() >= MAX_ATTACHMENTS {
-                Some(format!(
-                    "You can attach up to {MAX_ATTACHMENTS} files per message."
+                Some(t_with(
+                    "You can attach up to {max} files per message.",
+                    &[("max", &crate::i18n::number(MAX_ATTACHMENTS))],
                 ))
             } else if size == 0 {
-                Some(format!("'{name}' is empty or could not be read."))
+                Some(t_with("''{name}'' is empty or could not be read.", &[("name", &name)]))
             } else if image && size > MAX_IMAGE_BYTES {
                 Some(too_large(&name, MAX_IMAGE_BYTES))
             } else if !image {
                 match limit {
-                    None => Some("This server does not support file attachments.".into()),
+                    None => Some(t("This server does not support file attachments.")),
                     Some(limit) if size > limit => Some(too_large(&name, limit)),
                     Some(_) => None,
                 }
@@ -385,7 +387,12 @@ impl ComposerView {
                 .await;
             let Some((bytes, thumbnail)) = read else {
                 let _ = this.update_in(cx, |this, window, cx| {
-                    this.finish_upload(id, Err(format!("'{name}' could not be read.")), window, cx)
+                    this.finish_upload(
+                        id,
+                        Err(t_with("''{name}'' is empty or could not be read.", &[("name", &name)])),
+                        window,
+                        cx,
+                    )
                 });
                 return;
             };
@@ -411,9 +418,9 @@ impl ComposerView {
                     .and_then(Value::as_str)
                     .zip(value.get("relativeUrl").and_then(Value::as_str))
                     .map(|(id, url)| (id.to_owned(), url.to_owned()))
-                    .ok_or_else(|| "Upload could not start".to_owned()),
-                Ok(Err(_)) => Err("Upload could not start".into()),
-                Err(_) => Err("Not connected".into()),
+                    .ok_or_else(|| t("Upload could not start")),
+                Ok(Err(_)) => Err(t("Upload could not start")),
+                Err(_) => Err(t("Not connected")),
             };
             let result = match slot {
                 Ok((attachment_id, url)) => {
@@ -424,7 +431,7 @@ impl ComposerView {
                                 .call("attachments.delete", json!({"attachmentId": attachment_id}));
                             Err(match failed {
                                 Ok(Err(reason)) => reason,
-                                _ => "Not connected".into(),
+                                _ => t("Not connected"),
                             })
                         }
                     }
@@ -546,9 +553,9 @@ impl ComposerView {
                 )),
                 Upload::Pending { .. } => return Outgoing::Uploading,
                 Upload::Failed(_) => {
-                    return Outgoing::Failed(format!(
-                        "Attachment '{}' failed to upload.",
-                        attachment.name
+                    return Outgoing::Failed(t_with(
+                        "Attachment ''{name}'' failed to upload.",
+                        &[("name", &attachment.name)],
                     ));
                 }
             }
@@ -607,12 +614,7 @@ impl ComposerView {
             directories: folder,
             multiple: !folder,
             prompt: Some(
-                if folder {
-                    "Attach folder"
-                } else {
-                    "Attach files"
-                }
-                .into(),
+                if folder { "Attach folder".into() } else { t("Attach files").into() },
             ),
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -640,10 +642,10 @@ impl ComposerView {
         Popover::new("attach-menu")
             .appearance(false)
             .anchor(Anchor::BottomLeft)
-            .trigger(popup::trigger(button).tooltip("Attach files or a folder"))
+            .trigger(popup::trigger(button).tooltip(t("Attach files or a folder")))
             .content(move |_, _, cx| {
                 let popover = cx.entity();
-                let entry = |id: &'static str, icon: Lucide, label: &'static str, folder: bool| {
+                let entry = |id: &'static str, icon: Lucide, label: String, folder: bool| {
                     let view = view.clone();
                     let popover = popover.clone();
                     popup::item(id, cx)
@@ -660,8 +662,18 @@ impl ComposerView {
                         })
                 };
                 popup::menu(cx)
-                    .child(entry("attach-files", Lucide::File, "Files…", false))
-                    .child(entry("attach-folder", Lucide::Folder, "Folder…", true))
+                    .child(entry(
+                        "attach-files",
+                        Lucide::File,
+                        t_jsx_ctx("Files…", "attach menu item, opens a file picker"),
+                        false,
+                    ))
+                    .child(entry(
+                        "attach-folder",
+                        Lucide::Folder,
+                        t_jsx_ctx("Folder…", "attach menu item, opens a folder picker"),
+                        true,
+                    ))
             })
             .into_any_element()
     }
@@ -703,7 +715,7 @@ impl ComposerView {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let id = attachment.id;
-        let label = format!("Retry upload for {}: {reason}", attachment.name);
+        let label = format!("{}: {reason}", t_with("Retry upload for {name}", &[("name", &attachment.name)]));
         div()
             .id(("attachment-retry", id))
             .size(px(24.))
@@ -802,7 +814,7 @@ impl ComposerView {
                     .shadow_xs()
                     .cursor_pointer()
                     .hover(|b| b.bg(black().opacity(0.8)))
-                    .tooltip(tip(format!("Remove {}", attachment.name)))
+                    .tooltip(tip(t_with("Remove {name}", &[("name", &attachment.name)])))
                     .child(lucide(Lucide::X).size(px(14.)).text_color(white()))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.remove_attachment(id, window, cx)
@@ -855,7 +867,7 @@ impl ComposerView {
             })
             .child(
                 icon_button(("attachment-remove", id), Lucide::X, 24., 14., cx)
-                    .tooltip(tip(format!("Remove {}", attachment.name)))
+                    .tooltip(tip(t_with("Remove {name}", &[("name", &attachment.name)])))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.remove_attachment(id, window, cx)
                     })),

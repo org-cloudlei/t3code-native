@@ -3,6 +3,7 @@
 //! platform). The recording belongs to the draft that started it, not to whichever editor shows
 //! now; audio goes only to the destination chosen in Voice settings, bound to that consent.
 
+use crate::i18n::t;
 use super::capture::{Capture, CaptureEvent, OpenError};
 use super::consent::{Choice, Destination, Grants};
 use super::microphones::{self, Device};
@@ -408,7 +409,7 @@ impl VoiceSession {
         self.publish_activity(Activity::default(), cx);
         cx.notify();
         let Some(initiating) = self.read_draft(cx) else {
-            return self.fail("This draft is no longer available.", Some(ErrorAction::Retry), Some(ErrorCode::DraftUnavailable), cx);
+            return self.fail(t("This draft is no longer available."), Some(ErrorAction::Retry), Some(ErrorCode::DraftUnavailable), cx);
         };
         self.invalidate();
         let op = self.op;
@@ -433,7 +434,7 @@ impl VoiceSession {
             return;
         }
         let Some(plan) = self.plan(&target, cx) else {
-            return self.fail("Voice transcription is not available.", None, Some(ErrorCode::Unavailable), cx);
+            return self.fail(t("Voice transcription is not available."), None, Some(ErrorCode::Unavailable), cx);
         };
         let (controls, receiver) = async_channel::unbounded();
         self.controls = Some(controls);
@@ -672,7 +673,7 @@ enum Event {
 }
 
 fn prepare_failure(message: Option<String>) -> String {
-    message.unwrap_or_else(|| "Could not prepare voice transcription.".into())
+    message.unwrap_or_else(|| t("Could not prepare voice transcription."))
 }
 
 /// The destination's side of `createBrowserVoiceInputPlatform`'s `prepare`. `Err` carries the
@@ -688,7 +689,7 @@ async fn prepare(
 ) -> Result<Prepared, String> {
     if let Some((provider, model)) = cloud {
         if provider == CloudProvider::OpenRouter && model.is_none() {
-            return Err("Choose an OpenRouter model in Settings → Voice.".into());
+            return Err(t("Choose an OpenRouter model in Settings → Voice."));
         }
         let keys = wire::cloud_keys(&client).await.map_err(|_| prepare_failure(None))?;
         if keys.get(provider.id()).and_then(Value::as_bool) != Some(true) {
@@ -705,7 +706,7 @@ async fn prepare(
     let supported = match &status {
         SpeechStatus::Unsupported { reason } => return Err(prepare_failure(Some(reason.clone()))),
         SpeechStatus::Supported(supported) if supported.state == StatusState::MissingModel => {
-            return Err("Could not start voice input".into());
+            return Err(t("Could not start voice input"));
         }
         SpeechStatus::Supported(supported) => supported.clone(),
     };
@@ -844,8 +845,8 @@ async fn record(
                     return;
                 }
                 match error {
-                    OpenError::PermissionDenied => s.fail(MICROPHONE_PERMISSION_ERROR, Some(ErrorAction::Retry), Some(ErrorCode::MicrophoneBlocked), cx),
-                    _ => s.fail("Could not start voice recording.", Some(ErrorAction::Retry), Some(ErrorCode::StartFailed), cx),
+                    OpenError::PermissionDenied => s.fail(t(MICROPHONE_PERMISSION_ERROR), Some(ErrorAction::Retry), Some(ErrorCode::MicrophoneBlocked), cx),
+                    _ => s.fail(t("Could not start voice recording."), Some(ErrorAction::Retry), Some(ErrorCode::StartFailed), cx),
                 }
             });
             return;
@@ -859,7 +860,7 @@ async fn record(
         _ => {
             let _ = this.update(cx, |s, cx| {
                 if s.current(op) {
-                    s.fail("This draft is no longer available.", Some(ErrorAction::Retry), Some(ErrorCode::DraftUnavailable), cx);
+                    s.fail(t("This draft is no longer available."), Some(ErrorAction::Retry), Some(ErrorCode::DraftUnavailable), cx);
                 }
             });
             return;
@@ -899,10 +900,10 @@ async fn record(
             },
             Event::Capture(CaptureEvent::Limit) | Event::Control(Control::Stop) => break,
             Event::Capture(CaptureEvent::Disconnected) => {
-                return interrupt(&this, "The microphone disconnected.".into(), Some(ErrorCode::MicrophoneDisconnected), cx);
+                return interrupt(&this, t("The microphone disconnected."), Some(ErrorCode::MicrophoneDisconnected), cx);
             }
             Event::Capture(CaptureEvent::ProcessingFailed) => {
-                return interrupt(&this, "Microphone processing failed.".into(), Some(ErrorCode::MicrophoneFailed), cx);
+                return interrupt(&this, t("Microphone processing failed."), Some(ErrorCode::MicrophoneFailed), cx);
             }
             Event::Capture(_) => {}
             Event::Prepared(Ok(ready)) => {
@@ -958,7 +959,7 @@ async fn record(
     if !stopped {
         let _ = this.update(cx, |s, cx| {
             if s.current(op) {
-                s.fail("Could not finish voice recording.", Some(ErrorAction::Retry), Some(ErrorCode::FinishFailed), cx);
+                s.fail(t("Could not finish voice recording."), Some(ErrorAction::Retry), Some(ErrorCode::FinishFailed), cx);
             }
         });
         return;
@@ -1038,11 +1039,11 @@ async fn finish(
         });
     };
     if live.is_none() && pcm.is_empty() {
-        return fail(&this, "Could not finish voice recording.".into(), Some(ErrorCode::FinishFailed), cx);
+        return fail(&this, t("Could not finish voice recording."), Some(ErrorCode::FinishFailed), cx);
     }
     let Ok(busy) = this.read_with(cx, |s, _| s.transcribing.clone()) else { return };
     if busy.get() {
-        return fail(&this, "Voice transcription is still finishing. Try again shortly.".into(), Some(ErrorCode::StillTranscribing), cx);
+        return fail(&this, t("Voice transcription is still finishing. Try again shortly."), Some(ErrorCode::StillTranscribing), cx);
     }
     let Ok(consent) = this.read_with(cx, |s, _| s.consent.clone()) else { return };
     let transcript = match live {
@@ -1065,12 +1066,12 @@ async fn finish(
             }
             match result {
                 Some(Ok(text)) => text,
-                _ => return fail(&this, "Could not transcribe this recording.".into(), Some(ErrorCode::TranscriptionFailed), cx),
+                _ => return fail(&this, t("Could not transcribe this recording."), Some(ErrorCode::TranscriptionFailed), cx),
             }
         }
         None => {
             if !consent.load(Ordering::Acquire) {
-                return fail(&this, "Voice transcription was cancelled.".into(), None, cx);
+                return fail(&this, t("Voice transcription was cancelled."), None, cx);
             }
             busy.set(true);
             let guard = Busy(busy.clone());
@@ -1092,7 +1093,7 @@ async fn finish(
                 Ok(Ok(text)) => text,
                 Ok(Err(error)) => {
                     let message = error.cloud_message().unwrap_or_else(|| {
-                        "Voice transcription failed. Check the destination in Settings → Voice.".into()
+                        t("Voice transcription failed. Check the destination in Settings → Voice.")
                     });
                     let _ = this.update(cx, |s, cx| {
                         if s.current(op) {
@@ -1147,12 +1148,12 @@ async fn finish(
         }
         match resolve_commit(&captured, s.read_draft(cx).as_ref(), &transcript, &locale) {
             Commit::Stale => s.fail(
-                "The draft changed while voice input was running. The transcript was not added.",
+                t("The draft changed while voice input was running. The transcript was not added."),
                 Some(ErrorAction::Retry),
                 Some(ErrorCode::DraftChanged),
                 cx,
             ),
-            Commit::Empty => s.fail("No speech was detected.", Some(ErrorAction::Retry), Some(ErrorCode::NoSpeech), cx),
+            Commit::Empty => s.fail(t("No speech was detected."), Some(ErrorAction::Retry), Some(ErrorCode::NoSpeech), cx),
             Commit::Insert { text, cursor } => {
                 s.commit_draft(text, cursor, cx);
                 s.set_state(VoiceState::IDLE, cx);
@@ -1163,13 +1164,13 @@ async fn finish(
 
 /// `onPostProcessingError`.
 fn cleanup_failed(stores: &Stores, error: Option<String>, cx: &mut App) {
-    let added = "The original transcript was added.";
+    let added = t("The original transcript was added.");
     let description = match error {
         Some(detail) => format!("{detail} {added}"),
         None => added.to_owned(),
     };
     stores.show_toast(
-        crate::state::Toast::warning("Transcript cleanup failed").description(description),
+        crate::state::Toast::warning(t("Transcript cleanup failed")).description(description),
         cx,
     );
 }
@@ -1190,7 +1191,7 @@ impl VoiceSession {
         }
         let Some(client) = plan.client.clone() else {
             return Some(Box::pin(async {
-                Err(Some("The draft's environment is unavailable for transcript cleanup.".to_owned()))
+                Err(Some(t("The draft's environment is unavailable for transcript cleanup.").to_owned()))
             }));
         };
         let draft = wire::cleanup_context(&captured.text, captured.selection);

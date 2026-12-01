@@ -3,6 +3,7 @@
 //! (`BranchToolbarEnvModeSelector.tsx`), the card's run-context menu (`RunContextSelector`), and
 //! the `workspaceStrategy` a launch carries (`useComposerSend.ts`, `planComposerTurn`).
 
+use crate::i18n::t;
 use super::Chip;
 use crate::model::vcs::{EnvMode, VcsStatus};
 use crate::state::{Route, Stores};
@@ -215,18 +216,18 @@ pub fn draft_strategy(stores: &Stores, project_id: &str, cx: &App) -> Result<Val
 }
 
 /// `resolveCurrentWorkspaceLabel`.
-pub fn current_label(worktree: Option<&str>) -> &'static str {
+pub fn current_label(worktree: Option<&str>) -> String {
     if worktree.is_some() {
-        "Current worktree"
+        t("Current worktree")
     } else {
-        "Current checkout"
+        t("Current checkout")
     }
 }
 
 /// `resolveEnvModeLabel`.
-pub fn mode_label(mode: EnvMode, worktree: Option<&str>) -> &'static str {
+pub fn mode_label(mode: EnvMode, worktree: Option<&str>) -> String {
     match mode {
-        EnvMode::Worktree => "New worktree",
+        EnvMode::Worktree => t("New worktree"),
         EnvMode::Local => current_label(worktree),
     }
 }
@@ -244,7 +245,7 @@ pub fn mode_icon(mode: EnvMode, worktree: Option<&str>) -> Lucide {
 fn option_row(
     id: &'static str,
     icon: Lucide,
-    label: &'static str,
+    label: String,
     selected: bool,
     cx: &App,
 ) -> Stateful<Div> {
@@ -334,7 +335,7 @@ fn previous_row(branch: Option<String>, cx: &App) -> Stateful<Div> {
                 .child(
                     gpui_kit::component::v_flex()
                         .min_w_0()
-                        .child("Previous worktree")
+                        .child(crate::i18n::t_jsx("Previous worktree"))
                         .children(branch.map(|branch| {
                             div()
                                 .min_w_0()
@@ -372,7 +373,7 @@ fn workspace_options(
         .into_any_element()
     };
     let mut options = vec![
-        popup::label("Workspace", cx).into_any_element(),
+        popup::label(crate::i18n::t_jsx("Workspace"), cx).into_any_element(),
         pick("workspace-local", EnvMode::Local, cx),
         pick("workspace-worktree", EnvMode::Worktree, cx),
     ];
@@ -406,7 +407,7 @@ pub fn mode_select(stores: &Stores, project_id: &str, cx: &App) -> AnyElement {
     let label = mode_label(mode, worktree.as_deref());
     let trigger = super::chip("draft-workspace", cx)
         .child(lucide(mode_icon(mode, worktree.as_deref())).size_3())
-        .child(label);
+        .child(label.clone());
     let (stores, project_id) = (stores.clone(), project_id.to_owned());
     Popover::new("draft-workspace-menu")
         .appearance(false)
@@ -472,8 +473,8 @@ pub fn locked_label(worktree: Option<&str>, mode: EnvMode) -> String {
             .find(|part| !part.is_empty())
             .unwrap_or("Worktree")
             .to_owned(),
-        None if mode == EnvMode::Worktree => "New worktree".into(),
-        None => "Local checkout".into(),
+        None if mode == EnvMode::Worktree => t("New worktree"),
+        None => t("Local checkout"),
     }
 }
 

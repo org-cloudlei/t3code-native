@@ -220,8 +220,8 @@ pub fn render(
         let summary = summary(raw);
         let detail = match &summary {
             None => String::new(),
-            Some(s) if !s.is_repo => "Not a Git repository".into(),
-            Some(s) => s.branch.clone().unwrap_or_else(|| "Detached HEAD".into()),
+            Some(s) if !s.is_repo => crate::i18n::t("Not a Git repository"),
+            Some(s) => s.branch.clone().unwrap_or_else(|| crate::i18n::t("Detached HEAD")),
         };
         let counts = summary.as_ref().filter(|s| s.is_repo).map(|s| {
             h_flex()
@@ -337,9 +337,9 @@ pub fn render(
                 .on_click(move |_, _, cx| update(cx, &|s: &mut State| s.show_all = !s.show_all))
                 .child(
                     super::label(if state.show_all {
-                        "Show fewer".to_owned()
+                        crate::i18n::t("Show fewer")
                     } else {
-                        format!("Show {hidden} more")
+                        crate::i18n::t_with("Show {count} more", &[("count", &crate::i18n::number(hidden))])
                     })
                     .ml(px(26.)),
                 )

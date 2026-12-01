@@ -3,6 +3,7 @@
 //! chunks of at most a second with two awaiting acknowledgement, then `finish` once every chunk
 //! is acknowledged.
 
+use crate::i18n::t;
 use super::speech::{STREAM_MAX_CHUNK_BYTES, STREAM_MAX_QUEUED_BYTES, TranscriptionOptions};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -84,7 +85,7 @@ impl Protocol {
     }
 
     fn revoked(&mut self, out: &mut Vec<Out>) {
-        self.fail("Voice consent was revoked.", true, out);
+        self.fail(&t("Voice consent was revoked."), true, out);
     }
 
     fn pump(&mut self, can_send: bool, out: &mut Vec<Out>) {
@@ -128,9 +129,9 @@ impl Protocol {
         if !can_send {
             return self.revoked(out);
         }
-        let unexpected = "Unexpected speech stream response.";
+        let unexpected = &t("Unexpected speech stream response.");
         let Ok(message) = serde_json::from_str::<Value>(data) else {
-            return self.fail("Invalid speech stream response.", true, out);
+            return self.fail(&t("Invalid speech stream response."), true, out);
         };
         match message.get("type").and_then(Value::as_str) {
             Some("ready") => {
@@ -143,7 +144,7 @@ impl Protocol {
             }
             Some("update") => {
                 let Some(revision) = message.get("revision").and_then(Value::as_i64) else {
-                    return self.fail("Invalid speech stream response.", true, out);
+                    return self.fail(&t("Invalid speech stream response."), true, out);
                 };
                 if self.in_flight.is_empty() || revision < self.revision {
                     return self.fail(unexpected, true, out);
@@ -181,7 +182,7 @@ impl Protocol {
                 let text = message.get("message").and_then(Value::as_str).unwrap_or_default();
                 self.fail(text, true, out);
             }
-            _ => self.fail("Invalid speech stream response.", true, out),
+            _ => self.fail(&t("Invalid speech stream response."), true, out),
         }
     }
 
@@ -191,7 +192,7 @@ impl Protocol {
         }
         let bytes = super::speech::pcm_bytes(pcm);
         if self.queued_bytes + self.in_flight_bytes + bytes.len() > STREAM_MAX_QUEUED_BYTES {
-            return self.fail("Voice recordings are limited to five minutes.", true, out);
+            return self.fail(&t("Voice recordings are limited to five minutes."), true, out);
         }
         let mut offset = 0;
         while offset < bytes.len() {
@@ -279,7 +280,7 @@ pub(super) async fn drive(
             connected = &mut connect => match connected {
                 Ok((socket, _)) => break Some(socket),
                 Err(_) => {
-                    protocol.fail("Could not connect to live transcription.", true, &mut out);
+                    protocol.fail(&t("Could not connect to live transcription."), true, &mut out);
                     break None;
                 }
             },
@@ -287,12 +288,12 @@ pub(super) async fn drive(
                 Ok(Input::Feed(pcm)) => protocol.feed(&pcm, can_send(), &mut out),
                 Ok(Input::Finish) => protocol.finish(can_send(), &mut out),
                 Ok(Input::Cancel) | Err(_) => {
-                    protocol.fail("Voice transcription was cancelled.", false, &mut out);
+                    protocol.fail(&t("Voice transcription was cancelled."), false, &mut out);
                     break None;
                 }
             },
             _ = &mut deadline, if armed => {
-                protocol.fail("Live transcription stopped responding.", true, &mut out);
+                protocol.fail(&t("Live transcription stopped responding."), true, &mut out);
                 break None;
             }
         }
@@ -311,12 +312,12 @@ pub(super) async fn drive(
             match item {
                 Out::Binary(bytes) => {
                     if sink.send(Message::binary(bytes)).await.is_err() {
-                        protocol.fail("Could not send microphone audio.", true, &mut out);
+                        protocol.fail(&t("Could not send microphone audio."), true, &mut out);
                     }
                 }
                 Out::Text(text) => {
                     if sink.send(Message::text(text)).await.is_err() {
-                        protocol.fail("Could not send microphone audio.", true, &mut out);
+                        protocol.fail(&t("Could not send microphone audio."), true, &mut out);
                     }
                 }
                 Out::Close => {
@@ -335,19 +336,19 @@ pub(super) async fn drive(
             message = stream.next() => match message {
                 Some(Ok(Message::Text(text))) => protocol.message(text.as_str(), can_send(), &mut out),
                 Some(Ok(Message::Close(_))) | None => protocol.fail(
-                    "The voice connection closed. Please record again.",
+                    &t("The voice connection closed. Please record again."),
                     true,
                     &mut out,
                 ),
                 Some(Ok(_)) => {}
-                Some(Err(_)) => protocol.fail("Could not connect to live transcription.", true, &mut out),
+                Some(Err(_)) => protocol.fail(&t("Could not connect to live transcription."), true, &mut out),
             },
             message = input.recv() => match message {
                 Ok(Input::Feed(pcm)) => protocol.feed(&pcm, can_send(), &mut out),
                 Ok(Input::Finish) => protocol.finish(can_send(), &mut out),
-                Ok(Input::Cancel) | Err(_) => protocol.fail("Voice transcription was cancelled.", false, &mut out),
+                Ok(Input::Cancel) | Err(_) => protocol.fail(&t("Voice transcription was cancelled."), false, &mut out),
             },
-            _ = &mut deadline, if armed => protocol.fail("Live transcription stopped responding.", true, &mut out),
+            _ = &mut deadline, if armed => protocol.fail(&t("Live transcription stopped responding."), true, &mut out),
         }
     }
 }

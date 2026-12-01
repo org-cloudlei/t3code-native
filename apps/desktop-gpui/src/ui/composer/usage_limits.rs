@@ -3,6 +3,7 @@
 
 use super::ComposerView;
 use super::notices::{self, Notice};
+use crate::i18n::{t, t_with};
 use crate::model::usage::LimitWindow;
 use crate::model::usage_limits::{self as limits, Account, Report};
 use crate::state::{Route, ToastKind};
@@ -101,7 +102,7 @@ impl ComposerView {
         self.usage_panel = None;
         self.stores.toast(
             ToastKind::Info,
-            "Usage limits are unavailable for this provider",
+            t("Usage limits are unavailable for this provider"),
             None,
             Some(5),
             cx,
@@ -132,18 +133,17 @@ impl ComposerView {
         let summary = match report.accounts.as_slice() {
             [account] => account_summary(account),
             accounts if accounts.len() == 1 => String::new(),
-            accounts => format!(
-                "{} {}",
-                accounts.len(),
-                if accounts.len() == 1 { "account" } else { "accounts" }
+            accounts => t_with(
+                "{count, plural, one {{count} account} other {{count} accounts}}",
+                &[("count", &crate::i18n::number(accounts.len()))],
             ),
         };
         let body = usage_body(&report, cx);
         Some(
-            Notice::new("usage-limits", notices::glyph(Lucide::Gauge, cx), "Usage limits")
+            Notice::new("usage-limits", notices::glyph(Lucide::Gauge, cx), t("Usage limits"))
                 .describe(summary)
                 .dismiss(
-                    "Dismiss usage limits",
+                    t("Dismiss usage limits"),
                     cx.listener(|this, _, _, cx| {
                         this.usage_panel = None;
                         cx.notify();
@@ -223,7 +223,7 @@ fn usage_body(report: &Report, cx: &App) -> AnyElement {
                     .text_color(foreground)
                     .cursor_pointer()
                     .hover(|d| d.underline())
-                    .child("Manage usage")
+                    .child(crate::i18n::t_jsx("Manage usage"))
                     .on_click(move |_, _, cx| cx.open_url(&url)),
             );
         }
@@ -256,24 +256,28 @@ fn limit_windows(account: &Account, now: i64, cx: &App) -> AnyElement {
         let remaining = window.remaining();
         let time_left = window.pace_remaining(now);
         let resets = window.resets_in(now);
-        let summary = match (&resets, time_left) {
-            (Some(r), Some(t)) => {
-                format!("{}: {remaining}% left, {t}% of the window left, {r}", window.label)
+        let (label, remaining_text) = (window.label.as_str(), remaining.to_string());
+        let summary = match (&resets, time_left.map(|left| left.to_string())) {
+            (Some(resets), Some(left)) => t_with(
+                "{label}: {remaining}% left, {timeLeft}% of the window left, {resetsIn}",
+                &[("label", label), ("remaining", &remaining_text), ("timeLeft", &left), ("resetsIn", resets)],
+            ),
+            (Some(resets), None) => t_with(
+                "{label}: {remaining}% left, {resetsIn}",
+                &[("label", label), ("remaining", &remaining_text), ("resetsIn", resets)],
+            ),
+            (None, Some(left)) => t_with(
+                "{label}: {remaining}% left, {timeLeft}% of the window left",
+                &[("label", label), ("remaining", &remaining_text), ("timeLeft", &left)],
+            ),
+            (None, None) => {
+                t_with("{label}: {remaining}% left", &[("label", label), ("remaining", &remaining_text)])
             }
-            (Some(r), None) => format!("{}: {remaining}% left, {r}", window.label),
-            (None, Some(t)) => format!("{}: {remaining}% left, {t}% of the window left", window.label),
-            (None, None) => format!("{}: {remaining}% left", window.label),
         };
         let pace = window.pace(now).map(|p| match p {
-            "ahead" => (
-                Lucide::TrendingUp,
-                "Ahead of pace: spending faster than the window elapses",
-            ),
-            "under" => (
-                Lucide::TrendingDown,
-                "Under pace: headroom left for the rest of the window",
-            ),
-            _ => (Lucide::Gauge, "On pace with the window"),
+            "ahead" => (Lucide::TrendingUp, t("Ahead of pace: spending faster than the window elapses")),
+            "under" => (Lucide::TrendingDown, t("Under pace: headroom left for the rest of the window")),
+            _ => (Lucide::Gauge, t("On pace with the window")),
         });
         let id = format!("{}-{}", account.id, window.id);
         let bar = div()
@@ -341,7 +345,7 @@ fn limit_windows(account: &Account, now: i64, cx: &App) -> AnyElement {
                         .flex_none()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.foreground)
-                        .child(format!("{remaining}% left")),
+                        .child(t_with("{remaining}% left", &[("remaining", &remaining.to_string())])),
                 ),
         );
         bars = bars.child(bar);

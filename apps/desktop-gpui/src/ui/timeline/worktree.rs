@@ -2,9 +2,11 @@
 //! `subscribeWorktreeSetup`, with the setup script's last lines and Cancel while it runs.
 
 use super::{Ctx, Size, button, work_log_row};
+use crate::i18n::t;
 use crate::model::timeline::{format_duration, now_ms};
 use crate::model::timestamp_ms;
 use crate::theme;
+use crate::i18n::{t_jsx, t_jsx_ctx};
 use crate::ui::dialog::Variant;
 use crate::ui::widgets::{Typography, lucide};
 use gpui_kit::assets::IconName as Lucide;
@@ -43,23 +45,24 @@ pub fn visible(snapshot: &Value, any_run_started: bool, follow_up_sent: bool) ->
     }
 }
 
-fn header_label(snapshot: &Value) -> &'static str {
+fn header_label(snapshot: &Value) -> String {
     match text(snapshot, "phase") {
-        Some("running") => "Setting up worktree…",
-        Some("done") if any_failed(snapshot) => "Worktree ready, setup script failed",
-        Some("done") => "Worktree ready",
-        Some("failed") => "Worktree setup failed",
-        _ => "Worktree setup cancelled",
+        Some("running") => t("Setting up worktree…"),
+        Some("done") if any_failed(snapshot) => t("Worktree ready, setup script failed"),
+        Some("done") => t("Worktree ready"),
+        Some("failed") => t("Worktree setup failed"),
+        _ => t("Worktree setup cancelled"),
     }
 }
 
-fn stage_label(id: &str) -> &'static str {
+/// `worktreeSetupStageLabel`.
+fn stage_label(id: &str) -> String {
     match id {
-        "fetch" => "Fetch base branch",
-        "checkout" => "Check out files",
-        "submodules" => "Init submodules",
-        "setup-script" => "Run setup script",
-        _ => "Start agent",
+        "fetch" => t("Fetch base branch"),
+        "checkout" => t("Check out files"),
+        "submodules" => t("Init submodules"),
+        "setup-script" => t("Run setup script"),
+        _ => t("Start agent"),
     }
 }
 
@@ -164,11 +167,14 @@ pub fn render(ctx: &Ctx, snapshot: &Value, embedded: bool, details_open: bool, c
             let status = text(&stage, "status").unwrap_or("pending");
             let label = match (id, script) {
                 ("setup-script", Some(name)) => name.to_owned(),
-                _ => stage_label(id).to_owned(),
+                _ => stage_label(id),
             };
             let trailing = match status {
                 "pending" => None,
-                "skipped" => Some(text(&stage, "detail").unwrap_or("skipped").to_owned()),
+                "skipped" => Some(text(&stage, "detail").map_or_else(
+                    || crate::i18n::t_ctx("skipped", "worktree setup stage status"),
+                    str::to_owned,
+                )),
                 "running" if id == "checkout" => stage
                     .get("percent")
                     .and_then(Value::as_i64)
@@ -255,7 +261,7 @@ pub fn render(ctx: &Ctx, snapshot: &Value, embedded: bool, details_open: bool, c
         button(
             "worktree-details",
             Some(if details_open { Lucide::ChevronDown } else { Lucide::ChevronRight }),
-            "Details",
+            t_jsx("Details"),
             Variant::GhostMuted,
             Size::Xs,
             true,
@@ -270,12 +276,12 @@ pub fn render(ctx: &Ctx, snapshot: &Value, embedded: bool, details_open: bool, c
     };
     let cancel = (running && !embedded).then(|| {
         let (stores, thread) = (ctx.stores.clone(), text(snapshot, "threadId").unwrap_or(&ctx.thread_id).to_owned());
-        button("worktree-cancel", Some(Lucide::X), "Cancel", Variant::GhostMuted, Size::Xs, true, cx)
+        button("worktree-cancel", Some(Lucide::X), t_jsx("Cancel"), Variant::GhostMuted, Size::Xs, true, cx)
             .on_click(move |_, _, _| stores.client.call("worktreeSetup.cancel", json!({"threadId": thread})))
     });
     card = card.child(h_flex().mt_0p5().ml(px(25.)).flex_wrap().gap_0p5().child(toggle).children(cancel));
     if details_open {
-        let row = |label: &'static str, value: Option<&str>| {
+        let row = |label: String, value: Option<&str>| {
             value.map(|value| {
                 h_flex()
                     .gap_3()
@@ -297,10 +303,13 @@ pub fn render(ctx: &Ctx, snapshot: &Value, embedded: bool, details_open: bool, c
                 .gap_0p5()
                 .tw_xs()
                 .text_color(theme.muted_foreground)
-                .children(row("Branch", text(snapshot, "branch")))
-                .children(row("Base", text(snapshot, "baseRef")))
-                .children(row("Path", text(snapshot, "worktreePath")))
-                .children(row("Setup", snapshot.pointer("/setupScript/command").and_then(Value::as_str))),
+                .children(row(t_jsx("Branch"), text(snapshot, "branch")))
+                .children(row(t_jsx_ctx("Base", "git base branch"), text(snapshot, "baseRef")))
+                .children(row(t_jsx("Path"), text(snapshot, "worktreePath")))
+                .children(row(
+                    t_jsx_ctx("Setup", "setup script"),
+                    snapshot.pointer("/setupScript/command").and_then(Value::as_str),
+                )),
         );
     }
     card.into_any_element()

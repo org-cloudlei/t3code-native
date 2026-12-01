@@ -26,6 +26,7 @@ mod voice_setup;
 use super::model_picker;
 use super::widgets::{icon_button, lucide, tip};
 use crate::commands::{self, DispatchMode};
+use crate::i18n::{t, t_ctx, t_with};
 use crate::state::{Route, Stores, ThreadStore};
 use crate::theme;
 use gpui_kit::assets::IconName as Lucide;
@@ -341,7 +342,7 @@ impl ComposerView {
     /// `queuedRunEditBlockedReason`: an open question holds the composer.
     pub fn queued_edit_blocked(&self, cx: &App) -> Option<&'static str> {
         self.has_question(cx)
-            .then_some("Answer the open question before editing a queued message.")
+            .then_some("Answer the question to edit queued messages")
     }
 
     /// `beginEdit`: the queued message's text in the composer, the draft set aside.
@@ -416,7 +417,7 @@ impl ComposerView {
             if let Ok(Err(error)) = reply.recv().await {
                 cx.update(|cx| {
                     stores.show_toast(
-                        crate::state::Toast::error("Could not update queued message")
+                        crate::state::Toast::error(t("Could not save the edited queued message."))
                             .error_description(crate::model::vcs::error_message(&error)),
                         cx,
                     )
@@ -1040,7 +1041,7 @@ impl ComposerView {
             match side_reason {
                 Some(reason) => self.stores.toast(
                     crate::state::ToastKind::Warning,
-                    "Side chat not started",
+                    t("Side chat not started"),
                     Some(reason.into()),
                     Some(5),
                     cx,
@@ -1097,7 +1098,7 @@ impl ComposerView {
             .filter(|a| a.supports_feedback() && a.is_live())
         {
             if !attachments.is_empty() || context.is_some() {
-                stores.notify_error("Send approval feedback without attachments or added context.", cx);
+                stores.notify_error(t("Send approval feedback without attachments or added context."), cx);
                 return;
             }
             stores.dispatch(commands::decline_with_feedback(thread_id, &first.id, text.trim()));
@@ -1206,7 +1207,7 @@ impl ComposerView {
                         super::worktree_approval::Outcome::Proceed => {
                             if this.input.read(cx).value().as_ref() != before {
                                 this.stores.notify_error(
-                                    "Draft changed while preparing this message. Review it and send again.",
+                                    t("Draft changed while preparing this message. Review it and send again."),
                                     cx,
                                 );
                             } else {
@@ -1234,19 +1235,19 @@ impl ComposerView {
     ) {
         let Some(project_id) = self.draft_project(cx) else {
             self.stores
-                .notify_error("Add a project to start your first thread.", cx);
+                .notify_error(t("Add a project to start your first thread."), cx);
             return;
         };
         let Some(model) = self.model_selection(cx) else {
             self.stores
-                .notify_error("No provider is available. Set one up in Settings.", cx);
+                .notify_error(t("No provider available"), cx);
             return;
         };
         let runtime_mode = self.runtime_mode(cx);
         let strategy = match super::details::workspace::draft_strategy(&self.stores, &project_id, cx) {
             Ok(strategy) => strategy,
             Err(error) => {
-                self.stores.notify_error(error, cx);
+                self.stores.notify_error(t(error), cx);
                 return;
             }
         };
@@ -1288,9 +1289,9 @@ impl ComposerView {
                         if background {
                             // `Started in background`: the draft stays for the next thread.
                             let stores = this.stores.clone();
-                            let toast = crate::state::Toast::success("Started in background")
+                            let toast = crate::state::Toast::success(t("Started in background"))
                                 .timeout(std::time::Duration::from_secs(5))
-                                .action("Open", move |_, _, cx| {
+                                .action(t_ctx("Open", "verb, opens the background thread"), move |_, _, cx| {
                                     stores.navigate(Route::Thread(id.clone()), cx)
                                 });
                             this.stores.show_toast(toast, cx);
@@ -1301,13 +1302,13 @@ impl ComposerView {
                     other => {
                         let message = match other {
                             Ok(Err(error)) => error,
-                            _ => "Connection lost".into(),
+                            _ => t("Failed to send message."),
                         };
                         // Give the draft back so nothing typed or attached is lost.
                         this.set_prompt(text.clone(), window, cx);
                         this.restore_attachments(key.clone(), staged);
                         this.stores.show_toast(
-                            crate::state::Toast::error("Could not start thread")
+                            crate::state::Toast::error(t("Could not start thread"))
                                 .error_description(message),
                             cx,
                         );
@@ -1689,9 +1690,9 @@ impl ComposerView {
             .cursor_pointer()
             .hover(|r| r.bg(gpui_kit::black().opacity(0.05)))
             .tooltip(tip(if collapsed {
-                "Show the question and its options"
+                t("Show the question and its options")
             } else {
-                "Hide the question and its options"
+                t("Hide the question and its options")
             }))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.question_collapsed = !this.question_collapsed;
@@ -1755,7 +1756,7 @@ impl ComposerView {
                     .when(dismissable, |h| {
                         h.child(
                             icon_button("question-dismiss", Lucide::X, 24., 14., cx)
-                                .tooltip(tip("Dismiss question without answering"))
+                                .tooltip(tip(t("Dismiss question without answering")))
                                 .on_click(move |_, _, cx| {
                                     cx.stop_propagation();
                                     if let Route::Thread(thread_id) = &route {
@@ -1876,9 +1877,9 @@ impl ComposerView {
                     .hover(move |b| b.bg(destructive))
             })
             .tooltip(tip(if self.stop_pending {
-                "Stopping…"
+                t("Stopping…")
             } else {
-                "Interrupt"
+                t_ctx("Interrupt", "verb, stops the running agent")
             }))
             .child(div().size(px(8.)).rounded(px(1.5)).bg(glyph))
             .on_click(cx.listener(|this, _, _, cx| {
@@ -1910,11 +1911,11 @@ impl ComposerView {
             let questions = self.question_state(cx).map(|(_, q, _)| q.len()).unwrap_or(0);
             let last = self.question_index + 1 >= questions;
             let label = if self.sending {
-                "Submitting..."
+                t("Submitting...")
             } else if last {
-                "Submit"
+                t_ctx("Submit", "verb, submits answers")
             } else {
-                "Next"
+                t_ctx("Next", "button that goes to the next question")
             };
             let enabled = !self.sending && !voice_preparing && (voice_active || self.question_answered(cx));
             let hover = theme.background.blend(theme.primary.opacity(0.9));
@@ -2010,22 +2011,22 @@ impl ComposerView {
         let steer_default = self.approval(cx).is_some() || self.stores.prefs.read(cx).prefs.steers();
         let editing = self.editing_queued_run().is_some();
         let (icon, label) = if editing {
-            (Lucide::Check, "Update queued message")
+            (Lucide::Check, t("Update queued message"))
         } else if !running {
-            (Lucide::ArrowUp, "Submit message")
+            (Lucide::ArrowUp, t("Submit message"))
         } else if steer_default {
-            (Lucide::CornerUpRight, "Steer message")
+            (Lucide::CornerUpRight, t("Steer message"))
         } else {
-            (Lucide::ListPlus, "Queue message")
+            (Lucide::ListPlus, t("Queue message"))
         };
         let tooltip: SharedString = if voice_preparing {
-            "Preparing voice input".into()
+            t("Preparing voice input").into()
         } else if resume {
-            "Resume thread".into()
+            t("Resume thread").into()
         } else if held {
-            "Sending when ready".into()
+            t("Sending when ready").into()
         } else if self.sending {
-            "Submitting message".into()
+            t("Submitting message").into()
         } else if running && !editing {
             // `dispatchTooltip`: the click, the modifier-click and `composer.sendAlternate`.
             let modifier = if super::keys::MAC { "⌘" } else { "Ctrl" };
@@ -2041,13 +2042,20 @@ impl ComposerView {
                     super::keys::composer_requires_modifier(send.as_str(), &prompt),
                 );
             let alternate = super::keys::label_in("composer.sendAlternate", context, cx);
-            let (click, other) = if steer_default { ("steer", "queue") } else { ("queue", "steer") };
-            match alternate {
-                Some(shortcut) => {
-                    format!("Click to {click}, {modifier}-click or {shortcut} to {other}").into()
-                }
-                None => format!("Click to {click}, {modifier}-click to {other}").into(),
+            let modifier = ("modifier", modifier);
+            match (alternate, steer_default) {
+                (Some(shortcut), true) => t_with(
+                    "Click to steer, {modifier}-click or {shortcut} to queue",
+                    &[modifier, ("shortcut", &shortcut)],
+                ),
+                (Some(shortcut), false) => t_with(
+                    "Click to queue, {modifier}-click or {shortcut} to steer",
+                    &[modifier, ("shortcut", &shortcut)],
+                ),
+                (None, true) => t_with("Click to steer, {modifier}-click to queue", &[modifier]),
+                (None, false) => t_with("Click to queue, {modifier}-click to steer", &[modifier]),
             }
+            .into()
         } else {
             label.into()
         };
@@ -2161,9 +2169,9 @@ impl Render for ComposerView {
                 .read(cx)
                 .shell
                 .thread(&id)
-                .map(|t| format!("Message {}", t.title).into())
-                .unwrap_or_else(|| "Message".into()),
-            _ => "Message".into(),
+                .map(|thread| t_with("Message {title}", &[("title", &thread.title)]).into())
+                .unwrap_or_else(|| t_ctx("Message", "noun, label of the message input").into()),
+            _ => t_ctx("Message", "noun, label of the message input").into(),
         };
         // `ComposerBannerStack`: an open question keeps only the machine's own trouble beside it.
         let mut shelf: Vec<notices::Notice> = [

@@ -3,6 +3,7 @@
 //! were when older ones arrive above them, and paging toward what find and citations name.
 
 use super::{ChatView, RevealKey, entry_id};
+use crate::i18n::t;
 use crate::model::thread::ThreadDetail;
 use crate::model::timeline::Row;
 use crate::state::LoadEarlier;
@@ -205,9 +206,9 @@ impl ChatView {
                         .hover(move |s| s.text_color(foreground))
                         .child(line())
                         .child(div().flex_none().child(if loading {
-                            "Loading earlier turns…"
+                            t("Loading earlier turns…")
                         } else {
-                            "Load earlier turns"
+                            t("Load earlier turns")
                         }))
                         .child(line())
                         .when(!loading, |button| {
@@ -302,7 +303,7 @@ impl ChatView {
             return true;
         }
         let failed = |stores: &crate::state::Stores, title: &str, description: &str, cx: &mut App| {
-            stores.show_toast(crate::state::Toast::warning(title.to_owned()).description(description.to_owned()), cx);
+            stores.show_toast(crate::state::Toast::warning(t(title)).description(t(description)), cx);
         };
         if !detail.history.has_more {
             self.cite.cancel_reveal();
@@ -347,7 +348,7 @@ impl ChatView {
                     this.cite.cancel_reveal();
                     this.paging.cite = None;
                     this.stores.show_toast(
-                        crate::state::Toast::warning(title.to_owned()).description(description.to_owned()),
+                        crate::state::Toast::warning(t(title)).description(t(description)),
                         cx,
                     );
                 }

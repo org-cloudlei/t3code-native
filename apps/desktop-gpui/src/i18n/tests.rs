@@ -125,6 +125,10 @@ fn translates_from_the_web_catalogs() {
     assert_eq!(t("Thread on {machine}"), "Thread on {machine}");
     assert_eq!(t_text("Copy <Branch>PR</Branch> number", &[], Some("mr")), "Copy MR number");
     assert_eq!(t_text("Not a catalog message", &[], None), "Not a catalog message");
+    assert_eq!(super::t_fill("Working for <WorkingTimer/>", &[("WorkingTimer", "5s")]), "Working for 5s");
+    set_locale("de");
+    assert_eq!(super::t_fill("Working for <WorkingTimer/>", &[("WorkingTimer", "5s")]), "Arbeitet seit 5s");
+    set_locale("en");
 }
 
 /// Every literal handed to the lookups is a message the web's catalog has, so a call site that
@@ -155,7 +159,7 @@ fn every_call_site_names_a_catalog_message() {
             let text = std::fs::read_to_string(&path).unwrap_or_default();
             for call in calls(&text) {
                 let found = match call.function {
-                    "t_parts" | "t_text" => rich.contains(&call.source),
+                    "t_parts" | "t_text" | "t_fill" => rich.contains(&call.source),
                     "t_jsx" | "t_jsx_ctx" => english
                         .get(&gt_hash(&call.source, call.context.as_deref(), "JSX"))
                         .is_some_and(|v| super::plain_text(v).is_some()),
@@ -179,7 +183,7 @@ struct Call {
 /// `t("…")`, `t_with("…"`, `t_ctx("…", "…")`, `t_ctx_with(…)`, `t_parts("…")` and `t_text("…"`
 /// calls whose message is a string literal.
 fn calls(text: &str) -> Vec<Call> {
-    const FUNCTIONS: [&str; 8] = ["t_ctx_with", "t_jsx_ctx", "t_parts", "t_with", "t_text", "t_jsx", "t_ctx", "t"];
+    const FUNCTIONS: [&str; 9] = ["t_ctx_with", "t_jsx_ctx", "t_parts", "t_with", "t_text", "t_fill", "t_jsx", "t_ctx", "t"];
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;

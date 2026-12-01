@@ -373,7 +373,7 @@ impl ComposerView {
             return Shown {
                 items: Vec::new(),
                 loading: false,
-                empty: "Pull requests are not available for this project.".into(),
+                empty: crate::i18n::t("Pull requests are not available for this project."),
             };
         };
         let numeric = query.chars().all(|c| c.is_ascii_digit());
@@ -449,11 +449,11 @@ impl ComposerView {
             Ok(result) => result.errors.iter().any(|e| e.project_id == project_id),
         });
         let empty = if failed {
-            "Pull requests could not be read for this project.".to_owned()
+            crate::i18n::t("Pull requests could not be read for this project.")
         } else if !query.is_empty() {
             crate::i18n::t_with("No pull request matches {query}.", &[("query", &query)])
         } else {
-            "No pull requests found in this repository.".to_owned()
+            crate::i18n::t("No pull requests found in this repository.")
         };
         Shown {
             items: matches

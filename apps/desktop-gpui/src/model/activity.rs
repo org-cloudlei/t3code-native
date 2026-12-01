@@ -4,6 +4,7 @@
 
 use super::thread::{Run, ThreadDetail, TurnItem};
 use super::timestamp_ms;
+use crate::i18n::{self, t, t_ctx, t_ctx_with, t_with};
 use serde_json::Value;
 
 fn str_of<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
@@ -81,23 +82,37 @@ fn kind_order(kind: &str) -> usize {
     }
 }
 
+/// `BACKGROUND_WORK_KINDS[kind].singular`.
 pub fn kind_singular(kind: &str) -> String {
     match kind {
-        "subagent" => "subagent".into(),
-        "command" => "command".into(),
-        "monitor" => "monitor".into(),
-        "background_task" => "background task".into(),
+        "subagent" => t("subagent"),
+        "command" => t("command"),
+        "monitor" => t("monitor"),
+        "background_task" => t("background task"),
+        other => other.replace('_', " "),
+    }
+}
+
+/// `BackgroundWorkDetails`' `kindLabel`, which titles a task with no description.
+pub fn kind_title(kind: &str) -> String {
+    const KIND: &str = "kind of background work";
+    match kind {
+        "subagent" => t_ctx("subagent", KIND),
+        "command" => t_ctx("command", KIND),
+        "monitor" => t_ctx("monitor", KIND),
+        "background_task" => t_ctx("background task", KIND),
         other => other.replace('_', " "),
     }
 }
 
 fn kind_count(kind: &str, count: usize) -> String {
-    let noun = kind_singular(kind);
-    if count == 1 {
-        format!("1 {noun}")
-    } else {
-        format!("{count} {noun}s")
-    }
+    let source = match kind {
+        "subagent" => "{count, plural, one {{count} subagent} other {{count} subagents}}",
+        "command" => "{count, plural, one {{count} command} other {{count} commands}}",
+        "monitor" => "{count, plural, one {{count} monitor} other {{count} monitors}}",
+        _ => "{count, plural, one {{count} background task} other {{count} background tasks}}",
+    };
+    t_with(source, &[("count", &i18n::number(count))])
 }
 
 /// `commandDisplayText`: a command's first line, unwrapped from a shell's `-lc '…'`.
@@ -163,22 +178,18 @@ pub fn background_work(tasks: &[Task]) -> Option<BackgroundWork> {
     if let [only] = items.as_slice() {
         let named = only.label != kind_singular(&only.kind);
         let title = if named {
-            if waiting {
-                format!("Waiting · {}", only.label)
-            } else {
-                format!("Running · {}", only.label)
-            }
+            let label = [("label", only.label.as_str())];
+            if waiting { t_with("Waiting · {label}", &label) } else { t_with("Running · {label}", &label) }
         } else {
-            let noun = match only.kind.as_str() {
-                "subagent" => "a subagent",
-                "command" => "a command",
-                "monitor" => "a monitor",
-                _ => "a background task",
-            };
-            if waiting {
-                format!("Waiting on {noun}")
-            } else {
-                format!("Running {noun}")
+            match (only.kind.as_str(), waiting) {
+                ("subagent", true) => t("Waiting on a subagent"),
+                ("subagent", false) => t("Running a subagent"),
+                ("command", true) => t("Waiting on a command"),
+                ("command", false) => t("Running a command"),
+                ("monitor", true) => t("Waiting on a monitor"),
+                ("monitor", false) => t("Running a monitor"),
+                (_, true) => t("Waiting on a background task"),
+                (_, false) => t("Running a background task"),
             }
         };
         return Some(BackgroundWork {
@@ -198,14 +209,11 @@ pub fn background_work(tasks: &[Task]) -> Option<BackgroundWork> {
     let groups = match parts.as_slice() {
         [] => String::new(),
         [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+        [rest @ .., last] => t_with("{items} and {last}", &[("items", &rest.join(", ")), ("last", last)]),
     };
+    let groups = [("groups", groups.as_str())];
     Some(BackgroundWork {
-        title: if waiting {
-            format!("Waiting on {groups}")
-        } else {
-            format!("Running {groups}")
-        },
+        title: if waiting { t_with("Waiting on {groups}", &groups) } else { t_with("Running {groups}", &groups) },
         items,
         waiting,
     })
@@ -239,34 +247,36 @@ pub fn goal(goal: &Value, working: bool) -> Option<Goal> {
     let mut usage = Vec::new();
     if let Some(used) = goal.get("tokensUsed").and_then(Value::as_u64).filter(|u| *u > 0) {
         usage.push(match goal.get("tokenBudget").and_then(Value::as_u64) {
-            Some(budget) => format!("{} / {} tokens", goal_tokens(used), goal_tokens(budget)),
-            None => format!("{} tokens", goal_tokens(used)),
+            Some(budget) => t_with(
+                "{used} / {budget} tokens",
+                &[("used", &goal_tokens(used)), ("budget", &goal_tokens(budget))],
+            ),
+            None => t_with("{used} tokens", &[("used", &goal_tokens(used))]),
         });
     }
     if let Some(seconds) = goal.get("timeUsedSeconds").and_then(Value::as_i64).filter(|s| *s >= 60) {
         usage.push(super::timeline::format_duration(seconds * 1_000));
     }
     if let Some(checks) = goal.get("checks").and_then(Value::as_u64).filter(|c| *c > 0) {
-        usage.push(if checks == 1 {
-            "1 check".into()
-        } else {
-            format!("{checks} checks")
-        });
+        usage.push(t_with(
+            "{count, plural, one {{count} check} other {{count} checks}}",
+            &[("count", &i18n::number(checks))],
+        ));
     }
     let title = if status == "active" && !working {
-        "Goal set"
+        t("Goal set")
     } else {
         match status {
-            "paused" => "Goal paused",
-            "blocked" => "Goal blocked",
-            "usage_limited" => "Goal hit a usage limit",
-            "budget_limited" => "Goal reached its token budget",
-            "complete" => "Goal complete",
-            _ => "Pursuing goal",
+            "paused" => t("Goal paused"),
+            "blocked" => t("Goal blocked"),
+            "usage_limited" => t("Goal hit a usage limit"),
+            "budget_limited" => t("Goal reached its token budget"),
+            "complete" => t("Goal complete"),
+            _ => t("Pursuing goal"),
         }
     };
     Some(Goal {
-        title: title.into(),
+        title,
         objective,
         usage: (!usage.is_empty()).then(|| usage.join(" · ")),
         can_resume: status != "active" && status != "complete",
@@ -284,25 +294,30 @@ pub fn snooze_wake_label(until: &str, now_ms: i64) -> String {
     if indefinite_snooze(until) {
         return "∞".into();
     }
+    let now = || t_ctx("now", "a snoozed thread wakes now");
     let Some(wake) = timestamp_ms(Some(until)) else {
-        return "now".into();
+        return now();
     };
     if wake <= now_ms {
-        return "now".into();
+        return now();
     }
     let minutes = (wake.div_euclid(60_000) - now_ms.div_euclid(60_000)).max(1);
     if minutes < 60 {
-        format!("{minutes}m")
+        t_with("{minutes}m", &[("minutes", &minutes.to_string())])
     } else if minutes < 24 * 60 {
-        format!("{}h", (minutes as f64 / 60.).ceil() as i64)
+        t_with("{hours}h", &[("hours", &((minutes as f64 / 60.).ceil() as i64).to_string())])
     } else {
-        format!("{}d", (minutes as f64 / (24. * 60.)).ceil() as i64)
+        t_with("{days}d", &[("days", &((minutes as f64 / (24. * 60.)).ceil() as i64).to_string())])
     }
 }
 
 /// `runStopReasonLabel`: the two reasons T3 Code writes, else the agent's own words.
 pub fn stop_reason_label(reason: &str) -> String {
-    reason.to_owned()
+    match reason {
+        "Stopped by user" => t("Stopped by user"),
+        "Stopped by the provider" => t("Stopped by the provider"),
+        _ => reason.to_owned(),
+    }
 }
 
 /// `formatSubagentDisplayTitle`.
@@ -391,15 +406,16 @@ pub fn is_settled(status: &str) -> bool {
 }
 
 /// `STATUS_VISUALS[status].label`.
-pub fn status_label(status: &str) -> &'static str {
+pub fn status_label(status: &str) -> String {
+    const STATUS: &str = "subagent status";
     match status {
-        "pending" => "Queued",
-        "running" => "Running",
-        "waiting" => "Waiting",
-        "idle" => "Idle · resumable",
-        "completed" => "Completed",
-        "failed" => "Failed",
-        _ => "Stopped",
+        "pending" => t_ctx("Queued", STATUS),
+        "running" => t_ctx("Running", STATUS),
+        "waiting" => t_ctx("Waiting", STATUS),
+        "idle" => t_ctx("Idle · resumable", STATUS),
+        "completed" => t_ctx("Completed", STATUS),
+        "failed" => t_ctx("Failed", STATUS),
+        _ => t_ctx("Stopped", STATUS),
     }
 }
 
@@ -421,11 +437,11 @@ pub fn status_summary(statuses: &[&str]) -> String {
         };
         counts[slot] += 1;
     }
-    ["working", "done", "failed", "stopped", "idle"]
+    ["{count} working", "{count} done", "{count} failed", "{count} stopped", "{count} idle"]
         .iter()
         .zip(counts)
         .filter(|(_, count)| *count > 0)
-        .map(|(label, count)| format!("{count} {label}"))
+        .map(|(source, count)| t_with(source, &[("count", &i18n::number(count))]))
         .collect::<Vec<_>>()
         .join(" · ")
 }
@@ -442,13 +458,21 @@ pub fn format_elapsed_seconds(ms: i64) -> String {
     let seconds = (ms / 1000).max(0);
     let minutes = seconds / 60;
     if minutes == 0 {
-        return format!("{seconds}s");
+        return t_ctx_with("{seconds}s", "elapsed time, seconds", &[("seconds", &i18n::number(seconds))]);
     }
     let hours = minutes / 60;
     if hours == 0 {
-        return format!("{minutes}m {:02}s", seconds % 60);
+        return t_ctx_with(
+            "{minutes}m {seconds}s",
+            "elapsed time, minutes and seconds",
+            &[("minutes", &i18n::number(minutes)), ("seconds", &format!("{:02}", seconds % 60))],
+        );
     }
-    format!("{hours}h {:02}m", minutes % 60)
+    t_ctx_with(
+        "{hours}h {minutes}m",
+        "elapsed time, hours and minutes",
+        &[("hours", &i18n::number(hours)), ("minutes", &format!("{:02}", minutes % 60))],
+    )
 }
 
 /// `subagentGroupTiming`: the group's earliest start, and its latest end once all ended.

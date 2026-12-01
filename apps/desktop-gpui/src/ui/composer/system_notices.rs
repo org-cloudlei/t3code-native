@@ -4,9 +4,11 @@
 
 use super::ComposerView;
 use super::notices::{Group, Notice, Variant, ghost_xs, glyph};
+use crate::i18n::{t, t_with};
 use crate::model::timestamp_ms;
 use crate::environment::Phase;
 use crate::state::Route;
+use crate::i18n::t_jsx;
 use crate::ui::widgets::{Typography, provider_logo};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{ActiveTheme, h_flex};
@@ -46,7 +48,7 @@ pub(super) fn upcoming_time(ms: i64, now_ms: i64) -> String {
     let time = at.format("%-I:%M %p").to_string();
     match days {
         0 => time,
-        1 => format!("tomorrow at {time}"),
+        1 => t_with("tomorrow at {time}", &[("time", &time)]),
         _ if at.year() == now.year() => format!("{} {time}", at.format("%-m/%-d")),
         _ => format!("{} {time}", at.format("%-m/%-d/%Y")),
     }
@@ -104,10 +106,10 @@ pub(super) fn recovery(input: &RecoveryInput, now: i64) -> Recovery {
     let upcoming = resumes && !display_passed;
     let shown = if upcoming { display_ms } else { reset_ms };
     let description = match shown.map(|ms| upcoming_time(ms, now)) {
-        Some(time) if upcoming => format!("Resumes {time}"),
-        Some(time) if reset_passed => format!("Reset {time}"),
-        Some(time) => format!("Resets {time}"),
-        None => "Reset time unavailable; retry manually".into(),
+        Some(time) if upcoming => t_with("Resumes {time}", &[("time", &time)]),
+        Some(time) if reset_passed => t_with("Reset {time}", &[("time", &time)]),
+        Some(time) => t_with("Resets {time}", &[("time", &time)]),
+        None => t("Reset time unavailable; retry manually"),
     };
     Recovery {
         can_schedule,
@@ -205,12 +207,13 @@ impl ComposerView {
             self.wake_at(since + RECONNECT_GRACE_MS, cx);
             return None;
         }
+        let environment = [("environment", view.label.as_str())];
         let title = if awaiting {
-            format!("{} is waiting to approve this device", view.label)
+            t_with("{environment} is waiting to approve this device", &environment)
         } else if reconnecting {
-            format!("{} is reconnecting", view.label)
+            t_with("{environment} is reconnecting", &environment)
         } else {
-            format!("{} is offline", view.label)
+            t_with("{environment} is offline", &environment)
         };
         let mut notice = Notice::new(
             SharedString::from(format!("environment-unavailable:{env}")),
@@ -237,7 +240,7 @@ impl ComposerView {
             notice = notice.action(
                 ghost_xs(
                     "environment-reconnect",
-                    if reconnecting { "Retry now" } else { "Reconnect" },
+                    if reconnecting { t("Retry now") } else { t("Reconnect") },
                     cx,
                 )
                 .on_click(move |_, _, cx| {
@@ -255,10 +258,10 @@ impl ComposerView {
         if !env.is_primary() && now - since >= DISCONNECT_DELAY_MS {
             let stores = self.stores.clone();
             notice = notice.action(
-                ghost_xs("environment-disconnect", "Disconnect server", cx)
-                    .tooltip(crate::ui::widgets::tip(
+                ghost_xs("environment-disconnect", t_jsx("Disconnect server"), cx)
+                    .tooltip(crate::ui::widgets::tip(t(
                         "Hide this server's threads. Switch it on again in Environments.",
-                    ))
+                    )))
                     .on_click(move |_, _, cx| {
                         stores.set_environment_enabled(&env, false, cx);
                         stores.replace(Route::Draft { project_id: None }, cx);
@@ -326,17 +329,12 @@ impl ComposerView {
             } else {
                 glyph(Lucide::Gauge, cx)
             },
-            if chatgpt {
-                "ChatGPT usage limit reached"
-            } else {
-                "Usage limit reached"
-            },
+            if chatgpt { t("ChatGPT usage limit reached") } else { t("Usage limit reached") },
         )
         .variant(Variant::Warning)
         .group(Group::Environment)
         .describe(if workspace {
-            "You've reached your workspace's limit for using your ChatGPT plan in other apps."
-                .to_owned()
+            t("You've reached your workspace's limit for using your ChatGPT plan in other apps.")
         } else {
             state.description.clone()
         });
@@ -344,20 +342,20 @@ impl ComposerView {
             let reset_passed = state.reset_ms.is_some_and(|r| r <= now);
             let saving = self.recovery_saving;
             let resume_label = if saving {
-                "Saving..."
+                t("Saving...")
             } else if state.scheduled {
-                "Cancel auto-resume"
+                t("Cancel auto-resume")
             } else if reset_passed {
-                "Resume now"
+                t("Resume now")
             } else {
-                "Resume at reset"
+                t("Resume at reset")
             };
             let snooze_label = if saving {
-                "Saving..."
+                t("Saving...")
             } else if state.snoozed {
-                "Wake now"
+                t("Wake now")
             } else {
-                "Snooze until reset"
+                t("Snooze until reset")
             };
             let snooze_enabled = !saving && (state.snoozed || !reset_passed);
             let update = |field: &'static str, value: bool| {
@@ -387,14 +385,14 @@ impl ComposerView {
                             if !matches!(result, Ok(Ok(_))) {
                                 let message = match result {
                                     Ok(Err(error)) => error,
-                                    _ => "An error occurred.".into(),
+                                    _ => t("An error occurred."),
                                 };
                                 this.stores.toast(
                                     crate::state::ToastKind::Error,
                                     if field == "autoResume" {
-                                        "Could not change auto-resume"
+                                        t("Could not change auto-resume")
                                     } else {
-                                        "Could not snooze thread"
+                                        t("Could not snooze thread")
                                     },
                                     Some(message.into()),
                                     Some(5),
@@ -427,22 +425,22 @@ impl ComposerView {
         }
         if chatgpt {
             notice = notice.action(if workspace {
-                ghost_xs("recovery-admin-request", "Copy request for admin", cx)
+                ghost_xs("recovery-admin-request", t_jsx("Copy request for admin"), cx)
                     .on_click(cx.listener(|this, _, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(
                             CHATGPT_WORKSPACE_ADMIN_REQUEST.to_owned(),
                         ));
                         this.stores.toast(
                             crate::state::ToastKind::Success,
-                            "Request copied",
-                            Some("Send it to your workspace admin.".into()),
+                            t("Request copied"),
+                            Some(t("Send it to your workspace admin.").into()),
                             Some(5),
                             cx,
                         );
                     }))
                     .into_any_element()
             } else {
-                ghost_xs("recovery-manage-usage", "Manage usage", cx)
+                ghost_xs("recovery-manage-usage", t_jsx("Manage usage"), cx)
                     .on_click(|_, _, cx| cx.open_url(CHATGPT_USAGE_URL))
                     .into_any_element()
             });

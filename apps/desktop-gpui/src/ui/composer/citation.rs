@@ -100,7 +100,7 @@ impl ComposerView {
         let input = cx.new(|cx| {
             let mut state = TextareaState::new(window, cx)
                 .auto_grow(2, 7)
-                .placeholder("Add an optional comment...");
+                .placeholder(crate::i18n::t("Add an optional comment..."));
             state.set_value(comment, window, cx);
             state
         });
@@ -216,7 +216,11 @@ impl ComposerView {
         } else {
             (point(anchor.right(), anchor.top() - px(4.)), Anchor::BottomRight)
         };
-        let save_label = if too_long { "Shorten comment" } else { "Save" };
+        let save_label = if too_long {
+            crate::i18n::t("Shorten comment")
+        } else {
+            crate::i18n::t_ctx("Save", "verb, saves the comment")
+        };
         let dictating = editor.voice.read(cx).blocks_submission(cx);
         let preparing = editor.voice.read(cx).preparing(cx);
         let preview = super::voice::text_field_preview(&editor.voice, cx);
@@ -273,7 +277,11 @@ impl ComposerView {
                         .pt_1()
                         .tw_xs()
                         .text_color(theme.danger)
-                        .child("Comments can contain up to 8,000 characters."),
+                        .child(crate::i18n::t_text(
+                            "Comments can contain up to {1} characters.",
+                            &[&crate::i18n::number(MAX_COMMENT_UNITS)],
+                            None,
+                        )),
                 )
             })
             .children(preview.map(|preview| div().mt_2().child(preview)))
@@ -285,7 +293,7 @@ impl ComposerView {
                     .gap_2()
                     .child(editor.voice.clone())
                     .child(
-                        xs_button("citation-comment-cancel", "Cancel", dialog::Variant::Outline, true, cx)
+                        xs_button("citation-comment-cancel", crate::i18n::t_jsx("Cancel"), dialog::Variant::Outline, true, cx)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.cancel_citation_comment(window, cx)
                             })),
@@ -320,7 +328,7 @@ impl ComposerView {
 /// `Button size="xs"`: 24px tall, `text-xs`.
 fn xs_button(
     id: &'static str,
-    label: &'static str,
+    label: String,
     variant: dialog::Variant,
     enabled: bool,
     cx: &App,

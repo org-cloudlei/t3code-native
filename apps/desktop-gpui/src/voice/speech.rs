@@ -386,12 +386,13 @@ impl CloudProvider {
     /// `cloudSpeechDisclosure`.
     pub fn disclosure(self, environment: &str) -> String {
         match self {
-            Self::OpenRouter => format!(
-                "After you stop, {environment} sends the recording to OpenRouter. OpenRouter chooses who runs your model. T3 requests zero data retention; your OpenRouter account may allow safety retention."
+            Self::OpenRouter => crate::i18n::t_with(
+                "After you stop, {environment} sends the recording to OpenRouter. OpenRouter chooses who runs your model. T3 requests zero data retention; your OpenRouter account may allow safety retention.",
+                &[("environment", environment)],
             ),
-            _ => format!(
-                "After you stop, {environment} sends your recording and vocabulary hints, including project names, to {}.",
-                self.company()
+            _ => crate::i18n::t_with(
+                "After you stop, {environment} sends your recording and vocabulary hints, including project names, to {provider}.",
+                &[("environment", environment), ("provider", self.company())],
             ),
         }
     }

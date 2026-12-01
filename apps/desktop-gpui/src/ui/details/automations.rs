@@ -2,6 +2,8 @@
 //! (`scheduledTasksLive`), each with its schedule, edit, run now and an on/off switch. The
 //! whole panel scrolls, so density does not count it (`data-thread-automations-panel`).
 
+use crate::i18n::{t, t_with};
+use crate::i18n::t_jsx;
 use super::blocks::{HEADING, SECTION_PADDING, Size, heading, section};
 use super::fill;
 use crate::model::str_field;
@@ -54,7 +56,7 @@ fn time_of_day(hhmm: &str, hour12: bool) -> String {
 /// `scheduleLabel`, in the viewer's zone.
 pub fn schedule_label(schedule: &Value, hour12: bool) -> String {
     match str_field(schedule, "type") {
-        Some("webhook") => "On webhook".into(),
+        Some("webhook") => t("On webhook"),
         Some("once") => {
             let at = str_field(schedule, "runAt")
                 .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
@@ -67,14 +69,14 @@ pub fn schedule_label(schedule: &Value, hour12: bool) -> String {
                     }
                 })
                 .unwrap_or_default();
-            format!("Once, {at}")
+            t_with("Once, {time}", &[("time", &at)])
         }
         Some("interval") => {
             let ms = schedule.get("everyMs").and_then(Value::as_u64).unwrap_or(0);
             if ms.is_multiple_of(60_000) {
-                format!("Every {} min", ms / 60_000)
+                t_with("Every {minutes} min", &[("minutes", &crate::i18n::number(ms / 60_000))])
             } else {
-                format!("Every {} sec", (ms as f64 / 1000.).round())
+                t_with("Every {seconds} sec", &[("seconds", &crate::i18n::number((ms as f64 / 1000.).round()))])
             }
         }
         _ => {
@@ -93,12 +95,12 @@ pub fn schedule_label(schedule: &Value, hour12: bool) -> String {
             days.dedup();
             const NAMES: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
             if days.is_empty() || days.len() == 7 {
-                format!("Daily at {time}")
+                t_with("Daily at {time}", &[("time", &time)])
             } else if days == [1, 2, 3, 4, 5] {
-                format!("Weekdays at {time}")
+                t_with("Weekdays at {time}", &[("time", &time)])
             } else {
                 let names: Vec<&str> = days.iter().map(|d| NAMES[*d as usize]).collect();
-                format!("{} at {time}", names.join(", "))
+                t_with("{days} at {time}", &[("days", &names.join(", ")), ("time", &time)])
             }
         }
     }
@@ -107,7 +109,7 @@ pub fn schedule_label(schedule: &Value, hour12: bool) -> String {
 /// `relativeLabel`: "in 5m", "in under a minute", or how long ago.
 fn relative(iso: &str, now: chrono::DateTime<chrono::Utc>) -> String {
     let Ok(at) = chrono::DateTime::parse_from_rfc3339(iso) else {
-        return "Not scheduled".into();
+        return t("Not scheduled");
     };
     let ms = (at.with_timezone(&chrono::Utc) - now).num_milliseconds();
     if ms <= 0 {
@@ -115,16 +117,16 @@ fn relative(iso: &str, now: chrono::DateTime<chrono::Utc>) -> String {
     }
     let minutes = (ms + 59_999) / 60_000;
     if minutes < 2 {
-        return "in under a minute".into();
+        return t("in under a minute");
     }
     if minutes < 60 {
-        return format!("in {minutes}m");
+        return t_with("in {minutes}m", &[("minutes", &crate::i18n::number(minutes))]);
     }
     let hours = (minutes as f64 / 60.).round();
     if hours < 24. {
-        format!("in {hours}h")
+        t_with("in {hours}h", &[("hours", &crate::i18n::number(hours))])
     } else {
-        format!("in {}d", (hours / 24.).round())
+        t_with("in {days}d", &[("days", &crate::i18n::number((hours / 24.).round()))])
     }
 }
 
@@ -140,11 +142,12 @@ pub fn schedule_line(task: &Value, hour12: bool, now: chrono::DateTime<chrono::U
     if let Some(policy) = str_field(task, "blockedByPolicy") {
         format!("{schedule} · {policy}")
     } else if let (true, Some(next)) = (enabled, str_field(task, "nextRunAt")) {
-        format!("{schedule} · next {}", relative(next, now))
+        let next = crate::i18n::t_fill("next <ScheduledRelativeLabel/>", &[("ScheduledRelativeLabel", &relative(next, now))]);
+        format!("{schedule} · {next}")
     } else if enabled {
         schedule
     } else {
-        format!("{schedule} · paused")
+        format!("{schedule} · {}", crate::i18n::t_jsx_ctx("paused", "automation state"))
     }
 }
 
@@ -152,7 +155,7 @@ pub fn schedule_line(task: &Value, hour12: bool, now: chrono::DateTime<chrono::U
 fn icon_action(
     id: SharedString,
     glyph: Lucide,
-    label: &'static str,
+    label: String,
     enabled: bool,
     cx: &App,
 ) -> Stateful<Div> {
@@ -214,7 +217,7 @@ fn call(
         cx.update(|cx| {
             done(cx);
             if let Ok(Err(error)) = result {
-                stores.notify_error(format!("{failure}: {error}"), cx);
+                stores.notify_error(format!("{}: {error}", t(failure)), cx);
             }
         })
     })
@@ -239,7 +242,7 @@ pub fn render(
         icon_action(
             "details-automations-manage".into(),
             Lucide::Settings2,
-            "Manage scheduled tasks",
+            t_jsx("Manage scheduled tasks"),
             true,
             cx,
         )
@@ -273,7 +276,7 @@ pub fn render(
             icon_action(
                 format!("details-automation-edit-{id}").into(),
                 Lucide::Pencil,
-                "Edit automation",
+                t_jsx("Edit automation"),
                 true,
                 cx,
             )
@@ -288,7 +291,7 @@ pub fn render(
             let action = icon_action(
                 format!("details-automation-run-{id}").into(),
                 Lucide::Play,
-                "Run now",
+                t_jsx("Run now"),
                 runnable,
                 cx,
             );
@@ -393,7 +396,7 @@ pub fn render(
     });
     let list_height = (TASK_ROW * tasks.len() as f32).min(LIST_MAX);
     section(vec![
-        heading("Automations", Some(manage.into_any_element()), cx),
+        heading(t("Automations"), Some(manage.into_any_element()), cx),
         div()
             .id("details-automations-list")
             .h(px(list_height))

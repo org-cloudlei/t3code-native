@@ -2,6 +2,7 @@
 //! `ComposerBanner.Root` (comfortable density) joined edge to edge, the last one tucked under the
 //! composer or the question drawer below it.
 
+use crate::i18n::t;
 use super::ComposerView;
 use crate::theme;
 use crate::ui::widgets::{Typography, icon_button, lucide, tip};
@@ -293,11 +294,11 @@ impl ComposerView {
             Notice::new(
                 HELD_SEND,
                 spinner(12., cx),
-                "Sending message",
+                t("Sending message"),
             )
-            .describe("Edit or press Esc to cancel")
+            .describe(t("Edit or press Esc to cancel"))
             .action(
-                ghost_xs("held-send-cancel", "Cancel", cx)
+                ghost_xs("held-send-cancel", t("Cancel"), cx)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.send_held = None;
                         cx.notify();
@@ -315,10 +316,10 @@ impl ComposerView {
             return None;
         }
         Some(
-            Notice::new("fresh-session", glyph(Lucide::Eraser, cx), "Your next message starts a fresh session")
-                .describe("The agent won't see earlier messages in this thread.")
+            Notice::new("fresh-session", glyph(Lucide::Eraser, cx), t("Your next message starts a fresh session"))
+                .describe(t("The agent won't see earlier messages in this thread."))
                 .dismiss(
-                    "Keep the current session",
+                    t("Keep the current session"),
                     cx.listener(move |this, _, _, cx| {
                         this.fresh_sessions.remove(&thread_id);
                         cx.notify();

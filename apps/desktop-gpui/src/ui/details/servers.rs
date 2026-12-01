@@ -2,6 +2,7 @@
 //! started (`useThreadDiscoveredPorts`), hidden while none run. A row opens the server in the
 //! browser panel, or in the system browser with a modified or middle click.
 
+use crate::i18n::{t, t_ctx};
 use super::blocks::{HEADING, SECTION_PADDING, Size, heading, section};
 use super::{ROW, fill, icon};
 use crate::state::Stores;
@@ -41,10 +42,14 @@ impl Server {
 
     /// The detail line: who started it, then its process.
     pub fn detail(&self) -> String {
-        let who = if self.terminal { "Terminal" } else { "Agent" };
+        let who = if self.terminal {
+            t_ctx("Terminal", "who started a dev server")
+        } else {
+            t_ctx("Agent", "who started a dev server")
+        };
         match &self.process_name {
             Some(name) => format!("{who} · {name}"),
-            None => who.to_owned(),
+            None => who,
         }
     }
 }
@@ -137,7 +142,7 @@ fn stop(
         cx.update(|cx| {
             update(cx, None);
             if let Ok(Err(error)) = result {
-                stores.notify_error(format!("Could not stop server: {error}"), cx);
+                stores.notify_error(format!("{}: {error}", t("Could not stop server")), cx);
             }
         })
     })
@@ -207,8 +212,10 @@ pub fn render(
             .hover(move |s| s.bg(fill))
             .on_click(open_server)
             .on_mouse_up(MouseButton::Middle, middle)
-            .tooltip(tip(format!(
-                "Open in the browser panel. {external} for your browser."
+            .tooltip(tip(crate::i18n::t_text(
+                "Open in the browser panel. {1} for your browser.",
+                &[external],
+                None,
             )))
             .child(icon(Lucide::Globe, 16., cx))
             .child(
@@ -245,7 +252,7 @@ pub fn render(
                 .justify_center()
                 .rounded(px(6.))
                 .text_color(destructive)
-                .tooltip(tip("Stop server"))
+                .tooltip(tip(crate::i18n::t_jsx("Stop server")))
                 .child(if spinning {
                     super::spinner(12., cx)
                 } else {
@@ -318,15 +325,15 @@ pub fn render(
                     .flex_none(),
                 )
                 .child(if hidden > 0 {
-                    format!("Show {} more", hidden.min(PAGE))
+                    crate::i18n::t_text("Show {1} more", &[&crate::i18n::number(hidden.min(PAGE))], None)
                 } else {
-                    "Show less".to_owned()
+                    crate::i18n::t_jsx("Show less")
                 })
                 .into_any_element(),
         );
     }
     section(vec![
-        heading("Servers", None, cx),
+        heading(t_ctx("Servers", "thread details section: running dev servers"), None, cx),
         v_flex().children(rows).into_any_element(),
     ])
     .into_any_element()

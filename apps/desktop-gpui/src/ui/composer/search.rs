@@ -311,7 +311,7 @@ impl Skill {
         self.short_description
             .clone()
             .or_else(|| self.description.clone())
-            .or_else(|| self.scope.as_ref().map(|scope| format!("{scope} skill")))
+            .or_else(|| self.scope.as_ref().map(|scope| crate::i18n::t_with("{scope} skill", &[("scope", scope)])))
             .unwrap_or_else(|| fallback.to_owned())
     }
 

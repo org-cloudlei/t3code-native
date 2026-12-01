@@ -6,6 +6,7 @@
 use super::ComposerView;
 use super::voice_setup::Setup;
 use crate::environment::EnvId;
+use crate::i18n::{t, t_ctx, t_with};
 use crate::state::{Route, Stores};
 use crate::ui::widgets::{Typography, lucide, tip};
 use crate::voice::session::{
@@ -129,7 +130,7 @@ fn ghost_icon(id: impl Into<ElementId>, icon: Lucide, size: Size, cx: &App) -> S
 }
 
 /// `Button size="sm-pill"` (or `xs`) in `ghost` or `outline`.
-fn text_button(id: impl Into<ElementId>, label: &'static str, outline: bool, size: Size, enabled: bool, cx: &App) -> Stateful<Div> {
+fn text_button(id: impl Into<ElementId>, label: impl Into<SharedString>, outline: bool, size: Size, enabled: bool, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
     let accent = theme.accent;
     let hover = if theme.is_dark() {
@@ -161,7 +162,7 @@ fn text_button(id: impl Into<ElementId>, label: &'static str, outline: bool, siz
                 d.opacity(0.64)
             }
         })
-        .child(label)
+        .child(label.into())
 }
 
 fn spinner(size: f32, color: Hsla) -> AnyElement {
@@ -179,7 +180,7 @@ fn spinner(size: f32, color: Hsla) -> AnyElement {
 
 fn with_shortcut(label: &str, shortcut: Option<&str>) -> String {
     match shortcut {
-        Some(shortcut) => format!("{label} ({shortcut})"),
+        Some(shortcut) => t_with("{label} ({shortcut})", &[("label", label), ("shortcut", shortcut)]),
         None => label.to_owned(),
     }
 }
@@ -204,22 +205,22 @@ pub struct PillProps {
 /// `VoiceInputErrorPill`.
 fn error_pill(props: &PillProps, cx: &App) -> AnyElement {
     let state = &props.state;
-    let message: SharedString = state.error.clone().unwrap_or_else(|| "Voice input failed".into()).into();
-    let label = state.error_code.map_or("Voice input failed", ErrorCode::label);
+    let message: SharedString = state.error.clone().unwrap_or_else(|| t("Voice input failed")).into();
+    let label = state.error_code.map_or_else(|| t("Voice input failed"), ErrorCode::label);
     let settings = state.error_action == Some(ErrorAction::Settings);
     let action = if settings {
-        "Settings"
+        t("Settings")
     } else if state.error_code == Some(ErrorCode::TranscriptionFailed) {
-        "Retry"
+        t_ctx("Retry", "verb, retries transcription")
     } else {
-        "Record again"
+        t("Record again")
     };
     let dismiss = props.on_cancel.clone();
     let retry = props.on_start.clone();
     let cancel = props.on_cancel.clone();
     let dismiss_tip = match &props.cancel_shortcut {
-        Some(shortcut) => format!("Dismiss ({shortcut})"),
-        None => "Dismiss".into(),
+        Some(shortcut) => t_with("Dismiss ({shortcut})", &[("shortcut", shortcut)]),
+        None => t("Dismiss"),
     };
     pill(props.size, true, cx)
         .child(
@@ -280,7 +281,7 @@ pub fn recording_pill(props: &PillProps, cx: &App) -> Option<AnyElement> {
     let layout = starting || recording;
     let trailing = layout || phase == Phase::PostProcessing;
     let cancel = props.on_cancel.clone();
-    let cancel_tip = with_shortcut("Cancel voice input", props.cancel_shortcut.as_deref());
+    let cancel_tip = with_shortcut(&t("Cancel voice input"), props.cancel_shortcut.as_deref());
     let status = props.state.status().unwrap_or_default();
     let body = if layout {
         let elapsed = props
@@ -336,14 +337,21 @@ pub fn recording_pill(props: &PillProps, cx: &App) -> Option<AnyElement> {
     let trailing_control = if phase == Phase::PostProcessing {
         let skip = props.on_skip.clone();
         Some(
-            text_button(SharedString::from(format!("{}-skip", props.id)), "Skip", false, props.size, true, cx)
+            text_button(
+                SharedString::from(format!("{}-skip", props.id)),
+                t_ctx("Skip", "verb, skips cleaning up the transcript"),
+                false,
+                props.size,
+                true,
+                cx,
+            )
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(move |_, window, cx| skip(window, cx))
                 .into_any_element(),
         )
     } else if layout {
         let stop = props.on_stop.clone();
-        let finish_tip = with_shortcut("Finish voice input", props.finish_shortcut.as_deref());
+        let finish_tip = with_shortcut(&t("Finish voice input"), props.finish_shortcut.as_deref());
         let hover = theme.primary.opacity(0.9);
         Some(
             div()
@@ -391,7 +399,7 @@ pub fn recording_pill(props: &PillProps, cx: &App) -> Option<AnyElement> {
 
 /// `ComposerSpeechButton`: the microphone while idle.
 pub fn mic_button(id: impl Into<ElementId>, size: Size, shortcut: Option<&str>, disabled: bool, on_start: Action, cx: &App) -> AnyElement {
-    let label = with_shortcut("Start voice input", shortcut);
+    let label = with_shortcut(&t("Start voice input"), shortcut);
     let accent = cx.theme().accent;
     let color = cx.theme().muted_foreground;
     let side = if size == Size::Compact { 24. } else { 28. };
@@ -863,7 +871,7 @@ impl VoiceField {
                     Ok(status) => status,
                     Err(error) => {
                         this.stores.show_toast(
-                            crate::state::Toast::error("Could not start voice input").description(error),
+                            crate::state::Toast::error(t("Could not start voice input")).description(error),
                             cx,
                         );
                         return;
@@ -896,7 +904,7 @@ impl VoiceField {
             SpeechStatus::Unsupported { reason } => {
                 self.session.update(cx, |session, cx| session.cancel(cx));
                 self.stores.show_toast(
-                    crate::state::Toast::error("Voice input is not available").description(reason.clone()),
+                    crate::state::Toast::error(t("Voice input is not available")).description(reason.clone()),
                     cx,
                 );
             }
@@ -1308,7 +1316,7 @@ impl Render for Indicator {
         };
         let open = target.open.clone();
         let accent = theme.accent;
-        let label: SharedString = target.label.clone().unwrap_or_else(|| "Untitled thread".into()).into();
+        let label: SharedString = target.label.clone().unwrap_or_else(|| t("Untitled thread")).into();
         let name = div()
             .id("voice-indicator-open")
             .h(px(28.))

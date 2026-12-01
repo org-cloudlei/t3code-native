@@ -4,7 +4,9 @@
 use super::{Ctx, Size, button, icon_xs};
 use crate::model::plan;
 use crate::model::thread::TurnItem;
+use crate::i18n::{t, t_ctx};
 use crate::state::Toast;
+use crate::i18n::t_jsx;
 use crate::ui::dialog::{self, Variant};
 use crate::ui::markdown::FindMarks;
 use crate::ui::popup;
@@ -31,7 +33,7 @@ pub fn render(
     let theme = cx.theme().clone();
     let extra = crate::theme::extra(cx);
     let markdown = item.str("markdown").unwrap_or("").to_owned();
-    let title = plan::title(&markdown).unwrap_or_else(|| "Proposed plan".into());
+    let title = plan::title(&markdown).unwrap_or_else(|| t("Proposed plan"));
     let cards = ctx.cards.read(cx);
     let expanded = cards.plans_expanded.contains(&item.id);
     let copied = cards.plan_copied.as_deref() == Some(item.id.as_str());
@@ -83,7 +85,7 @@ pub fn render(
             button(
                 SharedString::from(format!("plan-fold-{}", item.id)),
                 None,
-                if expanded { "Collapse plan" } else { "Expand plan" },
+                if expanded { t("Collapse plan") } else { t("Expand plan") },
                 Variant::Outline,
                 Size::Sm,
                 true,
@@ -131,7 +133,7 @@ pub fn render(
                                         .tw_xs()
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(theme.secondary_foreground)
-                                        .child("Plan"),
+                                        .child(t_ctx("Plan", "badge, noun")),
                                 )
                                 .child(
                                     div()
@@ -204,17 +206,17 @@ fn plan_menu(ctx: &Ctx, item: &TurnItem, markdown: &str, copied: bool, cx: &App)
             popup::menu(cx)
                 .child(
                     popup::item("plan-copy", cx)
-                        .child(if copied { "Copied!" } else { "Copy to clipboard" })
+                        .child(if copied { t("Copied!") } else { t("Copy to clipboard") })
                         .on_click(copy),
                 )
                 .child(
                     popup::item("plan-download", cx)
-                        .child("Download as markdown")
+                        .child(t_jsx("Download as markdown"))
                         .on_click(download),
                 )
                 .child(if can_save {
                     popup::item("plan-save", cx)
-                        .child("Save to workspace")
+                        .child(t_jsx("Save to workspace"))
                         .on_click(save)
                         .into_any_element()
                 } else {
@@ -227,7 +229,7 @@ fn plan_menu(ctx: &Ctx, item: &TurnItem, markdown: &str, copied: bool, cx: &App)
                         .items_center()
                         .tw_sm()
                         .text_color(muted.opacity(0.64))
-                        .child("Save to workspace")
+                        .child(t_jsx("Save to workspace"))
                         .into_any_element()
                 })
         })
@@ -270,7 +272,7 @@ fn download_plan(ctx: &Ctx, filename: &str, contents: &str, cx: &mut App) {
         if let Err(error) = std::fs::write(&path, contents) {
             cx.update(|cx| {
                 stores.show_toast(
-                    Toast::error("Could not save plan").description(error.to_string()).stacked(),
+                    Toast::error(t("Could not save plan")).description(error.to_string()).stacked(),
                     cx,
                 )
             });
@@ -282,8 +284,8 @@ fn download_plan(ctx: &Ctx, filename: &str, contents: &str, cx: &mut App) {
 fn open_save_dialog(ctx: &Ctx, filename: &str, contents: &str, window: &mut Window, cx: &mut App) {
     let Some(root) = ctx.workspace_root.clone() else {
         ctx.stores.show_toast(
-            Toast::error("Workspace path is unavailable")
-                .description("This thread does not have a workspace path to save into.")
+            Toast::error(t("Workspace path is unavailable"))
+                .description(t("This thread does not have a workspace path to save into."))
                 .stacked(),
             cx,
         );
@@ -341,7 +343,7 @@ impl SavePlanDialog {
         }
         let relative = self.path.read(cx).value().trim().to_owned();
         if relative.is_empty() {
-            self.stores.show_toast(Toast::warning("Enter a workspace path"), cx);
+            self.stores.show_toast(Toast::warning(t("Enter a workspace path")), cx);
             return;
         }
         self.saving = true;
@@ -364,13 +366,13 @@ impl SavePlanDialog {
                             .to_owned();
                         crate::ui::details::overlay::close(window, cx);
                         stores.show_toast(
-                            Toast::success("Plan saved to workspace").description(saved),
+                            Toast::success(t("Plan saved to workspace")).description(saved),
                             cx,
                         );
                     }
                     Ok(Err(error)) => {
                         stores.show_toast(
-                            Toast::error("Could not save plan")
+                            Toast::error(t("Could not save plan"))
                                 .error_description(crate::model::vcs::error_message(&error))
                                 .stacked(),
                             cx,
@@ -378,8 +380,8 @@ impl SavePlanDialog {
                     }
                     Err(_) => {
                         stores.show_toast(
-                            Toast::error("Could not save plan")
-                                .description("An error occurred while saving.")
+                            Toast::error(t("Could not save plan"))
+                                .description(t("An error occurred while saving."))
                                 .stacked(),
                             cx,
                         );
@@ -401,22 +403,31 @@ impl Render for SavePlanDialog {
                 crate::ui::details::overlay::close(window, cx)
             }
         };
-        let description = h_flex()
-            .flex_wrap()
-            .tw_sm()
-            .text_color(theme.muted_foreground)
-            .child("Enter a path relative to\u{a0}")
-            .child(
-                div()
-                    .px_1()
-                    .rounded(px(4.))
-                    .bg(crate::theme::extra(cx).inline_code_bg)
-                    .font_family(theme.mono_font_family.clone())
-                    .text_size(px(13.))
-                    .text_color(crate::theme::extra(cx).inline_code_fg)
-                    .child(self.root.clone()),
-            )
-            .child(".");
+        let code = || {
+            div()
+                .px_1()
+                .rounded(px(4.))
+                .bg(crate::theme::extra(cx).inline_code_bg)
+                .font_family(theme.mono_font_family.clone())
+                .text_size(px(13.))
+                .text_color(crate::theme::extra(cx).inline_code_fg)
+                .child(self.root.clone())
+        };
+        // Flex items drop their edge spaces, so those become no-break spaces.
+        let description = crate::i18n::t_parts("Enter a path relative to <code>{2}</code>.")
+            .into_iter()
+            .fold(h_flex().flex_wrap().tw_sm().text_color(theme.muted_foreground), |row, part| match part {
+                crate::i18n::Rich::Text(text) => {
+                    let (start, end) = (text.len() - text.trim_start().len(), text.trim_end().len());
+                    let edge = |n: usize| "\u{a0}".repeat(n);
+                    let text = match text.trim() {
+                        "" => edge(text.len()),
+                        inner => format!("{}{inner}{}", edge(start), edge(text.len() - end)),
+                    };
+                    row.child(text)
+                }
+                _ => row.child(code()),
+            });
         dialog::overlay("save-plan", cx)
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
@@ -435,7 +446,7 @@ impl Render for SavePlanDialog {
                                 div()
                                     .tw(20., 27.5)
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Save plan to workspace"),
+                                    .child(t_jsx("Save plan to workspace")),
                             )
                             .child(description),
                     )
@@ -450,14 +461,14 @@ impl Render for SavePlanDialog {
                                     .tw_xs()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.foreground)
-                                    .child("Workspace path"),
+                                    .child(t_jsx("Workspace path")),
                             )
                             .child(input_frame(&self.path, cx)),
                     )
                     .child(
                         dialog::footer(cx)
                             .child(
-                                button("save-plan-cancel", None, "Cancel", Variant::Outline, Size::Sm, !saving, cx)
+                                button("save-plan-cancel", None, t_jsx("Cancel"), Variant::Outline, Size::Sm, !saving, cx)
                                     .when(!saving, |b| {
                                         b.on_click(|_, window, cx| crate::ui::details::overlay::close(window, cx))
                                     }),
@@ -466,7 +477,7 @@ impl Render for SavePlanDialog {
                                 button(
                                     "save-plan-save",
                                     None,
-                                    if saving { "Saving..." } else { "Save" },
+                                    if saving { t("Saving...") } else { t("Save") },
                                     Variant::Primary,
                                     Size::Sm,
                                     !saving,

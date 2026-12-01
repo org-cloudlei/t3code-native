@@ -2,6 +2,8 @@
 //! section. Its row opens the workflow's thread; the chevron beside it lists the agents by
 //! phase, and while the workflow runs, Stop ends all of it.
 
+use crate::i18n::{t, t_ctx_with, t_with};
+use crate::i18n::{t_jsx, t_jsx_ctx};
 use super::lineage::{Relation, Sections, State, Update, open, relation_icon, tooltip};
 use super::{ROW, fill};
 use crate::model::Shell;
@@ -88,19 +90,20 @@ pub fn row_height(relation: &Relation, state: &State) -> f32 {
 
 /// `formatCompactElapsedSeconds`, which the collapsed row shows.
 fn compact_elapsed(ms: i64) -> String {
+    let n = crate::i18n::number;
     let seconds = (ms / 1000).max(0);
     if seconds < 60 {
-        return format!("{seconds}s");
+        return t_ctx_with("{seconds}s", "elapsed time, seconds", &[("seconds", &n(seconds))]);
     }
     let minutes = seconds / 60;
     if minutes < 60 {
-        return format!("{minutes}m");
+        return t_ctx_with("{minutes}m", "elapsed time, minutes", &[("minutes", &n(minutes))]);
     }
     if minutes >= 600 {
-        return format!("{}h", minutes / 60);
+        return t_ctx_with("{hours}h", "elapsed time, hours", &[("hours", &n(minutes / 60))]);
     }
     let tenths = (minutes / 6) as f64 / 10.;
-    format!("{tenths}h")
+    t_ctx_with("{hours}h", "elapsed time, hours", &[("hours", &crate::i18n::number(tenths))])
 }
 
 fn member_elapsed(status: &str, started: Option<i64>, completed: Option<i64>) -> Option<i64> {
@@ -138,7 +141,7 @@ fn stop_workflow(stores: &Stores, thread: &str, subagent: &str, update: Update, 
         cx.update(|cx| {
             update(cx, &|state: &mut State| state.stopping = None);
             if !matches!(result, Ok(Ok(_))) {
-                stores.notify_error("Could not stop workflow", cx);
+                stores.notify_error(t("Could not stop workflow"), cx);
             }
         });
     })
@@ -202,7 +205,7 @@ impl Sections<'_> {
                 .text_color(theme.foreground.opacity(0.8))
                 .cursor_pointer()
                 .hover(move |s| s.bg(fill))
-                .tooltip(tooltip(relation.title.clone(), "Open subagent".into()))
+                .tooltip(tooltip(relation.title.clone(), t("Open subagent").into()))
                 .child(relation_icon(lucide(Lucide::Bot), relation.status.as_deref(), cx))
                 .child(title)
                 .children(trailing)
@@ -277,7 +280,7 @@ impl Sections<'_> {
                                 })
                         })
                         .when(stop_disabled, |b| b.opacity(0.64))
-                        .tooltip(crate::ui::widgets::tip("Stop entire workflow"))
+                        .tooltip(crate::ui::widgets::tip(t_jsx("Stop entire workflow")))
                         .child(if stopping {
                             lucide(Lucide::LoaderCircle).size(px(12.)).into_any_element()
                         } else {
@@ -336,11 +339,13 @@ impl Sections<'_> {
             } else {
                 theme.muted_foreground
             };
-            let count = if phase.members.len() == 1 {
-                format!("{}/1 agent", phase.settled)
-            } else {
-                format!("{}/{} agents", phase.settled, phase.members.len())
-            };
+            let count = t_with(
+                "{count, plural, one {{settled}/{count} agent} other {{settled}/{count} agents}}",
+                &[
+                    ("count", &crate::i18n::number(phase.members.len())),
+                    ("settled", &crate::i18n::number(phase.settled)),
+                ],
+            );
             let key = (thread.clone(), phase.index);
             let update = update.clone();
             list = list.child(
@@ -366,7 +371,7 @@ impl Sections<'_> {
                                 .text_size(px(10.))
                                 .line_height(px(10.))
                                 .text_color(crate::theme::extra(cx).error_foreground)
-                                .child("Failed"),
+                                .child(t_jsx_ctx("Failed", "workflow phase status")),
                         )
                     })
                     .child(div().flex_none().tw_2xs().font_weight(FontWeight::NORMAL).child(count))
@@ -401,7 +406,7 @@ impl Sections<'_> {
                     .py_1p5()
                     .tw_2xs()
                     .text_color(theme.muted_foreground.opacity(0.7))
-                    .child("No agents yet"),
+                    .child(t_jsx("No agents yet")),
             );
         }
         list.into_any_element()

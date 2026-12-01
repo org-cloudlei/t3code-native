@@ -177,7 +177,7 @@ fn fetch(
                 Ok(Err(error)) => {
                     list.error = Some(crate::model::vcs::error_message(&error));
                 }
-                Err(_) => list.error = Some("Failed to load refs.".into()),
+                Err(_) => list.error = Some(crate::i18n::t("Failed to load refs.")),
             }
             cx.notify();
         });

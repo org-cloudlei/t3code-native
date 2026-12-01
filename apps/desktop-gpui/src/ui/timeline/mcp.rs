@@ -4,6 +4,7 @@
 use super::plan::input_frame;
 use super::{Ctx, Size, Tone, button, inline_button};
 use crate::state::Toast;
+use crate::i18n::t_jsx;
 use crate::ui::dialog::{self, Variant};
 use crate::ui::widgets::Typography;
 use gpui_kit::assets::IconName as Lucide;
@@ -48,13 +49,13 @@ pub fn action(ctx: &Ctx, sign_in: &SignIn, cx: &App) -> AnyElement {
             .flex_none()
             .tw_sm()
             .text_color(crate::theme::extra(cx).success_foreground)
-            .child("Signed in")
+            .child(t_jsx("Signed in"))
             .into_any_element();
     }
     let (ctx, sign_in) = (ctx.clone(), sign_in.clone());
     inline_button(
         SharedString::from(format!("mcp-sign-in-{}", sign_in.server)),
-        "Sign in",
+        t_jsx("Sign in"),
         Tone::Default,
         true,
         cx,
@@ -120,7 +121,7 @@ impl SignInDialog {
         });
         crate::ui::details::overlay::close(window, cx);
         self.ctx.stores.show_toast(
-            Toast::success(format!("Signed in to {}", self.sign_in.server)),
+            Toast::success(crate::i18n::t_with("Signed in to {server}", &[("server", &self.sign_in.server)])),
             cx,
         );
     }
@@ -217,7 +218,7 @@ impl Render for SignInDialog {
                 div()
                     .tw_sm()
                     .text_color(theme.muted_foreground)
-                    .child("Starting the sign-in…"),
+                    .child(t_jsx("Starting the sign-in…")),
             );
         }
         if let Some(url) = url.clone() {
@@ -228,14 +229,14 @@ impl Render for SignInDialog {
                         .flex_wrap()
                         .gap_2()
                         .child(
-                            button("mcp-open", Some(Lucide::ExternalLink), "Open sign-in page", Variant::Outline, Size::Sm, true, cx)
+                            button("mcp-open", Some(Lucide::ExternalLink), t_jsx("Open sign-in page"), Variant::Outline, Size::Sm, true, cx)
                                 .on_click(move |_, _, cx| cx.open_url(&url)),
                         )
                         .child(
                             button(
                                 "mcp-copy",
                                 Some(if self.copied { Lucide::Check } else { Lucide::Copy }),
-                                "Copy link",
+                                t_jsx("Copy link"),
                                 Variant::Ghost,
                                 Size::Sm,
                                 true,
@@ -252,7 +253,7 @@ impl Render for SignInDialog {
                     v_flex()
                         .gap(px(6.))
                         .tw_sm()
-                        .child("Address of the page your browser opened")
+                        .child(t_jsx("Address of the page your browser opened"))
                         .child(input_frame(&self.callback, cx)),
                 );
         }
@@ -272,12 +273,12 @@ impl Render for SignInDialog {
             .gap_2()
             .px_6()
             .py_4()
-            .child(dialog::button("mcp-cancel", None, "Cancel", Variant::Outline, cx).on_click(move |_, window, cx| close(window, cx)))
+            .child(dialog::button("mcp-cancel", None, t_jsx("Cancel"), Variant::Outline, cx).on_click(move |_, window, cx| close(window, cx)))
             .child(if url.is_none() && failed.is_some() {
-                dialog::button("mcp-retry", None, "Try again", Variant::Primary, cx)
+                dialog::button("mcp-retry", None, t_jsx("Try again"), Variant::Primary, cx)
                     .on_click(cx.listener(|this, _, window, cx| this.begin(window, cx)))
             } else {
-                dialog::button_with("mcp-finish", None, "Finish sign-in", Variant::Primary, can_finish, cx)
+                dialog::button_with("mcp-finish", None, t_jsx("Finish sign-in"), Variant::Primary, can_finish, cx)
                     .when(can_finish, |b| b.on_click(cx.listener(|this, _, window, cx| this.finish(window, cx))))
             });
         let server = self.sign_in.server.clone();
@@ -293,8 +294,8 @@ impl Render for SignInDialog {
             .child(
                 dialog::popup("mcp-sign-in-popup", 512., cx)
                     .child(dialog::header(
-                        format!("Sign in to {server}"),
-                        Some("Approve access in your browser. It then opens a page that may not load: copy that page's address and paste it here.".into()),
+                        crate::i18n::t_with("Sign in to {server}", &[("server", &server)]),
+                        Some(t_jsx("Approve access in your browser. It then opens a page that may not load: copy that page's address and paste it here.").into()),
                         cx,
                     ))
                     .child(panel)

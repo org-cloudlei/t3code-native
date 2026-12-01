@@ -1,6 +1,8 @@
 //! What a dictation is doing (`VoiceInputState` in `client-runtime/src/voice-input/controller.ts`)
 //! and where its transcript lands in the draft (`resolveTranscriptCommit`).
 
+use crate::i18n::t;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     Idle,
@@ -35,8 +37,8 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// `VOICE_ERROR_LABELS`.
-    pub fn label(self) -> &'static str {
-        match self {
+    pub fn label(self) -> String {
+        t(match self {
             Self::MicrophoneBlocked => "Mic blocked",
             Self::DraftUnavailable => "Draft unavailable",
             Self::Unavailable => "Voice input unavailable",
@@ -48,7 +50,7 @@ impl ErrorCode {
             Self::NoSpeech => "No speech heard",
             Self::MicrophoneFailed => "Mic failed",
             Self::MicrophoneDisconnected => "Mic disconnected",
-        }
+        })
     }
 }
 
@@ -110,12 +112,12 @@ impl VoiceState {
             Phase::Error => Some(
                 self.error
                     .clone()
-                    .unwrap_or_else(|| "Voice input failed".into()),
+                    .unwrap_or_else(|| t("Voice input failed")),
             ),
-            Phase::Preparing => Some("Starting…".into()),
-            Phase::Recording => Some("Recording".into()),
-            Phase::Transcribing => Some("Transcribing…".into()),
-            Phase::PostProcessing => Some("Cleaning up…".into()),
+            Phase::Preparing => Some(t("Starting…")),
+            Phase::Recording => Some(crate::i18n::t_ctx("Recording", "voice input status")),
+            Phase::Transcribing => Some(t("Transcribing…")),
+            Phase::PostProcessing => Some(t("Cleaning up…")),
         }
     }
 }

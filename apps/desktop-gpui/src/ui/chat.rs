@@ -14,6 +14,7 @@ use super::timeline::{self as tl, Cards};
 use super::tracked::{TIGHT, tracked};
 use super::widgets::{icon_button, lucide, project_badge, tip};
 use crate::commands;
+use crate::i18n::{t, t_ctx, t_with};
 use crate::model::thread::ThreadDetail;
 use crate::model::timeline::{Entry, Row, WorkIcon, format_elapsed, now_ms};
 use crate::state::{Route, Stores, ThreadStore};
@@ -399,15 +400,16 @@ impl ChatView {
             shell
                 .thread(parent)
                 .map(|t| t.title.clone())
-                .unwrap_or_else(|| "Parent thread".into())
+                .unwrap_or_else(|| t("Parent thread"))
         };
+        const DIVIDER: &str = "divider label; the parent thread title follows as a link";
         if let Some(parent) = parent.as_deref().filter(|_| side_chat || subagent) {
             return Some(ParentLink {
-                label: if side_chat { "Context from" } else { "Subagent of" },
+                label: if side_chat { t_ctx("Context from", DIVIDER) } else { t_ctx("Subagent of", DIVIDER) },
                 detail: title(parent),
                 icon: if side_chat { Lucide::MessagesSquare } else { Lucide::Bot },
                 open: (!self.embedded).then(|| ParentOpen::Thread(parent.to_owned())),
-                action: "Open parent thread",
+                action: t("Open parent thread"),
             });
         }
         let field = |key: &str| {
@@ -424,11 +426,11 @@ impl ChatView {
             // An agent step leads back to the run, which is where its work is read.
             let environment_id = run.get("environmentId").and_then(Value::as_str).map(str::to_owned);
             return Some(ParentLink {
-                label: "Step of the workflow run",
+                label: t("Step of the workflow run"),
                 detail: format!("{} · {}", part("workflow"), part("step")),
                 icon: Lucide::Bot,
                 open: Some(ParentOpen::Run { environment_id, run_id: part("runId") }),
-                action: "Open run",
+                action: t("Open run"),
             });
         }
         let delegated = field("delegatedFrom")?;
@@ -443,11 +445,11 @@ impl ChatView {
             .and_then(|o| o.get("label").and_then(Value::as_str).map(str::to_owned))
             .unwrap_or_default();
         Some(ParentLink {
-            label: "Subagent of",
-            detail: format!("{title} on {environment}"),
+            label: t_ctx("Subagent of", DIVIDER),
+            detail: t_with("{title} on {environment}", &[("title", &title), ("environment", &environment)]),
             icon: Lucide::Bot,
             open: None,
-            action: "Open parent thread",
+            action: t("Open parent thread"),
         })
     }
 
@@ -1042,9 +1044,10 @@ impl ChatView {
         let item_index = entry.item;
         let turn = detail.items.get(entry.item);
         let kind = turn.map(|i| i.kind.as_str()).unwrap_or("");
+        let label = entry.label.text();
         // A failed provider turn draws its own row (`failureItem`).
         if let Some(turn) = turn.filter(|t| t.kind == "error" && t.status == "failed") {
-            return tl::work::provider_error(turn, &entry.label, cx);
+            return tl::work::provider_error(turn, &label, cx);
         }
         let ctx = self.timeline_ctx(cx);
         let trailing = turn.and_then(|turn| match turn.kind.as_str() {
@@ -1071,7 +1074,7 @@ impl ChatView {
         let cut_off = notice && {
             let mut font = window.text_style().font();
             font.weight = FontWeight::MEDIUM;
-            let label = super::tracked::width(&entry.label, font, px(14.), 0., window);
+            let label = super::tracked::width(&label, font, px(14.), 0., window);
             // The row's 2px insets, the 24px icon slot and its 6px gap.
             let room = self.lane_width.get() - px(if nested { 28. } else { 0. }) - px(34.);
             label > room
@@ -1120,7 +1123,7 @@ impl ChatView {
                     .truncate()
                     .when(notice_color.is_some(), |d| d.font_weight(FontWeight::MEDIUM))
                     .text_color(label_color)
-                    .child(entry.label.clone()),
+                    .child(label.clone()),
             )
             .children(trailing)
             .when(entry.failed, |l| {
@@ -1139,9 +1142,9 @@ impl ChatView {
             })
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_entry(item_index, cx)));
         let body_text = if notice {
-            Some(entry.detail.clone().unwrap_or_else(|| entry.label.clone()))
+            Some(entry.detail.as_ref().map_or(label, |d| d.text()))
         } else {
-            entry.detail.clone()
+            entry.detail.as_ref().map(|d| d.text())
         };
         let body = body_text.filter(|_| expanded && expandable).map(|detail| {
             div()
@@ -1168,7 +1171,7 @@ impl ChatView {
                 crate::ui::pull_request::parts::xs_button(
                     SharedString::from(format!("entry-open-diff-{}", entry.item)),
                     None,
-                    "Open diff",
+                    crate::i18n::t_jsx("Open diff"),
                     crate::ui::dialog::Variant::Outline,
                     true,
                     cx,
@@ -1220,7 +1223,7 @@ impl ChatView {
                                     .size(px(16.))
                                     .text_color(theme.muted_foreground),
                             )
-                            .child(div().text_color(theme.muted_foreground).child("Agent"))
+                            .child(div().text_color(theme.muted_foreground).child(t_ctx("Agent", "sender of a message from another agent")))
                             .child(
                                 div()
                                     .max_w(px(320.))
@@ -1295,7 +1298,7 @@ impl ChatView {
                             .child(if text.trim().is_empty() && !turn.streaming() {
                                 div()
                                     .text_color(theme.muted_foreground)
-                                    .child("(empty response)")
+                                    .child(t("(empty response)"))
                                     .into_any_element()
                             } else {
                                 Self::markdown(format!("msg-{}", turn.id), &text, cx)
@@ -1372,7 +1375,7 @@ impl ChatView {
                             .min_w_0()
                             .truncate()
                             .text_color(extra.secondary_label)
-                            .child(summary),
+                            .child(summary.text()),
                     )
                     .child(
                         lucide(if expanded {
@@ -1462,7 +1465,7 @@ impl ChatView {
                                     .min_w_0()
                                     .truncate()
                                     .text_color(theme.foreground.opacity(0.7))
-                                    .child(label),
+                                    .child(label.text()),
                             ),
                     );
                 Self::lane(live, 6.)
@@ -1511,8 +1514,8 @@ impl ChatView {
             Row::Approval { request_id } => self.render_approval(&request_id, &thread_id, cx),
             Row::WorkingFor { started_ms } => {
                 let label = match started_ms {
-                    Some(start) => format!("Working for {}", format_elapsed(now_ms() - start)),
-                    None => "Working...".into(),
+                    Some(start) => crate::i18n::t_fill("Working for <WorkingTimer/>", &[("WorkingTimer", &format_elapsed(now_ms() - start))]),
+                    None => crate::i18n::t_jsx("Working..."),
                 };
                 Self::lane(
                     h_flex()
@@ -1546,7 +1549,7 @@ impl ChatView {
                                     .text_color(extra.icon_muted),
                             ),
                     )
-                    .child(div().min_w_0().truncate().child(label)),
+                    .child(div().min_w_0().truncate().child(label.text())),
                 6.,
             ),
             Row::TurnFold {
@@ -1561,9 +1564,9 @@ impl ChatView {
                 // skeleton while the work it opened loads.
                 let foreground = theme.foreground;
                 let label = if work_error {
-                    format!("{label} · Couldn't load work. Click to retry.")
+                    format!("{} · {}", label.text(), crate::i18n::t("Couldn't load work. Click to retry."))
                 } else {
-                    label
+                    label.text()
                 };
                 let loading = expanded && !deferred.is_empty() && !work_error;
                 let view = cx.entity().downgrade();
@@ -1626,7 +1629,7 @@ impl ChatView {
             .started_ms()
             .map(|at| crate::model::timeline::day_aware_time(at, now_ms()))
             .unwrap_or_default();
-        let copy = |id: String, icon: Lucide, label: &'static str, value: String, cx: &App| {
+        let copy = |id: String, icon: Lucide, label: String, value: String, cx: &App| {
             icon_button(SharedString::from(id), icon, 24., 12., cx)
                 .tooltip(tip(label))
                 .on_click(move |_, _, cx| {
@@ -1645,7 +1648,7 @@ impl ChatView {
                 .items_center()
                 .justify_center()
                 .rounded(px(6.))
-                .tooltip(tip("Edit from here"))
+                .tooltip(tip(t("Edit from here")))
                 .child(lucide(Lucide::Pencil).size(px(12.)).text_color(if disabled {
                     theme.background.blend(extra.icon_muted.opacity(0.64))
                 } else {
@@ -1676,7 +1679,7 @@ impl ChatView {
                     .child(copy(
                         format!("copy-{}", turn.id),
                         Lucide::Copy,
-                        "Copy message",
+                        t("Copy message"),
                         text.to_owned(),
                         cx,
                     ))
@@ -1684,7 +1687,7 @@ impl ChatView {
                         copy(
                             format!("copy-link-{}", turn.id),
                             Lucide::Link,
-                            "Copy prompt link",
+                            t("Copy prompt link"),
                             link,
                             cx,
                         )
@@ -1732,10 +1735,7 @@ impl ChatView {
             return;
         }
         if self.thread.read(cx).detail.active_run().is_some() {
-            self.stores.notify_error(
-                "Interrupt the current turn before reverting checkpoints.",
-                cx,
-            );
+            self.stores.notify_error(t("Interrupt the current turn before reverting checkpoints."), cx);
             return;
         }
         let thread = self.thread.read(cx);
@@ -1780,10 +1780,7 @@ impl ChatView {
             return;
         };
         let Some(checkpoint) = crate::model::rewind::find_checkpoint(&detail, turn_count) else {
-            self.stores.notify_error(
-                "The thread has changed. Select a message to rewind again.",
-                cx,
-            );
+            self.stores.notify_error(t("The thread has changed. Select a message to rewind again."), cx);
             return;
         };
         let command = json!({
@@ -1832,7 +1829,7 @@ impl ChatView {
                         composer.recall(prompt, records, window, cx)
                     }),
                     Ok(Err(error)) => this.stores.notify_error(error, cx),
-                    Err(_) => this.stores.notify_error("Failed to revert thread state.", cx),
+                    Err(_) => this.stores.notify_error(t("Failed to revert thread state."), cx),
                 }
                 cx.notify();
             });
@@ -1852,7 +1849,7 @@ impl ChatView {
         match link.open {
             Some(ParentOpen::Thread(parent)) => {
                 let stores = self.stores.clone();
-                divider = divider.action(link.action, move |_, cx| {
+                divider = divider.action(link.action.clone(), move |_, cx| {
                     stores.navigate(Route::Thread(parent.clone()), cx)
                 });
             }
@@ -1904,7 +1901,7 @@ impl ChatView {
                         12.,
                         cx,
                     )
-                    .tooltip(tip("Copy message"))
+                    .tooltip(tip(t("Copy message")))
                     .on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
                     }),
@@ -1920,7 +1917,7 @@ impl ChatView {
                         12.,
                         cx,
                     )
-                    .tooltip(tip("Fork from this response"))
+                    .tooltip(tip(t("Fork from this response")))
                     .on_click(move |_, _, cx| {
                         let target = crate::client::new_id();
                         stores.dispatch(commands::fork_from_run(&thread_id, &target, &run_id, &title));
@@ -1942,7 +1939,7 @@ impl ChatView {
                             }
                             cx.update(|cx| {
                                 stores.notify_error(
-                                    "The fork was created, but its thread data did not reach this client. Reconnect and try opening it from the sidebar.",
+                                    t("The fork was created, but its thread data did not reach this client. Reconnect and try opening it from the sidebar."),
                                     cx,
                                 )
                             });
@@ -1975,7 +1972,7 @@ impl ChatView {
             12.,
             cx,
         )
-        .tooltip(tip("Reply to this response"))
+        .tooltip(tip(t("Reply to this response")))
         .on_click(cx.listener(move |this, _, window, cx| {
             let Some(thread_id) = this.thread.read(cx).thread_id.clone() else {
                 return;
@@ -2119,9 +2116,9 @@ impl ChatView {
                     .or_else(|| shell.default_project())
                     .map(|p| p.title.clone())
                     .unwrap_or_default(),
-                "New thread".to_owned(),
+                t("New thread"),
             ),
-            Route::Settings | Route::Page(_) => (String::new(), "Settings".to_owned()),
+            Route::Settings | Route::Page(_) => (String::new(), t("Settings")),
         };
         // The header is the title bar: it drags the window, and its controls stop short of the
         // native caption buttons (`--workspace-controls-right`).
@@ -2200,7 +2197,7 @@ impl ChatView {
         let details = toggle(
             "toggle-details",
             Lucide::SquareMenu,
-            super::keys::titled("Toggle thread details", "threadPanel.toggle", cx),
+            super::keys::titled(&t("Toggle thread details"), "threadPanel.toggle", cx),
             details_open,
         )
         .on_click(move |_, _, cx| {
@@ -2291,7 +2288,7 @@ impl ChatView {
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.foreground)
                         .child(lucide(Lucide::Paperclip).size(px(16.)).text_color(primary))
-                        .child("Drop files to attach"),
+                        .child(crate::i18n::t_jsx("Drop files to attach")),
                 ),
         )
     }
@@ -2502,7 +2499,7 @@ impl ChatView {
                 .justify_center()
                 .tw_sm()
                 .text_color(theme.muted_foreground)
-                .child("Send a message to start the conversation.")
+                .child(crate::i18n::t_jsx("Send a message to start the conversation."))
                 .into_any_element()
         })
     }
@@ -2601,7 +2598,7 @@ impl ChatView {
         } else {
             (px(24.), px(32.))
         };
-        let heading = |text: &'static str| {
+        let heading = |text: String| {
             div()
                 .text_size(size)
                 .line_height(leading)
@@ -2629,23 +2626,26 @@ impl ChatView {
             v_flex()
                 .w_full()
                 .items_center()
-                .when(!short, |h| h.child(heading("What should we work on?")))
+                .when(!short, |h| h.child(heading(crate::i18n::t_jsx("What should we work on?"))))
         } else {
             let name: SharedString = project
                 .as_ref()
                 .map(|p| p.title.clone())
-                .unwrap_or_else(|| "Choose a project".into())
+                .unwrap_or_else(|| t("Choose a project"))
                 .into();
-            let lead = "What should we build in";
+            // One sentence for translators; the picker goes where the placeholder was.
+            let sentence = t_with("What should we build in {project}?", &[("project", "\u{e000}")]);
+            let (before, after) = sentence.split_once('\u{e000}').unwrap_or((&sentence, ""));
+            let (lead, suffix) = (before.trim().to_owned(), after.trim_end().to_owned());
             let inline = super::chrome::media_width(window) >= px(1024.) && {
                 let font = |weight| Font {
                     weight,
                     ..font(theme.font_family.clone())
                 };
-                let width = super::tracked::width(lead, font(FontWeight::NORMAL), size, TIGHT, window)
+                let width = super::tracked::width(&lead, font(FontWeight::NORMAL), size, TIGHT, window)
                     + px(8.)
                     + super::tracked::width(&name, font(FontWeight::MEDIUM), size, TIGHT, window)
-                    + super::tracked::width("?", font(FontWeight::NORMAL), size, TIGHT, window);
+                    + super::tracked::width(&suffix, font(FontWeight::NORMAL), size, TIGHT, window);
                 width <= px(lane_max(cx)).min(viewport.width - px(top_bar()))
             };
             if inline {
@@ -2659,14 +2659,14 @@ impl ChatView {
                     .child(
                         h_flex()
                             .child(picker(name, size, TIGHT))
-                            .when(!short, |h| h.child(heading("?"))),
+                            .when(!short && !suffix.is_empty(), |h| h.child(heading(suffix))),
                     )
             } else {
                 v_flex()
                     .w_full()
                     .items_center()
                     .gap_2()
-                    .when(!short, |h| h.child(heading("What should we build?")))
+                    .when(!short, |h| h.child(heading(t("What should we build?"))))
                     .child(div().line_height(px(24.)).child(picker(name, px(16.), 0.)))
             }
         };
@@ -2674,7 +2674,7 @@ impl ChatView {
             let content = if is_scratch {
                 div()
                     .line_height(px(20.))
-                    .child(picker("No project".into(), px(14.), 0.))
+                    .child(picker(t("No project").into(), px(14.), 0.))
                     .into_any_element()
             } else {
                 div()
@@ -2686,7 +2686,7 @@ impl ChatView {
                     .when_some(super::keys::label("chat.newWithoutProject", cx), |d, shortcut| {
                         d.tooltip(tip(shortcut))
                     })
-                    .child("or start without a project")
+                    .child(crate::i18n::t_jsx("or start without a project"))
                     .on_click(cx.listener(|this, _, _, cx| this.start_scratch(cx)))
                     .into_any_element()
             };
@@ -2724,7 +2724,7 @@ impl ChatView {
                     }
                 }
                 Ok(Err(error)) => {
-                    let toast = crate::state::Toast::error("Could not start without a project")
+                    let toast = crate::state::Toast::error(t("Could not start without a project"))
                         .error_description(error);
                     stores.show_toast(toast, cx);
                 }
@@ -2748,13 +2748,13 @@ impl ChatView {
                     .text_size(px(30.))
                     .line_height(px(36.))
                     .text_color(theme.foreground)
-                    .child("What should we work on?"),
+                    .child(crate::i18n::t_jsx("What should we work on?")),
             )
             .child(
                 div()
                     .tw_sm()
                     .text_color(theme.muted_foreground)
-                    .child("Add a project to start your first thread."),
+                    .child(t("Add a project to start your first thread.")),
             )
             .child(
                 div()
@@ -2770,7 +2770,7 @@ impl ChatView {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.primary_foreground)
                     .cursor_pointer()
-                    .child("Add project")
+                    .child(crate::i18n::t_jsx("Add project"))
                     .on_click(|_, window, cx| super::add_project(window, cx)),
             )
             .into_any_element()
@@ -3003,12 +3003,12 @@ fn top_fade(background: Hsla) -> Div {
 
 /// `parentThreadLink`: the divider that leads a thread which belongs to another.
 struct ParentLink {
-    label: &'static str,
+    label: String,
     detail: String,
     icon: Lucide,
     /// What the divider's action opens, when it opens something from here.
     open: Option<ParentOpen>,
-    action: &'static str,
+    action: String,
 }
 
 enum ParentOpen {
@@ -3064,9 +3064,9 @@ impl Render for RevertConfirm {
             .child(
                 dialog::popup("revert-popup", 512., cx)
                     .child(dialog::header(
-                        "Edit from here?",
+                        crate::i18n::t_jsx("Edit from here?"),
                         Some(
-                            "Rewind chat to before this message. Your prompt and attachments return to the composer. \u{201c}Revert files too\u{201d} also undoes your own edits."
+                            crate::i18n::t_jsx("Rewind chat to before this message. Your prompt and attachments return to the composer. \u{201c}Revert files too\u{201d} also undoes your own edits.")
                                 .into(),
                         ),
                         cx,
@@ -3074,14 +3074,14 @@ impl Render for RevertConfirm {
                     .child(
                         dialog::footer(cx)
                             .child(
-                                dialog::button("revert-cancel", None, "Cancel", Variant::Outline, cx)
+                                dialog::button("revert-cancel", None, crate::i18n::t_jsx("Cancel"), Variant::Outline, cx)
                                     .on_click(move |_, window, cx| close(window, cx)),
                             )
                             .child(
                                 dialog::button_with(
                                     "revert-files",
                                     None,
-                                    "Revert files too",
+                                    crate::i18n::t_jsx("Revert files too"),
                                     Variant::DestructiveOutline,
                                     self.files,
                                     cx,
@@ -3092,7 +3092,7 @@ impl Render for RevertConfirm {
                                 dialog::button(
                                     "revert-keep",
                                     None,
-                                    "Revert and keep changes",
+                                    crate::i18n::t_jsx("Revert and keep changes"),
                                     Variant::Primary,
                                     cx,
                                 )

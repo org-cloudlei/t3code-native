@@ -1,6 +1,8 @@
 //! The ref picker (`BranchPicker.tsx`) and what picking does (`BranchToolbarBranchSelector.tsx`):
 //! switch the checkout to a ref, create one, or, for a new worktree, pick its base.
 
+use crate::i18n::t;
+use crate::i18n::t_jsx;
 use super::store::{self, Hold};
 use super::workspace;
 use crate::client::new_id;
@@ -215,7 +217,7 @@ fn set_branch(
     cx: &mut App,
 ) -> bool {
     if blocked(target, worktree.as_deref()) {
-        stores.toast(ToastKind::Warning, BLOCKED, None, Some(5), cx);
+        stores.toast(ToastKind::Warning, t(BLOCKED), None, Some(5), cx);
         return false;
     }
     match &target.owner {
@@ -346,7 +348,7 @@ fn switch_to(stores: &Stores, target: &Target, r: VcsRef, cx: &mut App) {
                 }
                 Ok(Err(error)) => stores.toast(
                     ToastKind::Error,
-                    "Failed to switch ref.",
+                    t("Failed to switch ref."),
                     Some(vcs::branch_error_message(&error).into()),
                     Some(5),
                     cx,
@@ -401,7 +403,7 @@ fn create(stores: &Stores, target: Target, raw: &str, cx: &mut App) {
                 }
                 Ok(Err(error)) => stores.toast(
                     ToastKind::Error,
-                    "Failed to create and switch ref.",
+                    t("Failed to create and switch ref."),
                     Some(vcs::branch_error_message(&error).into()),
                     Some(5),
                     cx,
@@ -427,7 +429,7 @@ struct PickerState {
 
 impl PickerState {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search refs..."));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("Search refs...")));
         let subscription = cx.subscribe(&search, |this, search, event: &InputEvent, cx| {
             if let InputEvent::Change = event {
                 let query = search.read(cx).value().to_string();
@@ -759,7 +761,7 @@ fn render_popup(
                 .context_menu(move |menu, _, _| {
                     let copy = copy.clone();
                     menu.item(
-                        gpui_kit::component::menu::PopupMenuItem::new("Copy branch name")
+                        gpui_kit::component::menu::PopupMenuItem::new(t("Copy branch name"))
                             .icon(lucide(Lucide::Copy))
                             .on_click(move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
@@ -772,7 +774,7 @@ fn render_popup(
                 div()
                     .min_w_0()
                     .truncate()
-                    .child(format!("Create new ref \"{}\"", sanitize_new_ref_name(raw))),
+                    .child(crate::i18n::t_text("Create new ref \"{1}\"", &[&sanitize_new_ref_name(raw)], None)),
             )
             .into_any_element(),
         };
@@ -832,7 +834,7 @@ fn render_popup(
             .tw_xs()
             .cursor_pointer()
             .tooltip(tip(
-                "Uses the latest commit of the base branch’s tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing.",
+                t("Uses the latest commit of the base branch’s tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing."),
             ))
             .on_click(move |_, _, cx| {
                 if let Owner::Draft { project_id } = &owner {
@@ -847,7 +849,7 @@ fn render_popup(
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.muted_foreground)
                     .child(lucide(Lucide::RefreshCw).size_3().flex_none())
-                    .child(div().truncate().child("Start from remote")),
+                    .child(div().truncate().child(t_jsx("Start from remote"))),
             )
             .child(super::switch(checked, true, cx))
     });
@@ -889,7 +891,7 @@ fn render_popup(
                             .text_center()
                             .tw_sm()
                             .text_color(theme.muted_foreground)
-                            .child("No refs found."),
+                            .child(t_jsx("No refs found.")),
                     )
                 })
                 .when(!frame.items.is_empty(), |v| {
@@ -905,7 +907,7 @@ fn render_popup(
                     )
                 })
                 .children(origin)
-                .children(notice.map(|n| status_line(n.to_owned())))
+                .children(notice.map(|n| status_line(t(n))))
                 .children(status.map(status_line)),
         )
         .into_any_element()

@@ -194,7 +194,9 @@ pub fn list() -> async_channel::Receiver<Result<Vec<Device>, String>> {
                             .map(|d| d.name().to_owned())
                             .ok()
                             .filter(|name| !name.is_empty())
-                            .unwrap_or_else(|| format!("Microphone {}", index + 1));
+                            .unwrap_or_else(|| {
+                                crate::i18n::t_with("Microphone {number}", &[("number", &crate::i18n::number(index + 1))])
+                            });
                         Some(Device { device_id, label })
                     })
                     .collect()

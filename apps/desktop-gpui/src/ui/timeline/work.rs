@@ -7,6 +7,7 @@ use crate::model::timeline::now_ms;
 use crate::theme;
 use crate::ui::dialog::Variant;
 use crate::ui::widgets::{Typography, lucide};
+use crate::i18n::t_jsx;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::prelude::FluentBuilder;
@@ -45,7 +46,7 @@ fn upcoming(ms: i64, now: i64) -> String {
     let time = at.format("%-I:%M %p").to_string();
     match days {
         0 => time,
-        1 => format!("tomorrow at {time}"),
+        1 => crate::i18n::t_with("tomorrow at {time}", &[("time", &time)]),
         _ if at.year() == today.year() => format!("{} {time}", at.format("%-m/%-d")),
         _ => format!("{} {time}", at.format("%-m/%-d/%Y")),
     }
@@ -61,12 +62,11 @@ pub fn provider_error(item: &TurnItem, label: &str, cx: &App) -> AnyElement {
     let color = if warning { extra.warning } else { theme.danger };
     let label = if warning {
         match crate::model::timestamp_ms(failure.get("resetAt").and_then(Value::as_str)) {
-            Some(reset) => format!(
-                "Usage limit reached. Retry after {} ({}).",
-                upcoming(reset, now_ms()),
-                zone_name()
+            Some(reset) => crate::i18n::t_with(
+                "Usage limit reached. Retry after {resetTime}.",
+                &[("resetTime", &format!("{} ({})", upcoming(reset, now_ms()), zone_name()))],
             ),
-            None => "Usage limit reached.".into(),
+            None => crate::i18n::t("Usage limit reached."),
         }
     } else {
         label.to_owned()
@@ -112,7 +112,7 @@ pub fn provider_error(item: &TurnItem, label: &str, cx: &App) -> AnyElement {
                 button(
                     SharedString::from(format!("verify-google-{}", item.id)),
                     None,
-                    "Verify Google account",
+                    t_jsx("Verify Google account"),
                     Variant::Outline,
                     Size::Xs,
                     true,
@@ -139,7 +139,7 @@ pub fn open_created(ctx: &Ctx, item: &TurnItem, cx: &App) -> Option<AnyElement> 
             .text_color(primary)
             .cursor_pointer()
             .hover(|s| s.underline())
-            .child("Open chat")
+            .child(t_jsx("Open chat"))
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 super::open_thread(&stores, &current, &target, false, cx)
@@ -160,7 +160,7 @@ pub fn open_notified(ctx: &Ctx, item: &TurnItem, cx: &App) -> Option<AnyElement>
     Some(
         inline_button(
             SharedString::from(format!("open-notified-{}", item.id)),
-            "Open subagent",
+            t_jsx("Open subagent"),
             Tone::Default,
             true,
             cx,

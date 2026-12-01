@@ -162,7 +162,7 @@ pub fn opening_block(
                         .tw_2xs()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.muted_foreground)
-                        .child("Workflow started"),
+                        .child(crate::i18n::t_jsx("Workflow started")),
                 )
                 .child(
                     div()
@@ -268,7 +268,7 @@ fn script(
             crate::ui::dialog::button(
                 SharedString::from(format!("workflow-script-fold-{message_id}")),
                 None,
-                if expanded { "Show less" } else { "Show full script" },
+                if expanded { crate::i18n::t("Show less") } else { crate::i18n::t("Show full script") },
                 crate::ui::dialog::Variant::GhostMuted,
                 cx,
             )

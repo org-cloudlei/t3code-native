@@ -1,6 +1,8 @@
 //! "Publish repository" (`PublishRepositoryDialog` in `GitActionsControl.tsx`): pick a host,
 //! name the repository and its visibility, then `sourceControl.publishRepository`.
 
+use crate::i18n::{t, t_with};
+use crate::i18n::{t_jsx, t_jsx_ctx};
 use super::actions::GitTarget;
 use super::overlay;
 use crate::model::vcs;
@@ -244,7 +246,7 @@ impl PublishDialog {
                         this.step = 2;
                     }
                     Ok(Err(error)) => this.error = Some(vcs::error_message(&error)),
-                    Err(_) => this.error = Some("An error occurred.".into()),
+                    Err(_) => this.error = Some(t("An error occurred.")),
                 }
                 cx.notify();
             });
@@ -255,7 +257,7 @@ impl PublishDialog {
     fn render_steps(&self, provider: Option<&Provider>, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let dark = theme.is_dark();
-        let names = ["Provider", "Repository", "Summary"];
+        let names = [t("Provider"), t("Repository"), t("Summary")];
         let summaries = [
             provider.map(|p| p.label.to_owned()),
             self.result
@@ -279,7 +281,7 @@ impl PublishDialog {
             let enabled = self.step != 2 && index < names.len() - 1 && index <= self.step;
             let label = match (&summaries[index], done) {
                 (Some(summary), true) => format!("{name}: {summary}"),
-                _ => (*name).to_owned(),
+                _ => name.clone(),
             };
             let card = theme.popover;
             list = list.child(
@@ -400,7 +402,7 @@ impl Render for PublishDialog {
             && !self.pending
             && !owner.trim().is_empty()
             && !name.trim().is_empty();
-        let section = |label: &'static str| {
+        let section = |label: String| {
             div()
                 .tw_xs()
                 .font_weight(FontWeight::MEDIUM)
@@ -441,7 +443,7 @@ impl Render for PublishDialog {
                                     .border_color(extra.warning.opacity(0.32))
                                     .text_size(px(11.))
                                     .text_color(extra.warning_foreground)
-                                    .child("Setup Required"),
+                                    .child(t_jsx("Setup Required")),
                             )
                         })
                         .when(p.ready, |c| {
@@ -453,11 +455,11 @@ impl Render for PublishDialog {
                         });
                     grid = grid.child(card);
                 }
-                v_flex().gap_2().child(section("Provider")).child(grid).into_any_element()
+                v_flex().gap_2().child(section(t_jsx("Provider"))).child(grid).into_any_element()
             }
             1 => {
                 let host = provider.as_ref().map(|p| p.host.clone()).unwrap_or_default();
-                let visibility = |id: &'static str, public: bool, icon: Lucide, label: &'static str, desc: &'static str, cx: &mut Context<Self>| {
+                let visibility = |id: &'static str, public: bool, icon: Lucide, label: String, desc: String, cx: &mut Context<Self>| {
                     Self::card(id, self.public == public, cx)
                         .py(px(10.))
                         .child(lucide(icon).size_4().flex_none().text_color(theme.muted_foreground))
@@ -475,7 +477,7 @@ impl Render for PublishDialog {
                 v_flex()
                     .gap_5()
                     .child(
-                        v_flex().gap_2().child(section("Repository")).child(
+                        v_flex().gap_2().child(section(t_jsx("Repository"))).child(
                             h_flex()
                                 .w_full()
                                 .rounded(px(6.))
@@ -510,11 +512,11 @@ impl Render for PublishDialog {
                         ),
                     )
                     .child(
-                        v_flex().gap_2().child(section("Visibility")).child(
+                        v_flex().gap_2().child(section(t_jsx("Visibility"))).child(
                             h_flex()
                                 .gap_2()
-                                .child(visibility("publish-private", false, Lucide::Lock, "Private", "Only invited people", cx))
-                                .child(visibility("publish-public", true, Lucide::Globe, "Public", "Anyone on the web", cx)),
+                                .child(visibility("publish-private", false, Lucide::Lock, t("Private"), t("Only invited people"), cx))
+                                .child(visibility("publish-public", true, Lucide::Globe, t("Public"), t("Anyone on the web"), cx)),
                         ),
                     )
                     .child(
@@ -538,7 +540,7 @@ impl Render for PublishDialog {
                                         Lucide::ChevronRight
                                     })
                                     .size(px(14.)))
-                                    .child("Advanced"),
+                                    .child(t_jsx_ctx("Advanced", "publish dialog section of advanced options")),
                             )
                             .when(self.advanced, |v| {
                                 v.child(
@@ -550,7 +552,7 @@ impl Render for PublishDialog {
                                             v_flex()
                                                 .flex_1()
                                                 .gap(px(6.))
-                                                .child(section("Remote"))
+                                                .child(section(t_jsx_ctx("Remote", "git remote name")))
                                                 .child(super::field_frame(cx).h(px(32.)).px(px(11.)).child(
                                                     Input::new(&self.remote).appearance(false).p_0().tw_sm(),
                                                 )),
@@ -559,7 +561,7 @@ impl Render for PublishDialog {
                                             v_flex()
                                                 .flex_1()
                                                 .gap(px(6.))
-                                                .child(section("Protocol"))
+                                                .child(section(t_jsx("Protocol")))
                                                 .child(
                                                     h_flex()
                                                         .gap_1()
@@ -603,9 +605,10 @@ impl Render for PublishDialog {
                                 .tw_xs()
                                 .text_color(theme.muted_foreground)
                                 .child(super::spinner(14., cx))
-                                .child(format!(
-                                    "Publishing repository to {}...",
-                                    provider.as_ref().map_or("", |p| p.label)
+                                .child(crate::i18n::t_text(
+                                    "Publishing repository to {1}...",
+                                    &[provider.as_ref().map_or("", |p| p.label)],
+                                    None,
                                 )),
                         )
                     })
@@ -620,7 +623,7 @@ impl Render for PublishDialog {
                                 .bg(theme.danger.opacity(0.1))
                                 .tw_xs()
                                 .text_color(theme.danger)
-                                .child(div().font_weight(FontWeight::MEDIUM).child("Publish failed"))
+                                .child(div().font_weight(FontWeight::MEDIUM).child(t_jsx("Publish failed")))
                                 .child(div().mt(px(2.)).child(error)),
                         )
                     })
@@ -652,20 +655,22 @@ impl Render for PublishDialog {
                                 div()
                                     .tw_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(if pushed { "Repository published" } else { "Repository created" }),
+                                    .child(if pushed { t("Repository published") } else { t("Repository created") }),
                             )
                             .child(
                                 div().max_w(px(320.)).tw_xs().text_color(theme.muted_foreground).child(
                                     if pushed {
-                                        format!(
-                                            "{} is now live on {}.",
-                                            text("/branch"),
-                                            provider.as_ref().map_or("", |p| p.label)
+                                        t_with(
+                                            "{branch} is now live on {provider}.",
+                                            &[
+                                                ("branch", &text("/branch")),
+                                                ("provider", provider.as_ref().map_or("", |p| p.label)),
+                                            ],
                                         )
                                     } else {
-                                        format!(
-                                            "Remote \"{}\" is set up. Make a commit and push it to share your code.",
-                                            text("/remoteName")
+                                        t_with(
+                                            "Remote \"{remote}\" is set up. Make a commit and push it to share your code.",
+                                            &[("remote", &text("/remoteName"))],
                                         )
                                     },
                                 ),
@@ -695,7 +700,7 @@ impl Render for PublishDialog {
                         super::small(dialog::button(
                             "publish-open",
                             None,
-                            format!("Open on {}", provider.as_ref().map_or("", |p| p.label)),
+                            crate::i18n::t_text("Open on {1}", &[provider.as_ref().map_or("", |p| p.label)], None),
                             Variant::Outline,
                             cx,
                         ))
@@ -708,14 +713,14 @@ impl Render for PublishDialog {
         let footer = h_flex().justify_end().gap_2().px_6().py_4().map(|f| {
             if self.step == 2 {
                 f.child(
-                    dialog::button("publish-done", None, "Done", Variant::Primary, cx)
+                    dialog::button("publish-done", None, t_jsx_ctx("Done", "button, closes the finished publish dialog"), Variant::Primary, cx)
                         .on_click(|_, window, cx| overlay::close(window, cx)),
                 )
             } else {
                 let back = dialog::button_with(
                     "publish-back",
                     None,
-                    if self.step == 0 { "Cancel" } else { "Back" },
+                    if self.step == 0 { t_jsx("Cancel") } else { t_jsx("Back") },
                     Variant::Outline,
                     !self.pending,
                     cx,
@@ -731,7 +736,7 @@ impl Render for PublishDialog {
                 });
                 let next_enabled = any_ready && provider.as_ref().is_some_and(|p| p.ready);
                 let next = if self.step == 0 {
-                    dialog::button_with("publish-next", None, "Next", Variant::Primary, next_enabled, cx)
+                    dialog::button_with("publish-next", None, t_jsx("Next"), Variant::Primary, next_enabled, cx)
                         .when(next_enabled, |b| {
                             b.on_click(cx.listener(|this, _, window, cx| this.go_to(1, window, cx)))
                         })
@@ -739,7 +744,7 @@ impl Render for PublishDialog {
                     dialog::button_with(
                         "publish-submit",
                         None,
-                        if self.pending { "Publishing..." } else { "Publish" },
+                        if self.pending { t_jsx("Publishing...") } else { t_jsx_ctx("Publish", "verb") },
                         Variant::Primary,
                         can_publish,
                         cx,
@@ -770,8 +775,8 @@ impl Render for PublishDialog {
                 dialog::popup("publish-popup", 576., cx)
                     .child(
                         dialog::header(
-                            "Publish repository",
-                            Some("Pick where to host it, then point us at a repo to push to.".into()),
+                            t("Publish repository"),
+                            Some(t("Pick where to host it, then point us at a repo to push to.").into()),
                             cx,
                         )
                         .child(self.render_steps(provider.as_ref(), cx)),

@@ -634,5 +634,27 @@ pub fn t_text(key: &str, values: &[&str], branch: Option<&str>) -> String {
     out
 }
 
+/// A rich message as text with its slots filled: an element whose tag is a slot name
+/// (`<WorkingTimer/>`) becomes that slot's text, a value (`{1}`) the slot named by its index;
+/// other elements keep their own text.
+pub fn t_fill(key: &str, slots: &[(&str, &str)]) -> String {
+    fn flatten(parts: &[Rich], slots: &[(&str, &str)], out: &mut String) {
+        let slot = |name: &str| slots.iter().find(|(n, _)| *n == name).map(|(_, v)| *v);
+        for part in parts {
+            match part {
+                Rich::Text(text) => out.push_str(text),
+                Rich::Value(index) => out.push_str(slot(&index.to_string()).unwrap_or_default()),
+                Rich::Element { tag, children, .. } => match slot(tag) {
+                    Some(value) => out.push_str(value),
+                    None => flatten(children, slots, out),
+                },
+            }
+        }
+    }
+    let mut out = String::new();
+    flatten(&t_parts(key), slots, &mut out);
+    out
+}
+
 #[cfg(test)]
 mod tests;

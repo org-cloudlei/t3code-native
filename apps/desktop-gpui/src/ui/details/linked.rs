@@ -3,6 +3,7 @@
 //! `chat/ThreadDetailsIssueRows.tsx`. A row opens its detail in the thread's right panel; the
 //! displayed pull request's row carries its checks, watch and next step.
 
+use crate::i18n::{t, t_ctx, t_with};
 use super::{ROW, fill, icon};
 use crate::model::change_request::{self as cr, Reference};
 use crate::model::issue_detail as issue;
@@ -342,7 +343,7 @@ impl Linked {
                     .rounded(px(6.))
                     .font_weight(FontWeight::MEDIUM)
                     .hover(move |s| s.bg(meta_fill))
-                    .tooltip(tip(format!("Open checks: {summary}")))
+                    .tooltip(tip(t_with("Open checks: {summary}", &[("summary", &summary)])))
                     .child(parts::checks_state_icon(state, 14., cx))
                     .children(cr::checks_count_label(&detail.checks).map(|l| div().min_w_0().truncate().child(l))),
             );
@@ -359,7 +360,7 @@ impl Linked {
                     .rounded(px(6.))
                     .cursor_pointer()
                     .hover(move |s| s.bg(meta_fill))
-                    .tooltip(tip("Watching: the agent wakes when checks finish, someone comments, or the branch conflicts. Click to stop."))
+                    .tooltip(tip(crate::i18n::t_jsx("Watching: the agent wakes when checks finish, someone comments, or the branch conflicts. Click to stop.")))
                     .child(lucide(Lucide::Eye).size(px(14.)))
                     .on_click(move |_, _, _| {
                         if let Some(link) = &link {
@@ -379,23 +380,6 @@ impl Linked {
         meta = meta.child(div().flex_1());
         if let Some(action) = action {
             let busy = pending.is_some();
-            let (label, tone, tooltip) = match action {
-                "resolve" => ("Resolve", theme.danger, "Check the branch out and resolve the conflicts in a new thread"),
-                "ready" => (
-                    if pending.as_deref() == Some("ready") { "Marking..." } else { "Ready" },
-                    theme.primary,
-                    "Mark this pull request as ready for review",
-                ),
-                "fix" => ("Fix", theme.danger, "Fix the failing checks in a new thread"),
-                _ => (
-                    if pending.as_deref() == Some("merge") { "Merging..." } else { "Merge" },
-                    theme.primary,
-                    "Merge this pull request",
-                ),
-            };
-            // Resolve and Fix hand the work to a thread, which this client cannot start yet.
-            let enabled = !busy && matches!(action, "ready" | "merge");
-            let reference = current.reference.clone();
             let method = cr::resolve_merge_method(
                 &detail.allowed_merge_methods(),
                 &[stores
@@ -406,6 +390,50 @@ impl Linked {
                     .get("pullRequestMergeMethod")
                     .and_then(Value::as_str)],
             );
+            let term_key = if term.short == "MR" { "mr" } else { "pr" };
+            let method_key = |method: &str| if method == "fast-forward" { "fastForward".to_owned() } else { method.to_owned() };
+            let (label, tone, tooltip) = match action {
+                "resolve" => (
+                    t_ctx("Resolve", "verb, resolves merge conflicts"),
+                    theme.danger,
+                    t("Check the branch out and resolve the conflicts in a new thread"),
+                ),
+                "ready" => (
+                    if pending.as_deref() == Some("ready") {
+                        t("Marking...")
+                    } else {
+                        t_ctx("Ready", "verb, marks a draft pull request ready for review")
+                    },
+                    theme.primary,
+                    t_with(
+                        "Mark this {term, select, mr {merge request} cr {change request} other {pull request}} as ready for review",
+                        &[("term", term_key)],
+                    ),
+                ),
+                "fix" => (
+                    t_ctx("Fix", "verb, fixes failing checks"),
+                    theme.danger,
+                    t("Fix the failing checks in a new thread"),
+                ),
+                _ => (
+                    if pending.as_deref() == Some("merge") {
+                        t("Merging...")
+                    } else {
+                        t_ctx("Merge", "verb, merges a pull request")
+                    },
+                    theme.primary,
+                    t_with(
+                        "Merge this {term, select, mr {merge request} cr {change request} other {pull request}} ({method, select, merge {merge} squash {squash} rebase {rebase} fastForward {fast-forward} other {merge}})",
+                        &[
+                            ("term", term_key),
+                            ("method", &method_key(&method)),
+                        ],
+                    ),
+                ),
+            };
+            // Resolve and Fix hand the work to a thread, which this client cannot start yet.
+            let enabled = !busy && matches!(action, "ready" | "merge");
+            let reference = current.reference.clone();
             meta = meta.child(
                 h_flex()
                     .id("details-pr-action")
@@ -431,9 +459,17 @@ impl Linked {
                             let (reference, method) = (reference.clone(), method.clone());
                             parts::open_confirm(
                                 crate::ui::dialog::Confirm {
-                                    title: "Merge pull request?".into(),
+                                    title: t_with(
+                                        "Merge {term, select, mr {merge request} cr {change request} other {pull request}}?",
+                                        &[("term", term_key)],
+                                    )
+                                    .into(),
                                     description: Some(
-                                        format!("This merges #{number} using {}.", method.replace('-', " ")).into(),
+                                        t_with(
+                                            "This merges #{number} using {method, select, merge {merge} squash {squash} rebase {rebase} fastForward {fast-forward} other {merge}}.",
+                                            &[("number", &number.to_string()), ("method", &method_key(&method))],
+                                        )
+                                        .into(),
                                     ),
                                     destructive: false,
                                     on_confirm: Rc::new(move |_, cx| {
@@ -530,7 +566,7 @@ impl Linked {
                 SharedString::from(format!("details-issue-{index}")),
                 glyph,
                 title.clone(),
-                format!("Issue {display_key}: {title}"),
+                t_with("Issue {key}: {title}", &[("key", &display_key), ("title", &title)]),
                 move |cx| {
                     let url = url.clone();
                     crate::ui::right_panel::update(&stores, &thread, cx, |panel| {
@@ -573,7 +609,11 @@ fn more_button(key: &str, open: bool, remaining: usize, view: EntityId, cx: &App
         .text_color(cx.theme().muted_foreground)
         .hover(move |s| s.bg(fill))
         .child(icon(if open { Lucide::ChevronUp } else { Lucide::ChevronDown }, 16., cx))
-        .child(super::label(if open { "Show less".to_owned() } else { format!("Show {remaining} more") }))
+        .child(super::label(if open {
+            t("Show less")
+        } else {
+            t_with("Show {count} more", &[("count", &crate::i18n::number(remaining))])
+        }))
         .on_click(move |_, _, cx| {
             toggle(&key);
             App::notify(cx, view);

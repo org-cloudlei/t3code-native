@@ -3,8 +3,10 @@
 
 use super::{Ctx, Tone, inline_button};
 use crate::commands;
+use crate::i18n::{t, t_ctx, t_with};
 use crate::model::requests::{self, TextPart};
 use crate::theme;
+use crate::i18n::t_jsx;
 use crate::ui::popup;
 use crate::ui::widgets::{Typography, lucide, tip};
 use gpui_kit::assets::IconName as Lucide;
@@ -52,16 +54,12 @@ impl Approval {
                     .collect::<Vec<_>>()
             })
             .filter(|o| !o.is_empty())
+            // The built-in options leave their labels to `option_label`, which translates them.
             .unwrap_or_else(|| {
-                [
-                    ("cancel", "Cancel"),
-                    ("decline", "Decline"),
-                    ("acceptForSession", "Always allow this session"),
-                    ("accept", "Approve"),
-                ]
-                .into_iter()
-                .map(|(d, l)| (d.to_owned(), l.to_owned(), None))
-                .collect()
+                ["cancel", "decline", "acceptForSession", "accept"]
+                    .into_iter()
+                    .map(|d| (d.to_owned(), String::new(), None))
+                    .collect()
             });
         Self {
             thread_id: thread_id.to_owned(),
@@ -78,14 +76,31 @@ impl Approval {
     }
 
     /// `APPROVAL_PRESENTATION`: the icon, the row's name and what its text is.
-    fn presentation(&self) -> (Lucide, &'static str, &'static str) {
+    fn presentation(&self) -> (Lucide, String, String) {
         match self.kind.as_str() {
-            "command" => (Lucide::Terminal, "Command approval", "Command"),
-            "file-change" => (Lucide::SquarePen, "File change approval", "File change"),
-            "file-read" => (Lucide::Eye, "File read approval", "File to read"),
-            "permission" => (Lucide::Wrench, "App permission approval", "Permission request"),
-            _ => (Lucide::Hammer, "App access approval", "App access request"),
+            "command" => (
+                Lucide::Terminal,
+                t("Command approval"),
+                t_ctx("Command", "noun, shell command awaiting approval"),
+            ),
+            "file-change" => (Lucide::SquarePen, t("File change approval"), t("File change")),
+            "file-read" => (Lucide::Eye, t("File read approval"), t("File to read")),
+            "permission" => (Lucide::Wrench, t("App permission approval"), t("Permission request")),
+            _ => (Lucide::Hammer, t("App access approval"), t("App access request")),
         }
+    }
+}
+
+/// A provider option's own label; the built-in options' (`DEFAULT_APPROVAL_OPTIONS`) translated.
+fn option_label(decision: &str, label: &str) -> String {
+    const RESPONSE: &str = "verb, response to an approval request";
+    match (decision, label) {
+        (_, label) if !label.is_empty() => label.to_owned(),
+        ("cancel", _) => t_ctx("Cancel", RESPONSE),
+        ("decline", _) => t_ctx("Decline", RESPONSE),
+        ("acceptForSession", _) => t("Always allow this session"),
+        ("accept", _) => t_ctx("Approve", RESPONSE),
+        (decision, _) => decision.to_owned(),
     }
 }
 
@@ -135,33 +150,18 @@ pub fn approval_text(id: &str, text: &str, cx: &App) -> AnyElement {
     let clipped = clips(&head) || (hidden > 0 && clips(&tail));
     let mut column = v_flex().min_w_0().child(text_box(format!("approval-text-{id}").into(), &head, cx));
     if hidden == 0 && clipped {
-        column = column.child(note("Scroll to read all of it.".into()));
+        column = column.child(note(t_jsx("Scroll to read all of it.")));
     }
     if hidden > 0 {
-        let count = format_count(hidden);
         column = column
-            .child(note(if hidden == 1 {
-                format!("… {count} character in the middle is not shown. The text ends with:")
-            } else {
-                format!("… {count} characters in the middle are not shown. The text ends with:")
-            }))
+            .child(note(t_with(
+                "{count, plural, one {… {hidden} character in the middle is not shown.} other {… {hidden} characters in the middle are not shown.}} The text ends with:",
+                &[("count", &hidden.to_string()), ("hidden", &crate::i18n::number(hidden))],
+            )))
             .child(text_box(format!("approval-tail-{id}").into(), &tail, cx))
-            .when(clipped, |c| c.child(note("Scroll each part to read all of it.".into())));
+            .when(clipped, |c| c.child(note(t_jsx("Scroll each part to read all of it."))));
     }
     column.into_any_element()
-}
-
-/// `toLocaleString` for a count: thousands separated by commas.
-fn format_count(count: usize) -> String {
-    let digits = count.to_string();
-    let mut out = String::new();
-    for (index, c) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
 }
 
 /// `ComposerPendingApprovalActions presentation="inline"`: decline and accept as inline buttons,
@@ -189,7 +189,7 @@ pub fn actions(
     for (decision, label, warn) in primary {
         let tone = if decision == "accept" { Tone::Default } else { Tone::Muted };
         let respond = respond.clone();
-        let label = if label.is_empty() { decision.clone() } else { label };
+        let label = option_label(&decision, &label);
         let button = inline_button(
             SharedString::from(format!("approve-{}-{decision}", approval.request_id)),
             "",
@@ -209,7 +209,7 @@ pub fn actions(
     if !more.is_empty() {
         let trigger = inline_button(
             SharedString::from(format!("approve-more-{}", approval.request_id)),
-            "More",
+            t_ctx("More", "button that opens more approval options"),
             Tone::Muted,
             enabled,
             cx,
@@ -231,7 +231,7 @@ pub fn actions(
                                     .when(warn.is_some(), |i| {
                                         i.child(lucide(Lucide::TriangleAlert).size(px(12.)).text_color(warning))
                                     })
-                                    .child(div().min_w_0().whitespace_normal().child(label.clone()))
+                                    .child(div().min_w_0().whitespace_normal().child(option_label(&decision, label)))
                                     .when_some(warn.clone(), |i, warn| i.tooltip(tip(warn)))
                                     .on_click(move |_, window, cx| {
                                         respond(decision.clone(), cx);
@@ -260,25 +260,25 @@ fn push_hook_rows(push_hooks: &Value, cx: &App) -> AnyElement {
             .text_color(theme.foreground)
             .child(text.to_owned())
     };
-    let row = |label: &str, value: AnyElement| {
+    let row = |label: String, value: AnyElement| {
         h_flex()
             .items_start()
             .gap_2()
-            .child(div().flex_none().text_color(theme.muted_foreground).child(label.to_owned()))
+            .child(div().flex_none().text_color(theme.muted_foreground).child(label))
             .child(value)
     };
     let mut rows = v_flex().gap_0p5();
     if let Some(branch) = push_hooks.get("branch").and_then(Value::as_str) {
-        rows = rows.child(row("Branch", code(branch).into_any_element()));
+        rows = rows.child(row(t_ctx("Branch", "field label"), code(branch).into_any_element()));
     }
     for file in push_hooks.get("files").and_then(Value::as_array).into_iter().flatten() {
-        rows = rows.child(row("Hook file", code(file.as_str().unwrap_or("")).into_any_element()));
+        rows = rows.child(row(t("Hook file"), code(file.as_str().unwrap_or("")).into_any_element()));
     }
     for hook in push_hooks.get("commands").and_then(Value::as_array).into_iter().flatten() {
         let name = hook.get("name").and_then(Value::as_str).unwrap_or("");
         let command = hook.get("command").and_then(Value::as_str).unwrap_or("");
         rows = rows.child(row(
-            "Configured hook",
+            t_ctx("Configured hook", "a hook Git's configuration defines"),
             h_flex()
                 .gap_1()
                 .child(name.to_owned())
@@ -302,7 +302,7 @@ fn details(approval: &Approval, respond: Respond, responding: bool, cx: &App) ->
                     .gap_1()
                     .text_color(warning)
                     .child(lucide(Lucide::Shield).size(px(12.)).flex_none())
-                    .child("Waiting for approval"),
+                    .child(t_jsx("Waiting for approval")),
             )
             .child(div().text_color(theme.muted_foreground).child("·"))
             .children(actions(approval, respond, !responding, cx));
@@ -310,19 +310,19 @@ fn details(approval: &Approval, respond: Respond, responding: bool, cx: &App) ->
         line = line.child(
             div()
                 .text_color(warning)
-                .child("Provider process is gone. Interrupt or restart the run to respond."),
+                .child(t_jsx("Provider process is gone. Interrupt or restart the run to respond.")),
         );
     }
     if let Some(reason) = approval.full_access_override.as_deref() {
         let explanation = if reason == "ask_rule" {
-            "Full access skips approvals, but an ask rule in the agent's own settings matches this action, so it still asks. Remove or narrow that rule to stop these prompts."
+            t("Full access skips approvals, but an ask rule in the agent's own settings matches this action, so it still asks. Remove or narrow that rule to stop these prompts.")
         } else {
-            "Full access skips approvals, but the agent still stops for a few safety checks of its own that no setting can skip, such as a delete whose path it can't verify. T3 Code can't turn these off, so check the request and approve it if it's what you expect."
+            t("Full access skips approvals, but the agent still stops for a few safety checks of its own that no setting can skip, such as a delete whose path it can't verify. T3 Code can't turn these off, so check the request and approve it if it's what you expect.")
         };
         line = line.child(
             inline_button(
                 SharedString::from(format!("approval-why-{}", approval.request_id)),
-                "Why am I being asked this?",
+                t("Why am I being asked this?"),
                 Tone::Muted,
                 true,
                 cx,
@@ -387,12 +387,12 @@ pub fn row(ctx: &Ctx, approval: &Approval, cx: &App) -> AnyElement {
         div()
             .min_w_0()
             .text_color(theme.foreground)
-            .child("Run this repository's push hooks?")
+            .child(t("Run this repository's push hooks?"))
             .into_any_element()
     } else {
         approval_text(
             &approval.request_id,
-            approval.detail.as_deref().unwrap_or(label),
+            approval.detail.as_deref().unwrap_or(&label),
             cx,
         )
     };
@@ -417,7 +417,7 @@ pub fn child(ctx: &Ctx, title: &str, approval: &Approval, cx: &App) -> AnyElemen
     let respond = responder(ctx, &approval.thread_id, &approval.request_id);
     let text = if approval.push_hooks.is_some() {
         v_flex()
-            .child(div().mb_1().child("Run this repository's push hooks?"))
+            .child(div().mb_1().child(t("Run this repository's push hooks?")))
             .children(approval.push_hooks.as_ref().map(|h| push_hook_rows(h, cx)))
             .into_any_element()
     } else {
@@ -438,7 +438,7 @@ pub fn child(ctx: &Ctx, title: &str, approval: &Approval, cx: &App) -> AnyElemen
             div()
                 .mb_2()
                 .font_weight(FontWeight::MEDIUM)
-                .child(format!("Approval needed from {title}")),
+                .child(crate::i18n::t_text("Approval needed from {1}", &[title], None)),
         )
         .child(text)
         .when_some(approval.app_name.clone(), |d, app| {
@@ -449,7 +449,7 @@ pub fn child(ctx: &Ctx, title: &str, approval: &Approval, cx: &App) -> AnyElemen
                 div()
                     .mt_2()
                     .text_color(extra.warning)
-                    .child("Provider process is gone. Interrupt or restart the child thread to respond."),
+                    .child(t_jsx("Provider process is gone. Interrupt or restart the child thread to respond.")),
             )
         })
         .when_some(approval.reason.clone(), |d, reason| {

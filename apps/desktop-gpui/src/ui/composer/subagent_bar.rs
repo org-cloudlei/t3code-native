@@ -7,6 +7,7 @@ use super::ComposerView;
 use crate::model::subagent_workflow as workflow;
 use crate::model::timeline::now_ms;
 use crate::state::{Route, Stores};
+use crate::i18n::t_jsx;
 use crate::ui::dialog::{self, Variant};
 use crate::ui::widgets::{Typography, provider_logo};
 use gpui_kit::assets::IconName as Lucide;
@@ -109,12 +110,12 @@ impl ComposerView {
         let antigravity = driver.as_deref() == Some("antigravity");
         let work = antigravity.then(|| {
             let thread = thread_id.to_owned();
-            sm_button("subagent-work", Lucide::ListTree, (!narrow(420.)).then_some("Subagent work"), cx)
+            sm_button("subagent-work", Lucide::ListTree, (!narrow(420.)).then(|| t_jsx("Subagent work")), cx)
                 .on_click(move |_, window, cx| open_child_work(&thread, window, cx))
         });
         let open_parent = parent.map(|parent| {
             let stores = self.stores.clone();
-            sm_button("subagent-open-parent", Lucide::ArrowUpLeft, (!narrow(320.)).then_some("Open parent"), cx)
+            sm_button("subagent-open-parent", Lucide::ArrowUpLeft, (!narrow(320.)).then(|| t_jsx("Open parent")), cx)
                 .on_click(move |_, _, cx| stores.navigate(Route::Thread(parent.clone()), cx))
         });
         let surface_width = self.surface_width.clone();
@@ -133,7 +134,7 @@ impl ComposerView {
                     div()
                         .flex_none()
                         .text_color(theme.muted_foreground)
-                        .child("Runs on its own"),
+                        .child(t_jsx("Runs on its own")),
                 )
             })
             .children(work)
@@ -176,8 +177,8 @@ impl ComposerView {
 }
 
 /// `Button size="sm" variant="ghost"`: 28px tall, 9px across, a 16px icon.
-fn sm_button(id: &'static str, icon: Lucide, label: Option<&'static str>, cx: &App) -> Stateful<Div> {
-    dialog::button(id, Some(icon), label.unwrap_or(""), Variant::Ghost, cx)
+fn sm_button(id: &'static str, icon: Lucide, label: Option<String>, cx: &App) -> Stateful<Div> {
+    dialog::button(id, Some(icon), label.unwrap_or_default(), Variant::Ghost, cx)
         .h(px(28.))
         .px(px(9.))
         .gap(px(6.))
@@ -250,7 +251,7 @@ fn step_label(kind: &str) -> String {
 fn child_section(child: &Value, cx: &App) -> AnyElement {
     let theme = cx.theme().clone();
     let text = |key: &str| child.get(key).and_then(Value::as_str).unwrap_or("").to_owned();
-    let role = Some(text("role")).filter(|r| !r.is_empty()).unwrap_or_else(|| "Subagent".into());
+    let role = Some(text("role")).filter(|r| !r.is_empty()).unwrap_or_else(|| crate::i18n::t("Subagent"));
     let steps = child.get("steps").and_then(Value::as_array);
     let mono = theme.mono_font_family.clone();
     v_flex()
@@ -265,13 +266,13 @@ fn child_section(child: &Value, cx: &App) -> AnyElement {
         )
         .child(div().tw_sm().text_color(theme.muted_foreground).child(text("prompt")))
         .when(child.get("truncated").and_then(Value::as_bool) == Some(true), |s| {
-            s.child(div().tw_xs().text_color(theme.muted_foreground).child("Earlier steps are not shown."))
+            s.child(div().tw_xs().text_color(theme.muted_foreground).child(t_jsx("Earlier steps are not shown.")))
         })
         .child(match steps {
             None => div()
                 .tw_xs()
                 .text_color(theme.muted_foreground)
-                .child("No transcript yet.")
+                .child(t_jsx("No transcript yet."))
                 .into_any_element(),
             Some(steps) => v_flex()
                 .gap_2()
@@ -339,11 +340,11 @@ impl Render for ChildWork {
         let close = |window: &mut Window, cx: &mut App| crate::ui::details::overlay::close(window, cx);
         let body = match &self.state {
             Load::Failed(error) => div().tw_sm().text_color(theme.danger).child(error.clone()).into_any_element(),
-            Load::Loading => div().tw_sm().text_color(theme.muted_foreground).child("Loading…").into_any_element(),
+            Load::Loading => div().tw_sm().text_color(theme.muted_foreground).child(t_jsx("Loading…")).into_any_element(),
             Load::Loaded(children) if children.is_empty() => div()
                 .tw_sm()
                 .text_color(theme.muted_foreground)
-                .child("The provider has no record of which subagents this call started.")
+                .child(t_jsx("The provider has no record of which subagents this call started."))
                 .into_any_element(),
             Load::Loaded(children) => v_flex()
                 .gap_4()
@@ -365,8 +366,8 @@ impl Render for ChildWork {
                 // `max-w-2xl`.
                 dialog::popup("native-child-work-popup", 672., cx)
                     .child(dialog::header(
-                        "Subagent work",
-                        Some("Read only. These subagents cannot take messages.".into()),
+                        t_jsx("Subagent work"),
+                        Some(t_jsx("Read only. These subagents cannot take messages.").into()),
                         cx,
                     ))
                     .child(
@@ -381,7 +382,7 @@ impl Render for ChildWork {
                     )
                     .child(
                         h_flex().justify_end().gap_2().px_6().py_4().child(
-                            dialog::button_with("native-child-work-refresh", None, "Refresh", Variant::Outline, !pending, cx)
+                            dialog::button_with("native-child-work-refresh", None, t_jsx("Refresh"), Variant::Outline, !pending, cx)
                                 .h(px(28.))
                                 .px(px(9.))
                                 .when(!pending, |b| {

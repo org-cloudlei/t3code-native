@@ -4,8 +4,10 @@
 
 use super::ComposerView;
 use super::notices::OVERLAP;
+use crate::i18n::{t, t_ctx, t_with};
 use crate::model::prompt;
 use crate::state::ToastKind;
+use crate::i18n::t_jsx;
 use crate::theme;
 use crate::ui::widgets::{Typography, icon_button, lucide, tip};
 use base64::Engine as _;
@@ -114,12 +116,12 @@ fn snippet(entry: &Entry) -> String {
     }
     let images = entry.files.iter().filter(|f| f.data.is_some()).count();
     let files = entry.files.len() - images;
-    let plural = |n: usize, one: &str, many: &str| format!("({n} {})", if n == 1 { one } else { many });
+    let count = |source, n: usize| t_with(source, &[("count", &crate::i18n::number(n))]);
     match (images, files) {
-        (0, 0) => "(empty)".into(),
-        (n, 0) => plural(n, "image", "images"),
-        (0, n) => plural(n, "file", "files"),
-        (i, f) => plural(i + f, "attachment", "attachments"),
+        (0, 0) => t("(empty)"),
+        (n, 0) => count("{count, plural, one {({count} image)} other {({count} images)}}", n),
+        (0, n) => count("{count, plural, one {({count} file)} other {({count} files)}}", n),
+        (i, f) => count("{count, plural, one {({count} attachment)} other {({count} attachments)}}", i + f),
     }
 }
 
@@ -149,7 +151,7 @@ impl ComposerView {
             .iter()
             .any(|a| matches!(a.upload, super::attachments::Upload::Pending { .. }))
         {
-            self.stores.notify_error("Wait for file uploads before stashing this prompt", cx);
+            self.stores.notify_error(t("Wait for file uploads before stashing this prompt"), cx);
             return;
         }
         if self
@@ -158,14 +160,20 @@ impl ComposerView {
             .any(|a| matches!(a.upload, super::attachments::Upload::Failed(_)))
         {
             self.stores
-                .notify_error("Attach dropped files again or remove them before stashing", cx);
+                .notify_error(t("Attach dropped files again or remove them before stashing"), cx);
             return;
         }
         if entries(cx).len() >= MAX_ENTRIES {
             self.stores.toast(
                 ToastKind::Warning,
-                "Stash is full",
-                Some("The stash holds 100 prompts. Restore or delete one to make room; the composer was left as-is.".into()),
+                t("Stash is full"),
+                Some(
+                    t_with(
+                        "The stash holds {max} prompts. Restore or delete one to make room; the composer was left as-is.",
+                        &[("max", &crate::i18n::number(MAX_ENTRIES))],
+                    )
+                    .into(),
+                ),
                 Some(5),
                 cx,
             );
@@ -231,7 +239,7 @@ impl ComposerView {
         if !durable {
             self.stores.toast(
                 ToastKind::Warning,
-                "Stashed prompt will not survive a reload",
+                t("Stashed prompt will not survive a reload"),
                 Some("The stash file could not be written, so this stash is kept in memory only for this session.".into()),
                 Some(5),
                 cx,
@@ -256,7 +264,7 @@ impl ComposerView {
         if !save(cx) {
             self.stores.toast(
                 ToastKind::Warning,
-                "Restored prompt may reappear in the stash",
+                t("Restored prompt may reappear in the stash"),
                 Some("The stash file could not be updated, so this entry could still be there after a reload.".into()),
                 Some(5),
                 cx,
@@ -304,9 +312,9 @@ impl ComposerView {
         self.restore_stashed(files, window, cx);
         let mut reasons = Vec::new();
         if !entry.dropped_image_names.is_empty() {
-            reasons.push(format!(
-                "{} exceeded the stash size limit when this prompt was saved.",
-                entry.dropped_image_names.join(", ")
+            reasons.push(t_with(
+                "{names} exceeded the stash size limit when this prompt was saved.",
+                &[("names", &entry.dropped_image_names.join(", "))],
             ));
         }
         if !missing.is_empty() {
@@ -315,7 +323,7 @@ impl ComposerView {
         if !reasons.is_empty() {
             self.stores.toast(
                 ToastKind::Warning,
-                "Some attachments were not restored",
+                t("Some attachments were not restored"),
                 Some(reasons.join(" ").into()),
                 Some(5),
                 cx,
@@ -333,7 +341,7 @@ impl ComposerView {
         if !save(cx) {
             self.stores.toast(
                 ToastKind::Warning,
-                "Stash entry may come back",
+                t("Stash entry may come back"),
                 Some("The stash file could not be updated, so this prompt could reappear after a reload.".into()),
                 Some(5),
                 cx,
@@ -415,7 +423,7 @@ impl ComposerView {
                     .justify_center()
                     .child(lucide(Lucide::Bookmark).size(px(12.)).text_color(muted)),
             )
-            .child(div().child("Stash"))
+            .child(div().child(t_ctx("Stash", "noun, saved prompts set aside for later")))
             .child({
                 let number = div()
                     .min_w_6()
@@ -471,7 +479,7 @@ impl ComposerView {
             .gap_1()
             .rounded(px(12.))
             .cursor_pointer()
-            .tooltip(tip("Close stash"))
+            .tooltip(tip(t("Close stash")))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.stash_menu = false;
                 cx.notify();
@@ -483,7 +491,7 @@ impl ComposerView {
                     .justify_center()
                     .child(lucide(Lucide::Bookmark).size(px(12.)).text_color(muted)),
             )
-            .child(div().flex_1().text_color(muted).child("Stash"))
+            .child(div().flex_1().text_color(muted).child(t_ctx("Stash", "noun, saved prompts set aside for later")))
             .child(
                 div()
                     .min_w_6()
@@ -506,7 +514,9 @@ impl ComposerView {
                 .py_1()
                 .text_color(muted)
                 .child(format!(
-                    "Nothing stashed yet. Press {shortcut} with a prompt in the composer to stash it."
+                    "{} {}",
+                    t_jsx("Nothing stashed yet."),
+                    crate::i18n::t_text("Press {1} with a prompt in the composer to stash it.", &[shortcut], None)
                 ))
                 .into_any_element()
         } else {
@@ -550,9 +560,9 @@ impl ComposerView {
                             .flex_none()
                             .gap_1()
                             .when(dropped > 0, |h| {
-                                h.child(div().text_color(extra.warning_foreground).child(format!(
-                                    "{dropped} {} dropped",
-                                    if dropped == 1 { "image" } else { "images" }
+                                h.child(div().text_color(extra.warning_foreground).child(t_with(
+                                    "{count, plural, one {{count} image dropped} other {{count} images dropped}}",
+                                    &[("count", &crate::i18n::number(dropped))],
                                 )))
                             })
                             .when(files + images > 0, |h| {
@@ -577,7 +587,7 @@ impl ComposerView {
                                     14.,
                                     cx,
                                 )
-                                .tooltip(tip("Delete stashed prompt"))
+                                .tooltip(tip(t("Delete stashed prompt")))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.delete_stash(index, cx)

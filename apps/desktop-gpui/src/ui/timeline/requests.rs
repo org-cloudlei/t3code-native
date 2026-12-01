@@ -3,8 +3,10 @@
 
 use super::plan::input_frame;
 use super::{Cards, Ctx, Size, button, card, error_line, icon_xs, row_icon, work_log_row};
+use crate::i18n::{t, t_with};
 use crate::model::requests::{self, Display, Outcome};
 use crate::model::thread::TurnItem;
+use crate::i18n::t_jsx;
 use crate::ui::dialog::{self, Variant};
 use crate::ui::popup;
 use crate::ui::widgets::{Typography, lucide};
@@ -117,7 +119,7 @@ pub fn secret(ctx: &Ctx, item: &TurnItem, window: &mut Window, cx: &mut App) -> 
                         state.error = Some(requests::failure_message(
                             &error,
                             &["SecretRequestError"],
-                            "Could not answer the request. Try again.",
+                            &t("Could not answer the request. Try again."),
                         ));
                     }
                 },
@@ -138,7 +140,7 @@ pub fn secret(ctx: &Ctx, item: &TurnItem, window: &mut Window, cx: &mut App) -> 
                 !submitting,
                 cx,
             )
-            .tooltip(crate::ui::widgets::tip(format!("Show {}", input.label)))
+            .tooltip(crate::ui::widgets::tip(t_with("Show {label}", &[("label", &input.label)])))
             .on_click(move |_, window, cx| {
                 let show = cards.update(cx, |cards, cx| {
                     let entry = cards.secrets.entry(id.clone()).or_default();
@@ -178,7 +180,7 @@ pub fn secret(ctx: &Ctx, item: &TurnItem, window: &mut Window, cx: &mut App) -> 
         dialog::button_with(
             SharedString::from(format!("secret-save-{}", item.id)),
             None,
-            "Save securely",
+            t_jsx("Save securely"),
             Variant::Primary,
             !submitting && can_save,
             cx,
@@ -194,7 +196,7 @@ pub fn secret(ctx: &Ctx, item: &TurnItem, window: &mut Window, cx: &mut App) -> 
                 button(
                     SharedString::from(format!("secret-open-{}", item.id)),
                     None,
-                    format!("Open {host}"),
+                    crate::i18n::t_text("Open {1}", &[&host], None),
                     Variant::Outline,
                     Size::Sm,
                     true,
@@ -233,7 +235,7 @@ pub fn secret(ctx: &Ctx, item: &TurnItem, window: &mut Window, cx: &mut App) -> 
         button(
             SharedString::from(format!("secret-decline-{}", item.id)),
             None,
-            "Decline",
+            t_jsx("Decline"),
             Variant::GhostMuted,
             Size::Xs,
             !submitting,
@@ -419,7 +421,7 @@ pub fn feedback(ctx: &Ctx, item: &TurnItem, cx: &mut App) -> AnyElement {
             .child(
                 work_log_row(
                     row_icon(icon, cx),
-                    format!("Feedback for the T3 team · {label}"),
+                    format!("{} · {label}", t("Feedback for the T3 team")),
                     Some(row_icon(Lucide::ChevronDown, cx).into_any_element()),
                     false,
                     cx,
@@ -460,7 +462,7 @@ pub fn feedback(ctx: &Ctx, item: &TurnItem, cx: &mut App) -> AnyElement {
                         state.error = Some(requests::failure_message(
                             &error,
                             &["AgentFeedbackRequestError"],
-                            "Could not send your answer. Try again.",
+                            &t("Could not send your answer. Try again."),
                         ));
                     }
                 },
@@ -484,7 +486,7 @@ pub fn feedback(ctx: &Ctx, item: &TurnItem, cx: &mut App) -> AnyElement {
             .child(
                 v_flex()
                     .min_w_0()
-                    .child(div().tw_sm().text_color(theme.foreground).child("Include the conversation"))
+                    .child(div().tw_sm().text_color(theme.foreground).child(t_jsx("Include the conversation")))
                     .child(
                         div()
                             .tw_xs()
@@ -494,7 +496,7 @@ pub fn feedback(ctx: &Ctx, item: &TurnItem, cx: &mut App) -> AnyElement {
             )
             .child(switch(include, !submitting, cx))
     });
-    let action = |id: &str, label: &'static str, variant: Variant, answer: &'static str, cx: &App| {
+    let action = |id: &str, label: String, variant: Variant, answer: &'static str, cx: &App| {
         let send = send.clone();
         button(
             SharedString::from(format!("feedback-{id}-{}", item.id)),
@@ -519,13 +521,13 @@ pub fn feedback(ctx: &Ctx, item: &TurnItem, cx: &mut App) -> AnyElement {
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.foreground)
                         .child(row_icon(Lucide::MessageSquare, cx))
-                        .child("Send this report to the T3 team?"),
+                        .child(t_jsx("Send this report to the T3 team?")),
                 )
                 .child(
                     div()
                         .tw_xs()
                         .text_color(theme.muted_foreground)
-                        .child("This is everything that leaves your machine. Nothing is sent unless you press Send."),
+                        .child(t_jsx("This is everything that leaves your machine. Nothing is sent unless you press Send.")),
                 ),
         )
         .children(conversation)
@@ -535,8 +537,8 @@ pub fn feedback(ctx: &Ctx, item: &TurnItem, cx: &mut App) -> AnyElement {
             h_flex()
                 .justify_end()
                 .gap_2()
-                .child(action("decline", "Don't send", Variant::GhostMuted, "decline", cx))
-                .child(action("send", "Send", Variant::Primary, "send", cx)),
+                .child(action("decline", t_jsx("Don't send"), Variant::GhostMuted, "decline", cx))
+                .child(action("send", t_jsx("Send"), Variant::Primary, "send", cx)),
         )
         .into_any_element()
 }
@@ -559,7 +561,7 @@ pub fn handoff(ctx: &Ctx, item: &TurnItem, cx: &mut App) -> AnyElement {
             Display::Elsewhere(text) | Display::Answered { label: text, .. } => text.clone(),
             Display::Pending => String::new(),
         };
-        return answered_row(&item.id, icon, format!("Move this thread · {label}"), cx);
+        return answered_row(&item.id, icon, format!("{} · {label}", t("Move this thread")), cx);
     }
     let thread_id = item.str("threadId").unwrap_or(&ctx.thread_id).to_owned();
     let needs_options = !ctx.cards.read(cx).handoffs.get(&item.id).is_some_and(|s| s.requested);
@@ -617,9 +619,9 @@ pub fn handoff(ctx: &Ctx, item: &TurnItem, cx: &mut App) -> AnyElement {
         .and_then(|o| field(o, "label"))
         .unwrap_or_else(|| {
             if loading {
-                "Asking linked machines…".into()
+                t("Asking linked machines…")
             } else {
-                "Choose a machine".into()
+                t("Choose a machine")
             }
         });
     let select_enabled = !submitting && !options.is_empty();
@@ -698,7 +700,7 @@ pub fn handoff(ctx: &Ctx, item: &TurnItem, cx: &mut App) -> AnyElement {
                 if let Err(error) = result {
                     let message = crate::model::vcs::error_message(&error);
                     state.error = Some(if message.trim().is_empty() {
-                        "The thread could not be moved.".into()
+                        t("The thread could not be moved.")
                     } else {
                         message
                     });
@@ -713,7 +715,7 @@ pub fn handoff(ctx: &Ctx, item: &TurnItem, cx: &mut App) -> AnyElement {
         button(
             SharedString::from(format!("handoff-decline-{}", item.id)),
             None,
-            "Not now",
+            t_jsx("Not now"),
             Variant::GhostMuted,
             Size::Sm,
             !submitting,
@@ -734,7 +736,7 @@ pub fn handoff(ctx: &Ctx, item: &TurnItem, cx: &mut App) -> AnyElement {
         button(
             SharedString::from(format!("handoff-move-{}", item.id)),
             None,
-            "Move",
+            t_jsx("Move"),
             Variant::Primary,
             Size::Sm,
             can_move,
@@ -756,13 +758,13 @@ pub fn handoff(ctx: &Ctx, item: &TurnItem, cx: &mut App) -> AnyElement {
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.foreground)
                         .child(row_icon(Lucide::MonitorUp, cx))
-                        .child("Move this thread to another machine?"),
+                        .child(t_jsx("Move this thread to another machine?")),
                 )
                 .child(
                     div()
                         .tw_xs()
                         .text_color(theme.muted_foreground)
-                        .child("It moves with its conversation and its code, uncommitted changes included. This copy becomes read-only."),
+                        .child(t_jsx("It moves with its conversation and its code, uncommitted changes included. This copy becomes read-only.")),
                 ),
         )
         .child(select)
@@ -775,7 +777,7 @@ pub fn handoff(ctx: &Ctx, item: &TurnItem, cx: &mut App) -> AnyElement {
                         chosen
                             .as_ref()
                             .and_then(|o| field(o, "reason"))
-                            .unwrap_or_else(|| "No project is available on this machine.".into()),
+                            .unwrap_or_else(|| t("No project is available on this machine.")),
                     ),
             )
         })

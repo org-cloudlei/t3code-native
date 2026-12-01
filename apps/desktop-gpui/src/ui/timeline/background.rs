@@ -6,6 +6,7 @@ use crate::client::StreamItem;
 use crate::model::activity;
 use crate::model::shell::BackgroundTask;
 use crate::model::thread::ThreadDetail;
+use crate::i18n::t_jsx;
 use crate::ui::dialog::{self, Variant};
 use crate::ui::widgets::Typography;
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
@@ -150,11 +151,11 @@ impl Render for OutputPanel {
             return match (&output.error, output.loaded) {
                 (Some(error), _) => div()
                     .text_color(theme.danger)
-                    .child(format!("Couldn't load output: {error}"))
+                    .child(crate::i18n::t_text("Couldn't load output: {1}", &[error.as_str()], None))
                     .into_any_element(),
-                (None, false) => note("Loading output…".into()).into_any_element(),
+                (None, false) => note(t_jsx("Loading output…")).into_any_element(),
                 (None, true) if output.running => div().into_any_element(),
-                (None, true) => note("No output.".into()).into_any_element(),
+                (None, true) => note(t_jsx("No output.")).into_any_element(),
             };
         }
         div()
@@ -163,7 +164,7 @@ impl Render for OutputPanel {
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .text_color(theme.muted_foreground)
-            .when(output.truncated, |d| d.child(note("Earlier output not shown".into())))
+            .when(output.truncated, |d| d.child(note(t_jsx("Earlier output not shown"))))
             .child(div().whitespace_normal().child(plain(&output.text)))
             .into_any_element()
     }
@@ -188,8 +189,8 @@ impl BackgroundDialog {
                     let title = match (description, &command) {
                         (Some(d), Some(c)) if d != c.trim() => d.to_owned(),
                         (Some(d), None) => d.to_owned(),
-                        (_, Some(_)) => "Command".to_owned(),
-                        (None, None) => activity::kind_singular(&task.kind),
+                        (_, Some(_)) => crate::i18n::t_ctx("Command", "title of a background shell command"),
+                        (None, None) => activity::kind_title(&task.kind),
                     };
                     let item_id = task.item_id.clone().or_else(|| {
                         item.filter(|i| i.kind == "command_execution").map(|i| i.id.clone())
@@ -234,7 +235,7 @@ impl Render for BackgroundDialog {
                 super::button(
                     SharedString::from(format!("background-open-{}", section.task_id)),
                     None,
-                    "Open subagent",
+                    t_jsx("Open subagent"),
                     Variant::Outline,
                     super::Size::Sm,
                     true,
@@ -258,7 +259,11 @@ impl Render for BackgroundDialog {
                                 .flex_none()
                                 .tw_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(if section.waiting { "Waiting" } else { "Running" }),
+                                .child(if section.waiting {
+                                    crate::i18n::t_ctx("Waiting", "status of background work")
+                                } else {
+                                    crate::i18n::t_ctx("Running", "status of background work")
+                                }),
                         ),
                 )
                 .when_some(section.command.clone(), |d, command| {
@@ -296,7 +301,7 @@ impl Render for BackgroundDialog {
             .on_click(move |_, window, cx| close(window, cx))
             .child(
                 dialog::popup("background-work-popup", 512., cx)
-                    .child(dialog::header("Background work", None, cx))
+                    .child(dialog::header(t_jsx("Background work"), None, cx))
                     .child(
                         v_flex()
                             .id("background-work-panel")

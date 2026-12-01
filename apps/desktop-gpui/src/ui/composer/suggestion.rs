@@ -8,6 +8,7 @@ use crate::theme;
 use crate::ui::widgets::Typography;
 use gpui_kit::component::{ActiveTheme, h_flex};
 use gpui_kit::*;
+use crate::i18n::t;
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -218,9 +219,9 @@ impl ComposerView {
         if let Some(approval) = self.approval(cx) {
             return (
                 if approval.supports_feedback() && approval.is_live() {
-                    "Send feedback to decline this request"
+                    t("Send feedback to decline this request")
                 } else {
-                    "Send a message to decline and redirect the agent"
+                    t("Send a message to decline and redirect the agent")
                 }
                 .into(),
                 false,
@@ -238,25 +239,25 @@ impl ComposerView {
                 .is_none_or(Vec::is_empty);
             return (
                 if !custom {
-                    "Choose an option above"
+                    t("Choose an option above")
                 } else if no_options {
-                    "Type your answer"
+                    t("Type your answer")
                 } else {
-                    "Type your own answer, or leave this blank to use the selected option"
+                    t("Type your own answer, or leave this blank to use the selected option")
                 }
                 .into(),
                 false,
             );
         }
         if self.project_selection_required(cx) {
-            return ("Choose a project above to start a thread".into(), false);
+            return (t("Choose a project above to start a thread").into(), false);
         }
         if self.provider_unavailable(cx) {
-            return ("Enable a provider in Settings to send a message".into(), false);
+            return (t("Enable a provider in Settings to send a message").into(), false);
         }
         match self.offered_suggestion(cx) {
             Some(text) => (text.into(), true),
-            None => (DEFAULT.into(), false),
+            None => (t(DEFAULT).into(), false),
         }
     }
 

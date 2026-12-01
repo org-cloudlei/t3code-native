@@ -2,6 +2,7 @@
 //! `ThreadDetailsUsage.logic.ts`, with `UsageRow`, which Machine load shares. The context window
 //! is `deriveLatestContextWindowSnapshot` (`client-runtime/state/contextWindow.ts`).
 
+use crate::i18n::{t, t_ctx, t_with};
 use super::blocks::{SECTION_PADDING, Size, section};
 use crate::model::config::ServerConfig;
 use crate::model::thread::ThreadDetail;
@@ -115,22 +116,22 @@ pub fn limits_notice(limits: &Value) -> Option<String> {
             .map(str::to_owned)
     };
     if limits.get("needsUsageAccess").and_then(Value::as_bool) == Some(true) {
-        return Some("Allow usage access to show this agent's limits.".into());
+        return Some(t("Allow usage access to show this agent's limits."));
     }
     match limits
         .pointer("/unavailable/reason")
         .and_then(Value::as_str)
     {
         Some("unsupported") => {
-            Some(message().unwrap_or_else(|| "This account has no subscription limits.".into()))
+            Some(message().unwrap_or_else(|| t("This account has no subscription limits.")))
         }
-        Some("probeFailed") => Some(message().unwrap_or_else(|| "Could not read limits.".into())),
+        Some("probeFailed") => Some(message().unwrap_or_else(|| t("Could not read limits."))),
         _ if limits
             .get("windows")
             .and_then(Value::as_array)
             .is_none_or(|w| w.is_empty()) =>
         {
-            Some("No limits reported.".into())
+            Some(t("No limits reported."))
         }
         _ => None,
     }
@@ -153,7 +154,7 @@ fn upcoming(iso: &str, now: i64, hour12: bool) -> String {
     };
     match (at.date_naive() - today.date_naive()).num_days() {
         0 => time,
-        1 => format!("tomorrow at {time}"),
+        1 => t_with("tomorrow at {time}", &[("time", &time)]),
         _ if at.year() == today.year() => format!("{}/{} {time}", at.month(), at.day()),
         _ => format!("{}/{}/{} {time}", at.month(), at.day(), at.year()),
     }
@@ -163,27 +164,28 @@ fn upcoming(iso: &str, now: i64, hour12: bool) -> String {
 fn limit_row(window: &LimitWindow, now: i64, account: Option<&str>, hour12: bool) -> UsageRow {
     let left = window.remaining();
     let time_left = window.pace_remaining(now);
-    let mut tooltip = vec![Line::strong(format!("{}: {left}% left", window.label))];
+    let mut tooltip = vec![Line::strong(t_with(
+        "{label}: {left}% left",
+        &[("label", &window.label), ("left", &left.to_string())],
+    ))];
     if let Some(account) = account {
         tooltip.push(Line::muted(account));
     }
     if let (Some(pace), Some(time_left)) = (window.pace(now), time_left) {
         let pace = match pace {
-            "ahead" => "Ahead of pace",
-            "under" => "Under pace",
-            _ => "On pace",
+            "ahead" => t("Ahead of pace"),
+            "under" => t("Under pace"),
+            _ => t("On pace"),
         };
-        tooltip.push(Line::muted(format!(
-            "{pace} · {time_left}% of the window left"
-        )));
+        let window_left = t_with("{timeLeft}% of the window left", &[("timeLeft", &time_left.to_string())]);
+        tooltip.push(Line::muted(format!("{pace} · {window_left}")));
     }
     if let Some(resets) = window.resets_at.as_deref()
         && let Some(at) = timestamp_ms(Some(resets)).filter(|at| *at > now)
     {
-        tooltip.push(Line::muted(format!(
-            "Resets in {} · {}",
-            format_duration(at - now),
-            upcoming(resets, now, hour12)
+        tooltip.push(Line::muted(t_with(
+            "Resets in {duration} · {time}",
+            &[("duration", &format_duration(at - now)), ("time", &upcoming(resets, now, hour12))],
         )));
     }
     UsageRow {
@@ -237,14 +239,17 @@ pub fn limit_rows(
         if limits.get("needsUsageAccess").and_then(Value::as_bool) == Some(true) {
             rows.push(UsageRow {
                 set_up: true,
-                ..UsageRow::new("Limits", "Set up")
+                ..UsageRow::new(
+                    t_ctx("Limits", "usage limits row label"),
+                    t_ctx("Set up", "allow reading an agent's usage limits"),
+                )
             });
         } else if quotas.is_empty() || notice.is_none() {
             match notice {
                 Some(notice) => rows.push(UsageRow {
                     tooltip: vec![Line::strong(notice)],
                     opens_usage: true,
-                    ..UsageRow::new("Limits", "Unavailable")
+                    ..UsageRow::new(t_ctx("Limits", "usage limits row label"), t("Unavailable"))
                 }),
                 None => rows.extend(
                     decode_list::<LimitWindow>(limits.get("windows"))
@@ -429,7 +434,7 @@ pub fn format_tokens(value: f64) -> String {
 
 /// `toLocaleString` for whole token counts.
 fn grouped(value: f64) -> String {
-    crate::ui::details::format_count(value.max(0.).round() as u64)
+    crate::i18n::number(value.max(0.).round() as u64)
 }
 
 /// `ThreadDetailsContext`'s row: the bar fills as context is used; the tick marks
@@ -446,20 +451,19 @@ pub fn context_row(usage: &ContextWindow) -> UsageRow {
     };
     let used_tokens = format_tokens(usage.used_tokens);
     let mut tooltip = vec![Line::strong(match used {
-        Some(used) => format!("Context: {used}% used"),
-        None => format!("Context: {used_tokens} tokens used"),
+        Some(used) => t_with("Context: {used}% used", &[("used", &used.to_string())]),
+        None => t_with("Context: {usedTokens} tokens used", &[("usedTokens", &used_tokens)]),
     })];
     if let Some(max) = max {
-        tooltip.push(Line::muted(format!(
-            "{} of {} tokens",
-            grouped(usage.used_tokens),
-            grouped(max)
+        tooltip.push(Line::muted(t_with(
+            "{used} of {max} tokens",
+            &[("used", &grouped(usage.used_tokens)), ("max", &grouped(max))],
         )));
     }
-    if let Some(threshold) = threshold.filter(|t| *t > 0.) {
-        tooltip.push(Line::muted(format!(
-            "Compacts automatically at about {} tokens.",
-            grouped(threshold)
+    if let Some(threshold) = threshold.filter(|threshold| *threshold > 0.) {
+        tooltip.push(Line::muted(t_with(
+            "Compacts automatically at about {tokens} tokens.",
+            &[("tokens", &grouped(threshold))],
         )));
     }
     UsageRow {
@@ -477,7 +481,7 @@ pub fn context_row(usage: &ContextWindow) -> UsageRow {
         tooltip,
         muted: true,
         ..UsageRow::new(
-            "Context",
+            t_ctx("Context", "context window row label"),
             match max {
                 Some(max) => format!("{used_tokens} / {}", format_tokens(max)),
                 None => used_tokens.clone(),
@@ -536,7 +540,7 @@ fn tooltip(lines: Vec<Line>, opens_usage: bool) -> impl Fn(&mut Window, &mut App
                         .child(line.text.clone())
                 }))
                 .when(opens_usage, |d| {
-                    d.child(div().text_color(theme.muted_foreground).child("Open usage"))
+                    d.child(div().text_color(theme.muted_foreground).child(t("Open usage")))
                 })
         })
         .build(window, cx)
@@ -702,7 +706,7 @@ fn set_up_button(stores: &Stores, cx: &App) -> AnyElement {
         .cursor_pointer()
         .hover(move |s| s.bg(accent.opacity(0.5)))
         .on_click(move |_, _, cx| stores.navigate(Route::Page(Page::Usage), cx))
-        .child("Set up")
+        .child(t_ctx("Set up", "allow reading an agent's usage limits"))
         .into_any_element()
 }
 
