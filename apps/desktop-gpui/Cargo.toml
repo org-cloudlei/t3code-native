@@ -181,7 +181,8 @@ lto = "thin"
 codegen-units = 1
 strip = true
 
-# GPUI crates patched for backdrop blur and demand-driven frames; see vendor/README.md.
+# GPUI crates patched for backdrop blur, demand-driven frames and editor block gaps; see
+# vendor/README.md.
 [patch.crates-io]
 gpui-pre = { path = "vendor/gpui-pre" }
 gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }
@@ -189,3 +190,4 @@ gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
 gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
 gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
 gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
+gpui-base = { path = "vendor/gpui-base" }

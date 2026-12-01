@@ -2,8 +2,8 @@
 //! selection and gutter utility, `DiffCommentAnnotation`). A press on a line number selects it
 //! and dragging extends the selection; the gutter's "+" does the same from the selected lines.
 //! Releasing opens a draft under the last line, and a comment joins the composer as a chip.
-//! gpui-kit's editor has no room between its rows, so the drafts and comments float under
-//! their line, over the lines after it.
+//! The drafts and comments sit in block gaps the editor leaves under their line, so the code
+//! below moves down to make room, as Pierre's annotation rows push it.
 
 use super::FilesView;
 use crate::i18n::t_jsx;
@@ -54,7 +54,11 @@ fn line_span(state: &EditorState, line: u32) -> Option<(Pixels, Pixels)> {
 }
 
 /// The laid-out line at `y`, one-based: the one under it, else the nearest above or below.
+/// An annotation's gap is no line.
 fn line_at(state: &EditorState, y: Pixels) -> Option<u32> {
+    if state.block_gap_bounds().iter().any(|(_, gap)| gap.top() <= y && y < gap.bottom()) {
+        return None;
+    }
     // The last layout's visible range counts buffer lines.
     let lines = state.visible_row_range()?;
     let mut last = None;
@@ -69,6 +73,96 @@ fn line_at(state: &EditorState, y: Pixels) -> Option<u32> {
         last = Some(line);
     }
     last
+}
+
+/// Pierre's annotation row: `--diffs-bg-context` behind the annotation and
+/// `--diffs-bg-context-gutter` beside it in the number column, both mixed from the code
+/// background toward `--diffs-mixer`.
+fn annotation_fills(cx: &App) -> (Hsla, Hsla) {
+    let theme = cx.theme();
+    let (mixer, context, gutter) = if theme.is_dark() { (white(), 0.075, 0.45) } else { (black(), 0.015, 0.9) };
+    (theme.background.blend(mixer.opacity(context)), theme.background.blend(mixer.opacity(context * gutter)))
+}
+
+/// The editor with an annotation row in a block gap under each of its lines. Each frame the
+/// rows are measured, their heights reserved, the editor laid out around them, and the rows
+/// placed where it put the gaps, so they move with the code instead of trailing it.
+struct Annotated {
+    editor: Entity<EditorState>,
+    child: AnyElement,
+    /// Zero-based buffer lines and the annotation rows under them.
+    rows: Vec<(usize, AnyElement)>,
+    /// The row's fill, and its gutter cell's.
+    fills: (Hsla, Hsla),
+    /// The rows in view: each one's index, its whole width, and its gutter cell.
+    placed: Vec<(usize, Bounds<Pixels>, Bounds<Pixels>)>,
+}
+
+impl Annotated {
+    /// The left of the code column and the right of the text, for the editor's last layout.
+    fn column(state: &EditorState) -> (Pixels, Pixels) {
+        let text = state.input_bounds();
+        let gutter = state.text_origin_offset().unwrap_or_default();
+        (text.left() + (gutter - px(super::editor::TEXT_INSET)).max(px(0.)), text.right())
+    }
+}
+
+impl Element for Annotated {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        let (left, right) = Self::column(self.editor.read(cx));
+        let width = AvailableSpace::Definite((right - left).max(px(0.)));
+        let heights: Vec<(usize, Pixels)> = self
+            .rows
+            .iter_mut()
+            .map(|(line, row)| (*line, row.layout_as_root(size(width, AvailableSpace::MinContent), window, cx).height))
+            .collect();
+        self.editor.update(cx, |state, cx| state.set_block_gaps(heights, cx));
+        self.child.prepaint(window, cx);
+        let state = self.editor.read(cx);
+        let (left, _) = Self::column(state);
+        let gaps = state.block_gap_bounds().to_vec();
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            for (line, gap) in gaps {
+                let Some(ix) = self.rows.iter().position(|(row_line, _)| *row_line == line) else { continue };
+                self.rows[ix].1.prepaint_at(point(left, gap.top()), window, cx);
+                let row = Bounds::from_corners(point(bounds.left(), gap.top()), point(bounds.right(), gap.bottom()));
+                let gutter = Bounds::from_corners(row.origin, point(left, gap.bottom()));
+                self.placed.push((ix, row, gutter));
+            }
+        });
+    }
+
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        let (fill_color, gutter_color) = self.fills;
+        // Under the editor, so its scrollbar stays over the row's right edge.
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            for (_, row, _) in &self.placed {
+                window.paint_quad(fill(*row, fill_color));
+            }
+        });
+        self.child.paint(window, cx);
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            for (ix, _, gutter) in &self.placed {
+                window.paint_quad(fill(*gutter, gutter_color));
+                self.rows[*ix].1.paint(window, cx);
+            }
+        });
+    }
 }
 
 /// `light-dark(color-mix(in lab, bg N%, var(--diffs-selection-base)))`: Pierre's selected line,
@@ -221,7 +315,7 @@ impl FilesView {
         let (gutter, spans) = {
             let state = editor.read(cx);
             let origin = state.input_bounds().origin;
-            let mut lines: Vec<u32> = shown.iter().map(|c| c.end).chain(hovered).collect();
+            let mut lines: Vec<u32> = hovered.into_iter().collect();
             if let Some((start, end)) = selection {
                 lines.extend(start..=end);
             }
@@ -270,7 +364,6 @@ impl FilesView {
                     }),
             )
         });
-        let mut cards = Vec::new();
         let mut by_line: Vec<(u32, Vec<&FileComment>)> = Vec::new();
         for comment in &shown {
             match by_line.iter_mut().find(|(line, _)| *line == comment.end) {
@@ -278,24 +371,21 @@ impl FilesView {
                 None => by_line.push((comment.end, vec![comment])),
             }
         }
+        let fills = annotation_fills(cx);
+        let mut rows = Vec::new();
         for (line, group) in by_line {
-            let Some((_, bottom)) = span(line) else { continue };
+            let Some(row) = (line as usize).checked_sub(1) else { continue };
             let entries: Vec<AnyElement> = group.into_iter().map(|c| self.render_annotation(path, c, cx)).collect();
-            cards.push(
-                v_flex()
-                    .id(SharedString::from(format!("file-annotation-{line}")))
-                    .occlude()
-                    .absolute()
-                    .top(bottom)
-                    .left(gutter)
-                    .right_0()
-                    .py_1()
-                    .bg(theme.background)
-                    .border_y_1()
-                    .border_color(theme.border.opacity(0.6))
-                    .children(entries)
-                    .into_any_element(),
-            );
+            // `renderAnnotation`'s `py-1` wrapper in Pierre's annotation row.
+            let element = v_flex()
+                .id(SharedString::from(format!("file-annotation-{line}")))
+                .occlude()
+                .w_full()
+                .py_1()
+                .bg(fills.0)
+                .children(entries)
+                .into_any_element();
+            rows.push((row, element));
         }
         let strip = {
             let view = cx.entity().downgrade();
@@ -383,11 +473,10 @@ impl FilesView {
             })
             .on_mouse_up_out(MouseButton::Left, cx.listener(move |this, _, window, cx| (released.as_ref())(this, window, cx)))
             .children(under)
-            .child(super::editor::render(editor, cx))
+            .child(Annotated { editor: editor.clone(), child: super::editor::render(editor, cx), rows, fills, placed: Vec::new() })
             .children(over)
             .child(strip)
             .children(utility)
-            .children(cards)
             .into_any_element()
     }
 
@@ -434,7 +523,7 @@ impl FilesView {
             .gap(px(10.))
             .border_l_2()
             .border_color(primary.opacity(0.55))
-            .bg(theme.background.blend(primary.opacity(0.045)))
+            .bg(primary.opacity(0.045))
             .px_3()
             .py(px(10.))
             .text_color(theme.foreground)

@@ -21,6 +21,8 @@ pub const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
 /// The viewer's code size and 20px rows.
 const CODE_SIZE: f32 = 13.;
 const CODE_LINE: f32 = 20.;
+/// How far the text sits inside the code column, right of the gutter (Pierre's line padding).
+pub const TEXT_INSET: f32 = 8.;
 
 /// The language a file's extension names, as the read-only viewer asks for it.
 pub fn language(path: &str) -> SharedString {

@@ -1,10 +1,10 @@
 # Vendored GPUI crates
 
 Copies of crates.io GPUI crates with the changes below, wired in with
-`[patch.crates-io]` in `../Cargo.toml`. All are version 0.3.14, the gpui-pre snapshot of
-`zed@f126950`. Only what the build needs is kept: examples, benches, tests, `Cargo.lock` and
-`Cargo.toml.orig` are removed, and the `[[example]]`, `[[bench]]` and `[[test]]` tables with them.
-Otherwise each `Cargo.toml` is the published one.
+`[patch.crates-io]` in `../Cargo.toml`. The `gpui-pre*` crates are version 0.3.14, the gpui-pre
+snapshot of `zed@f126950`; `gpui-base` is gpui-kit's 0.11.0. Only what the build needs is kept:
+examples, benches, tests, `Cargo.lock` and `Cargo.toml.orig` are removed, and the `[[example]]`,
+`[[bench]]` and `[[test]]` tables with them. Otherwise each `Cargo.toml` is the published one.
 
 To update, copy the new version from the registry, strip it the same way, and reapply the changes
 below. Dropping a crate here is fine once upstream has the change.
@@ -59,3 +59,18 @@ Wayland was already demand-driven. Windows still invalidates every window on eac
 | Crate      | Change                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `gpui-pre` | `ListState::scroll_to_item_end(ix, visible)` anchors the list in item `ix` so its last `visible` pixels show at the top once it is measured (`PendingScroll::End` in `elements/list.rs`). The timeline uses it when older turns load above the rows in view, as the web's list keeps its first visible row (`maintainVisibleContentPosition`); the inserted rows are not measured yet, so the offset can only be taken from the end of the row above. |
+
+## Block gaps in the code editor
+
+The web's file comments are Pierre annotation rows between code lines, pushing the code below
+them down. gpui-base's editor laid every row `line_height` below the last, so an application could
+only float its element over the following lines, a frame behind while scrolling.
+
+| Crate       | Change                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gpui-base` | `EditorState::set_block_gaps` reserves a height after buffer lines, and `block_gap_bounds` reports where the latest prepaint put each gap in view (`editor/mod.rs`). Prepaint places the gaps after their lines' last display rows (`GapRows` in `base/layout.rs`, skipping folded lines), and `LastLayout::local_row_y`/`display_row_y` add the gaps above a row, so text, line numbers, carets, selections, decorations and hit-testing follow. The visible range, the scroll height and both reveals count them (`base/element.rs`, `base/state.rs`). Range paths split at a gap, and a press in one is ignored. |
+
+Gaps live in display-row space: Up and Down move by display rows, so they step over a gap without
+any change. An editor without gaps holds no rows and maps every row as before. The application
+prepaints the editor itself and then its own rows at `block_gap_bounds`, so they move with the code
+in the same frame.
