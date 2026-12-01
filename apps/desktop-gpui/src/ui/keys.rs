@@ -39,7 +39,8 @@ actions!(
         ComposerCycleHost,
         ReopenClosed,
         ToggleFilePicker,
-        ToggleProjectSearch
+        ToggleProjectSearch,
+        Dictation
     ]
 );
 
@@ -147,6 +148,7 @@ fn action_for(command: &str) -> Box<dyn Action> {
         "thread.regenerateTitle" => Box::new(ThreadRegenerateTitle),
         "thread.undo" => Box::new(ThreadUndo),
         "composer.stash" => Box::new(super::composer::stash::StashPrompt),
+        "composer.dictation" => Box::new(Dictation),
         "view.reopenClosed" => Box::new(ReopenClosed),
         "filePicker.toggle" => Box::new(ToggleFilePicker),
         "projectSearch.toggle" => Box::new(ToggleProjectSearch),
@@ -160,7 +162,6 @@ fn action_for(command: &str) -> Box<dyn Action> {
 fn missing_feature(command: &str) -> &'static str {
     match command {
         "workspace.focusNext" | "workspace.focusPrevious" => "Workspace area focus is",
-        "composer.dictation" => "Voice input is",
         "composer.effort" | "composer.increaseEffort" | "composer.decreaseEffort" => {
             "The composer's effort control is"
         }

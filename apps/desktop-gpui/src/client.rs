@@ -21,6 +21,15 @@ use tokio::task::JoinHandle;
 
 pub type Reply = async_channel::Sender<Result<Value, String>>;
 
+/// A `Command::Raw` failure: the HTTP status (0 without a response) and the JSON body.
+pub type RawReply = async_channel::Sender<Result<Value, (u16, Value)>>;
+
+pub enum RawBody {
+    None,
+    Json(Value),
+    Bytes(Vec<u8>),
+}
+
 /// `ORCHESTRATION_PROTOCOL_HEADER` and `ORCHESTRATION_PROTOCOL_VERSION_TEXT`.
 const ORCHESTRATION_PROTOCOL_HEADER: &str = "x-t3-orchestration-protocol";
 const ORCHESTRATION_PROTOCOL_VERSION: &str = "2";
@@ -112,6 +121,17 @@ pub enum Command {
         headers: Vec<(&'static str, &'static str)>,
         reply: Reply,
     },
+    /// An authenticated request whose failure keeps its status and body, such as dictated audio
+    /// (`/api/voice/transcribe`); it never follows a redirect.
+    Raw {
+        method: &'static str,
+        path: String,
+        body: RawBody,
+        timeout: Duration,
+        reply: RawReply,
+    },
+    /// The environment's HTTP origin, for a socket of the caller's own (`/ws/voice`).
+    Origin(async_channel::Sender<String>),
     /// `retryNow`: a backing-off or blocked environment tries again at once.
     Retry,
     /// The saved routes changed (added, removed, reordered); the next attempt uses these.
@@ -432,6 +452,25 @@ impl ClientHandle {
         result
     }
 
+    pub fn raw(
+        &self,
+        method: &'static str,
+        path: impl Into<String>,
+        body: RawBody,
+        timeout: Duration,
+    ) -> async_channel::Receiver<Result<Value, (u16, Value)>> {
+        let (reply, result) = async_channel::bounded(1);
+        let path = path.into();
+        self.send(None, Command::Raw { method, path, body, timeout, reply });
+        result
+    }
+
+    pub fn origin(&self) -> async_channel::Receiver<String> {
+        let (reply, result) = async_channel::bounded(1);
+        self.send(None, Command::Origin(reply));
+        result
+    }
+
     // Environment registry.
 
     /// Starts supervising a saved remote environment.
@@ -564,6 +603,9 @@ fn refuse(command: Command) {
         }
         Command::Stream { items, .. } => {
             let _ = items.try_send(StreamItem::End(Err("Not connected".into())));
+        }
+        Command::Raw { reply, .. } => {
+            let _ = reply.try_send(Err((0, json!({"message": "Not connected"}))));
         }
         Command::Shutdown(done) => {
             let _ = done.send(());
@@ -1333,6 +1375,12 @@ async fn session(
                         let _ = reply.send(result).await;
                     });
                 }
+                Ok(Command::Raw { method, path, body, timeout, reply }) => {
+                    tokio::spawn(raw_request(endpoint.http_base.clone(), endpoint.token.clone(), method, path, body, timeout, reply));
+                }
+                Ok(Command::Origin(reply)) => {
+                    let _ = reply.try_send(endpoint.http_base.clone());
+                }
                 Ok(Command::Call { tag, payload, reply }) => {
                     let pending = rpc.start_call(tag, payload);
                     let events = events.clone();
@@ -1361,6 +1409,53 @@ async fn session(
         task.abort();
     }
     Ok((end, true))
+}
+
+/// `Command::Raw` on a client of its own: credentials and audio never follow a redirect.
+async fn raw_request(
+    base: String,
+    token: String,
+    method: &'static str,
+    path: String,
+    body: RawBody,
+    timeout: Duration,
+    reply: RawReply,
+) {
+    static HTTP: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap_or_default()
+    });
+    let url = join(&base, &path);
+    let request = match method {
+        "GET" => HTTP.get(url),
+        _ => HTTP.post(url),
+    }
+    .bearer_auth(&token)
+    .timeout(timeout);
+    let request = match body {
+        RawBody::None => request,
+        RawBody::Json(body) => request.json(&body),
+        RawBody::Bytes(bytes) => request
+            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .body(bytes),
+    };
+    let result = match request.send().await {
+        Ok(res) if res.status().is_success() => match res.bytes().await {
+            Ok(bytes) if bytes.is_empty() => Ok(Value::Null),
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|error| (0, json!({ "message": error.to_string() }))),
+            Err(error) => Err((0, json!({ "message": format!("{error:#}") }))),
+        },
+        Ok(res) => {
+            let status = res.status().as_u16();
+            Err((status, res.json().await.unwrap_or(Value::Null)))
+        }
+        Err(error) => Err((0, json!({ "message": format!("{error:#}") }))),
+    };
+    let _ = reply.send(result).await;
 }
 
 /// A server-relative URL on the environment's origin; an absolute one is kept.

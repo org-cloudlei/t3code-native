@@ -25,6 +25,8 @@ pub(super) struct Editor {
     below: bool,
     /// The response's markdown, marked while the editor is open.
     entry: Option<String>,
+    /// Dictation into the comment.
+    voice: Entity<super::voice::VoiceField>,
     _subscription: Subscription,
 }
 
@@ -108,6 +110,32 @@ impl ComposerView {
             }
         });
         input.update(cx, |state, cx| state.focus(window, cx));
+        let route = self.route(cx);
+        let environment = match &route {
+            crate::state::Route::Thread(id) => self.stores.thread_env(id, cx),
+            _ => self.stores.view_env(cx),
+        };
+        let voice = super::voice::text_field(
+            &input,
+            super::voice::Sync {
+                owner: serde_json::json!([
+                    "citation",
+                    environment.as_str(),
+                    citation.thread_id,
+                    citation.message_id,
+                    citation.message_id,
+                    citation.start,
+                    citation.end
+                ])
+                .to_string(),
+                label: None,
+                environment,
+                project: None,
+                disabled: false,
+                presented: true,
+            },
+            cx,
+        );
         if let Some(entry) = &entry {
             citation::mark_for_comment(entry, &citation, cx);
         }
@@ -117,6 +145,7 @@ impl ComposerView {
             anchor,
             below,
             entry,
+            voice,
             _subscription: subscription,
         });
         cx.notify();
@@ -143,6 +172,16 @@ impl ComposerView {
         let Some(editor) = &self.citation_editor else {
             return false;
         };
+        // `submitAfterDictation`: a running dictation lands in the comment, then it saves.
+        if editor.voice.read(cx).blocks_submission(cx) {
+            let voice = editor.voice.clone();
+            let composer = cx.entity().downgrade();
+            let save: crate::voice::session::Submit = std::rc::Rc::new(move |_, window, cx| {
+                let _ = composer.update(cx, |this, cx| this.save_citation_comment(send, window, cx));
+            });
+            voice.update(cx, |voice, cx| voice.submit_after_dictation(save, window, cx));
+            return true;
+        }
         let comment = editor.input.read(cx).value().to_string();
         if comment.encode_utf16().count() > MAX_COMMENT_UNITS {
             return false;
@@ -178,6 +217,9 @@ impl ComposerView {
             (point(anchor.right(), anchor.top() - px(4.)), Anchor::BottomRight)
         };
         let save_label = if too_long { "Shorten comment" } else { "Save" };
+        let dictating = editor.voice.read(cx).blocks_submission(cx);
+        let preparing = editor.voice.read(cx).preparing(cx);
+        let preview = super::voice::text_field_preview(&editor.voice, cx);
         let body = popup::surface(cx)
             .id("citation-comment-editor")
             .w(px(WIDTH))
@@ -186,6 +228,10 @@ impl ComposerView {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             // A press elsewhere keeps what was typed (`resolveAssistantCitationCommentDismissal`).
             .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                // The voice setup dialog sits outside the popover and keeps it open.
+                if this.citation_editor.as_ref().is_some_and(|e| e.voice.read(cx).setup.open) {
+                    return;
+                }
                 if !this.save_citation_comment(false, window, cx) {
                     this.close_citation_editor(cx);
                 }
@@ -201,6 +247,12 @@ impl ComposerView {
             }))
             .capture_action(cx.listener(|this, _: &input::Escape, window, cx| {
                 cx.stop_propagation();
+                if let Some(editor) = &this.citation_editor
+                    && editor.voice.read(cx).state(cx).phase != crate::voice::state::Phase::Idle
+                {
+                    editor.voice.update(cx, |voice, cx| voice.cancel(cx));
+                    return;
+                }
                 this.cancel_citation_comment(window, cx);
             }))
             .child(
@@ -211,7 +263,8 @@ impl ComposerView {
                         .tw_sm()
                         .w_full()
                         .min_h(px(64.))
-                        .max_h(px(160.)),
+                        .max_h(px(160.))
+                        .readonly(dictating),
                 ),
             )
             .when(too_long, |d| {
@@ -223,11 +276,14 @@ impl ComposerView {
                         .child("Comments can contain up to 8,000 characters."),
                 )
             })
+            .children(preview.map(|preview| div().mt_2().child(preview)))
             .child(
                 h_flex()
                     .mt_2()
+                    .flex_wrap()
                     .justify_end()
                     .gap_2()
+                    .child(editor.voice.clone())
                     .child(
                         xs_button("citation-comment-cancel", "Cancel", dialog::Variant::Outline, true, cx)
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -239,7 +295,7 @@ impl ComposerView {
                             "citation-comment-save",
                             save_label,
                             dialog::Variant::Primary,
-                            !too_long,
+                            !preparing && (!too_long || dictating),
                             cx,
                         )
                         .on_click(cx.listener(|this, _, window, cx| {

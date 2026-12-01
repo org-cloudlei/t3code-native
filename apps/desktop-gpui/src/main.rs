@@ -16,6 +16,7 @@ mod state;
 mod stats;
 mod theme;
 mod ui;
+mod voice;
 
 use gpui_kit::*;
 use std::borrow::Cow;

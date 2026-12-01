@@ -19,9 +19,11 @@ mod suggestion;
 mod system_notices;
 mod tokens;
 mod usage_limits;
+pub(crate) mod voice;
+mod voice_setup;
 
 use super::model_picker;
-use super::widgets::{control, icon_button, lucide, tip};
+use super::widgets::{icon_button, lucide, tip};
 use crate::commands::{self, DispatchMode};
 use crate::state::{Route, Stores, ThreadStore};
 use crate::theme;
@@ -144,6 +146,8 @@ pub struct ComposerView {
     subagent_tick: Option<Task<()>>,
     /// The bar's width last frame, which decides what it fits (`@container/composer-surface`).
     surface_width: Rc<Cell<Pixels>>,
+    /// Dictation into this composer's draft.
+    voice: Entity<voice::VoiceField>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -257,6 +261,8 @@ impl ComposerView {
                 this.sync_route(window, cx)
             }));
         }
+        let voice = Self::voice_field(cx.entity().downgrade(), fixed.is_some(), cx);
+        subscriptions.push(cx.observe(&voice, |_, _, cx| cx.notify()));
         let route_key = route_key(&match &fixed {
             Some(id) => Route::Thread(id.clone()),
             None => stores.nav.read(cx).view().clone(),
@@ -318,6 +324,7 @@ impl ComposerView {
             on_queued_edit: None,
             subagent_tick: None,
             surface_width: Default::default(),
+            voice,
             _subscriptions: subscriptions,
         }
     }
@@ -970,6 +977,9 @@ impl ComposerView {
 
     /// Enter sends; Cmd/Ctrl+Enter flips steer and queue while a run works.
     fn submit(&mut self, secondary: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.submit_after_dictation(secondary, window, cx) {
+            return;
+        }
         let prompt = self.input.read(cx).value().to_string();
         // `/usage-limits` opens the panel instead of reaching the agent.
         if !self.has_question(cx)
@@ -1882,8 +1892,11 @@ impl ComposerView {
     /// main action.
     fn render_primary(&mut self, mic: AnyElement, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let empty =
-            self.input.read(cx).value().trim().is_empty() && self.route_attachments().is_empty();
+        let voice_active = self.voice.read(cx).blocks_submission(cx);
+        let voice_preparing = self.voice.read(cx).preparing(cx);
+        let empty = self.input.read(cx).value().trim().is_empty()
+            && self.route_attachments().is_empty()
+            && !voice_active;
         let route = self.route(cx);
         let working = matches!(route, Route::Thread(_))
             && self.thread.read(cx).detail.active_run().is_some();
@@ -1902,7 +1915,7 @@ impl ComposerView {
             } else {
                 "Next"
             };
-            let enabled = !self.sending && self.question_answered(cx);
+            let enabled = !self.sending && !voice_preparing && (voice_active || self.question_answered(cx));
             let hover = theme.background.blend(theme.primary.opacity(0.9));
             // `disabled:opacity-64` fades the pill as one layer; GPUI fades each primitive, which
             // would tint the label with the fill, so the faded fill is precomposed instead.
@@ -1964,7 +1977,11 @@ impl ComposerView {
                     b.cursor_pointer()
                         .shadow_xs()
                         .hover(move |b| b.bg(hover))
-                        .on_click(cx.listener(|this, _, window, cx| this.submit_answers(window, cx)))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if !this.submit_after_dictation(false, window, cx) {
+                                this.submit_answers(window, cx)
+                            }
+                        }))
                 })
                 .child(label);
             return h_flex()
@@ -1986,7 +2003,7 @@ impl ComposerView {
         }
         let busy = self.sending || held;
         let resume = !busy && self.resume(cx).is_some();
-        let disabled = (empty && !resume) || busy;
+        let disabled = (empty && !resume) || busy || voice_preparing;
         let running = working && !self.runs_locally(cx);
         // A send that declines shown approvals redirects the turn, so it steers.
         let steer_default = self.approval(cx).is_some() || self.stores.prefs.read(cx).prefs.steers();
@@ -2000,7 +2017,9 @@ impl ComposerView {
         } else {
             (Lucide::ListPlus, "Queue message")
         };
-        let tooltip: SharedString = if resume {
+        let tooltip: SharedString = if voice_preparing {
+            "Preparing voice input".into()
+        } else if resume {
             "Resume thread".into()
         } else if held {
             "Sending when ready".into()
@@ -2195,17 +2214,12 @@ impl Render for ComposerView {
         let model_picker = self.render_model_picker(open_picker, cx);
         let view = cx.entity().downgrade();
         let chip_view = cx.entity().downgrade();
-        let mic = control("mic", cx)
-            .size(px(28.))
-            .px_0()
-            .justify_center()
-            .when(dictation_disabled, |b| b.opacity(0.64))
-            .child(
-                lucide(Lucide::Mic)
-                    .size(px(16.))
-                    .text_color(theme.muted_foreground),
-            )
-            .into_any_element();
+        self.sync_voice(dictation_disabled, cx);
+        let voice_frozen = self.voice.read(cx).blocks_submission(cx);
+        let voice_preview = self.voice.read(cx).preview(cx).map(|preview| {
+            voice::preview_box(&preview.committed, &preview.tentative, false, cx).into_any_element()
+        });
+        let mic = self.voice.clone().into_any_element();
         let primary = self.render_primary(mic, cx);
         let open_mode = std::mem::take(&mut self.open_mode_menu);
         let runtime = self.render_runtime_mode(open_mode, cx);
@@ -2247,6 +2261,12 @@ impl Render for ComposerView {
                     // The editor binds these keys to actions, which GPUI dispatches before any
                     // key-down listener, so the menu takes them in the capture phase.
                     .capture_action(cx.listener(|this, action: &input::Enter, window, cx| {
+                        // A frozen draft still sends: dictation finishes first.
+                        if !action.shift && this.voice.read(cx).blocks_submission(cx) {
+                            cx.stop_propagation();
+                            this.submit(action.secondary, window, cx);
+                            return;
+                        }
                         if !action.shift && !action.secondary {
                             this.menu_action("enter", window, cx);
                         }
@@ -2282,7 +2302,7 @@ impl Render for ComposerView {
                         div().relative().w_full().child(
                         Textarea::new(&self.input)
                             .appearance(false)
-                            .readonly(editor_locked)
+                            .readonly(editor_locked || voice_frozen)
                             // Switching threads lands focus here, so the label names the thread.
                             .aria_label(aria_label)
                             .xsmall()
@@ -2322,6 +2342,7 @@ impl Render for ComposerView {
                         .children(placeholder),
                     ),
             )
+            .children(voice_preview)
             .child(
                 h_flex()
                     .px_2()

@@ -178,7 +178,8 @@ impl ComposerView {
             && self.approval(cx).is_none()
             && !self.has_question(cx)
             && !self.project_selection_required(cx)
-            && !self.provider_unavailable(cx);
+            && !self.provider_unavailable(cx)
+            && !self.voice.read(cx).blocks_submission(cx);
         clear
             .then(|| self.suggestion_for_thread(cx))
             .flatten()

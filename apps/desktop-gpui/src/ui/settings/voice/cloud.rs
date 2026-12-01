@@ -1,0 +1,498 @@
+//! `CloudVoiceConfiguration.tsx`: turning on a cloud provider for dictation on an environment,
+//! with its API key (and, for OpenRouter, the exact model).
+
+use crate::environment::EnvId;
+use crate::state::Stores;
+use crate::ui::dialog::{self, Variant};
+use crate::ui::settings::kit;
+use crate::ui::widgets::Typography;
+use crate::voice::consent::Destination;
+use crate::voice::speech::{CloudProvider, is_cloud_api_key, is_cloud_model_id};
+use crate::voice::{VoiceSession, wire};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::{ActiveTheme, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use serde_json::{Value, json};
+use std::rc::Rc;
+
+enum Load<T> {
+    Loading,
+    Ready(T),
+    Failed,
+}
+
+pub struct CloudDialog {
+    pub provider: CloudProvider,
+    pub env: EnvId,
+    pub active: bool,
+    presence: Load<Value>,
+    models: Load<Vec<(String, String)>>,
+    remove: bool,
+    busy: bool,
+    error: Option<String>,
+    model: String,
+    current_model: Option<String>,
+    key: Entity<InputState>,
+    search: Entity<InputState>,
+    listing: bool,
+    focus: FocusHandle,
+    on_close: Rc<dyn Fn(&mut App)>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl CloudDialog {
+    pub fn new(provider: CloudProvider, env: EnvId, active: bool, on_close: Rc<dyn Fn(&mut App)>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let key = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Enter API key"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search transcription models"));
+        let session = VoiceSession::global(cx);
+        let current_model = session
+            .read(cx)
+            .grants()
+            .audio
+            .grant()
+            .filter(|_| active)
+            .and_then(|grant| match &grant.destination {
+                Destination::Cloud { model, .. } => model.clone(),
+                Destination::Environment { .. } => None,
+            });
+        let subscriptions = vec![
+            cx.subscribe(&key, |this, _, event: &InputEvent, cx| match event {
+                InputEvent::Change => {
+                    this.error = None;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => this.submit(cx),
+                _ => {}
+            }),
+            cx.subscribe(&search, |this, _, event: &InputEvent, cx| match event {
+                InputEvent::Change | InputEvent::Focus => {
+                    this.listing = true;
+                    cx.notify();
+                }
+                _ => {}
+            }),
+        ];
+        let mut this = Self {
+            provider,
+            env,
+            active,
+            presence: Load::Loading,
+            models: Load::Loading,
+            remove: false,
+            busy: false,
+            error: None,
+            model: current_model.clone().unwrap_or_default(),
+            current_model,
+            key,
+            search,
+            listing: false,
+            focus: cx.focus_handle(),
+            on_close,
+            _subscriptions: subscriptions,
+        };
+        this.refresh(cx);
+        if this.routed() {
+            this.refresh_models(cx);
+        }
+        this.focus.focus(window, cx);
+        this
+    }
+
+    fn routed(&self) -> bool {
+        self.provider == CloudProvider::OpenRouter
+    }
+
+    fn client(&self, cx: &App) -> crate::client::ClientHandle {
+        Stores::get(cx).client.on(&self.env)
+    }
+
+    fn connected(&self, cx: &App) -> bool {
+        Stores::get(cx).environments.read(cx).phase(&self.env) == crate::environment::Phase::Connected
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        if !self.connected(cx) {
+            return;
+        }
+        self.presence = Load::Loading;
+        let client = self.client(cx);
+        cx.spawn(async move |this, cx| {
+            let keys = wire::cloud_keys(&client).await;
+            let _ = this.update(cx, |this, cx| {
+                this.presence = match keys {
+                    Ok(keys) => Load::Ready(keys),
+                    Err(_) => Load::Failed,
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn refresh_models(&mut self, cx: &mut Context<Self>) {
+        if !self.connected(cx) {
+            return;
+        }
+        self.models = Load::Loading;
+        let client = self.client(cx);
+        cx.spawn(async move |this, cx| {
+            let models = wire::cloud_models(&client).await;
+            let _ = this.update(cx, |this, cx| {
+                this.models = match models {
+                    Ok(models) => Load::Ready(models),
+                    Err(_) => Load::Failed,
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Whether a key is saved; `None` until known, or on a server that predates the provider.
+    fn saved(&self) -> Option<bool> {
+        match &self.presence {
+            Load::Ready(keys) => keys.get(self.provider.id()).and_then(Value::as_bool),
+            _ => None,
+        }
+    }
+
+    fn draft(&self, cx: &App) -> String {
+        self.key.read(cx).value().trim().to_owned()
+    }
+
+    fn credential(&self, cx: &App) -> Option<String> {
+        let draft = self.draft(cx);
+        is_cloud_api_key(&draft).then_some(draft)
+    }
+
+    fn editing_key(&self) -> bool {
+        self.saved().is_some() && (self.routed() || self.active || self.saved() == Some(false))
+    }
+
+    fn listed(&self) -> Option<&Vec<(String, String)>> {
+        match &self.models {
+            Load::Ready(models) => Some(models),
+            _ => None,
+        }
+    }
+
+    fn model_chosen(&self) -> bool {
+        is_cloud_model_id(&self.model) && self.listed().is_some_and(|m| m.iter().any(|(id, _)| *id == self.model))
+    }
+
+    fn model_changed(&self) -> bool {
+        self.model != self.current_model.clone().unwrap_or_default()
+    }
+
+    fn can_submit(&self, cx: &App) -> bool {
+        let credential = self.credential(cx).is_some();
+        if self.routed() {
+            let key_ready = if self.draft(cx).is_empty() { self.saved() == Some(true) } else { credential };
+            self.model_chosen() && key_ready && (!self.active || self.model_changed() || credential)
+        } else {
+            credential
+        }
+    }
+
+    fn destination(&self) -> Destination {
+        Destination::Cloud {
+            environment_id: self.env.as_str().to_owned(),
+            provider: self.provider.id().to_owned(),
+            model: (self.routed() && is_cloud_model_id(&self.model)).then(|| self.model.clone()),
+        }
+    }
+
+    fn enable(&self, cx: &mut App) {
+        let destination = self.destination();
+        VoiceSession::global(cx).update(cx, |session, cx| session.choose_destination(Some(destination), cx));
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let close = self.on_close.clone();
+        cx.defer(move |cx| close(cx));
+    }
+
+    fn save_key(&mut self, value: Value, then_enable: bool, cx: &mut Context<Self>) {
+        if !self.connected(cx) || self.busy {
+            return;
+        }
+        self.error = None;
+        self.busy = true;
+        let client = self.client(cx);
+        let provider = self.provider;
+        cx.spawn(async move |this, cx| {
+            let saved = wire::set_cloud_key(&client, provider, value).await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match saved {
+                    Ok(_) => {
+                        this.refresh(cx);
+                        if then_enable {
+                            this.enable(cx);
+                        }
+                        this.close(cx);
+                    }
+                    Err(_) => this.error = Some("Couldn’t save this change. Check your connection and try again.".into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn submit(&mut self, cx: &mut Context<Self>) {
+        if !self.can_submit(cx) || self.busy {
+            return;
+        }
+        let grant_changes = !self.active || self.model_changed();
+        if let Some(credential) = self.credential(cx) {
+            return self.save_key(json!(credential), grant_changes, cx);
+        }
+        if grant_changes {
+            self.enable(cx);
+        }
+        self.close(cx);
+    }
+
+    fn render_key_field(&self, env_label: &str, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let draft = self.draft(cx);
+        let credential = self.credential(cx);
+        let saved = self.saved();
+        let hint = if !draft.is_empty() && credential.is_none() {
+            "Enter an API key, not a URL or secret reference.".to_owned()
+        } else if self.active && !self.routed() {
+            "Updating the key keeps dictation enabled.".to_owned()
+        } else if self.routed() && saved == Some(true) {
+            "Leave blank to keep the saved key.".to_owned()
+        } else {
+            format!("Anyone with dictation access to {env_label} can bill this key.")
+        };
+        v_flex()
+            .gap_2()
+            .child(
+                div()
+                    .tw_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(if self.routed() && saved == Some(true) { "Replace API key" } else { "API key" }),
+            )
+            .child(kit::input_field(&self.key, 396., false, cx).w_full())
+            .child(div().tw_sm().text_color(theme.muted_foreground).child(hint))
+            .into_any_element()
+    }
+
+    fn render_model_picker(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let Some(models) = self.listed() else {
+            return match self.models {
+                Load::Failed => kit::outline_button("voice-cloud-models-retry", None, "Retry loading models", true, cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh_models(cx)))
+                    .into_any_element(),
+                _ => div().tw_sm().text_color(theme.muted_foreground).child("Loading transcription models…").into_any_element(),
+            };
+        };
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        let selected = models.iter().find(|(id, _)| *id == self.model).cloned();
+        let delisted = self.current_model.as_ref().filter(|current| !models.iter().any(|(id, _)| id == *current));
+        let matches: Vec<(String, String)> = models
+            .iter()
+            .filter(|(id, name)| query.is_empty() || name.to_lowercase().contains(&query) || id.to_lowercase().contains(&query))
+            .cloned()
+            .collect();
+        let list = self.listing.then(|| {
+            v_flex()
+                .id("voice-cloud-model-list")
+                .max_h(px(256.))
+                .overflow_y_scroll()
+                .p_1()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.popover)
+                .when(matches.is_empty(), |d| {
+                    d.child(div().px_2().py(px(6.)).tw_sm().text_color(theme.muted_foreground).child("No transcription model matches."))
+                })
+                .children(matches.into_iter().enumerate().map(|(index, (id, name))| {
+                    let pick = id.clone();
+                    crate::ui::popup::item(SharedString::from(format!("voice-cloud-model-{index}")), cx)
+                        .child(
+                            v_flex()
+                                .min_w_0()
+                                .child(div().truncate().child(name))
+                                .child(div().truncate().tw_xs().text_color(theme.muted_foreground).child(id)),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.model = pick.clone();
+                            this.listing = false;
+                            let label = this.listed().and_then(|m| m.iter().find(|(id, _)| *id == pick)).map(|(_, n)| n.clone()).unwrap_or_default();
+                            this.search.update(cx, |state, cx| state.set_value(label, window, cx));
+                            cx.notify();
+                        }))
+                }))
+        });
+        v_flex()
+            .gap_1()
+            .child(kit::input_field(&self.search, 396., true, cx).w_full())
+            .children(list)
+            .map(|d| match (delisted, &selected) {
+                (Some(current), _) => d.child(
+                    div()
+                        .tw_sm()
+                        .text_color(theme.danger)
+                        .child(format!("OpenRouter no longer lists {current}. Dictation stays off until you choose another model.")),
+                ),
+                (None, Some((id, _))) => d.child(div().truncate().tw_xs().text_color(theme.muted_foreground).child(id.clone())),
+                _ => d,
+            })
+            .into_any_element()
+    }
+}
+
+impl Render for CloudDialog {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let stores = Stores::get(cx);
+        let env_label = VoiceSession::env_label(&stores, &self.env, cx).unwrap_or_default();
+        let name = self.provider.label();
+        let company = self.provider.company();
+        let routed = self.routed();
+        let connected = self.connected(cx);
+        let saved = self.saved();
+        let title = if self.remove {
+            format!("Remove the {company} key?")
+        } else if self.active {
+            if routed { "Manage OpenRouter dictation".to_owned() } else { format!("Manage {company} key") }
+        } else {
+            format!("Use {name} for dictation?")
+        };
+        let description = if self.remove {
+            format!("Everyone using {name} for dictation on {env_label} will lose access.")
+        } else if self.active && !routed {
+            format!("Anyone with dictation access to {env_label} can use this API key.")
+        } else {
+            self.provider.disclosure(&env_label)
+        };
+        let muted = |text: String| div().tw_sm().text_color(theme.muted_foreground).child(text).into_any_element();
+        let body: Option<AnyElement> = (!self.remove).then(|| {
+            if !connected {
+                div().child(format!("Connect to {env_label} with dictation access to continue.")).into_any_element()
+            } else if matches!(self.presence, Load::Failed) && saved.is_none() {
+                kit::outline_button("voice-cloud-key-retry", None, "Retry loading API key", true, cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
+                    .into_any_element()
+            } else if routed && matches!(self.presence, Load::Ready(_)) && saved.is_none() {
+                div().child(format!("Update {env_label} to use OpenRouter dictation.")).into_any_element()
+            } else if saved.is_none() {
+                div().child("Checking for an API key…").into_any_element()
+            } else if routed {
+                v_flex()
+                    .gap_3()
+                    .child(
+                        v_flex()
+                            .gap_2()
+                            .child(div().tw_sm().font_weight(FontWeight::MEDIUM).child("Model"))
+                            .child(self.render_model_picker(cx)),
+                    )
+                    .child(if self.editing_key() {
+                        self.render_key_field(&env_label, cx)
+                    } else if saved == Some(false) {
+                        div().child(format!("Ask an administrator on {env_label} to add an API key.")).into_any_element()
+                    } else {
+                        muted(format!("Uses the API key saved on {env_label}. This choice applies only to this device."))
+                    })
+                    .into_any_element()
+            } else if self.editing_key() {
+                self.render_key_field(&env_label, cx)
+            } else if saved == Some(false) {
+                div().child(format!("Ask an administrator on {env_label} to add an API key.")).into_any_element()
+            } else {
+                muted("This choice applies only to this device. Choose Off to stop sharing.".into())
+            }
+        });
+        let busy = self.busy;
+        let can_submit = self.can_submit(cx);
+        let mut footer = dialog::footer(cx);
+        if connected && saved == Some(true) && (self.active || routed) && !self.remove {
+            footer = footer.child(
+                div().mr_auto().child(
+                    dialog::button_with("voice-cloud-remove-start", None, "Remove key…", Variant::Ghost, !busy, cx)
+                        .h(px(28.))
+                        .when(!busy, |b| {
+                            b.on_click(cx.listener(|this, _, _, cx| {
+                                this.remove = true;
+                                cx.notify();
+                            }))
+                        }),
+                ),
+            );
+        }
+        footer = footer.child(
+            dialog::button_with("voice-cloud-cancel", None, "Cancel", Variant::Outline, !busy, cx)
+                .h(px(28.))
+                .when(!busy, |b| b.on_click(cx.listener(|this, _, _, cx| this.close(cx)))),
+        );
+        if connected {
+            let primary = if self.remove {
+                Some(
+                    dialog::button_with("voice-cloud-remove", None, "Remove key", Variant::Destructive, !busy, cx)
+                        .when(!busy, |b| b.on_click(cx.listener(|this, _, _, cx| this.save_key(Value::Null, false, cx)))),
+                )
+            } else if routed {
+                (saved.is_some()).then(|| {
+                    let label = if self.active { "Save" } else { "Save and enable" };
+                    let enabled = !busy && can_submit;
+                    dialog::button_with("voice-cloud-save", None, label, Variant::Primary, enabled, cx)
+                        .when(enabled, |b| b.on_click(cx.listener(|this, _, _, cx| this.submit(cx))))
+                })
+            } else if self.editing_key() {
+                let label = if self.active { "Save key" } else { "Save and enable" };
+                let enabled = !busy && self.credential(cx).is_some();
+                Some(
+                    dialog::button_with("voice-cloud-save", None, label, Variant::Primary, enabled, cx)
+                        .when(enabled, |b| b.on_click(cx.listener(|this, _, _, cx| this.submit(cx)))),
+                )
+            } else if saved == Some(true) && !self.active {
+                Some(
+                    dialog::button("voice-cloud-use", None, format!("Use {name}"), Variant::Primary, cx).on_click(cx.listener(|this, _, _, cx| {
+                        this.enable(cx);
+                        this.close(cx);
+                    })),
+                )
+            } else {
+                None
+            };
+            footer = footer.children(primary.map(|b| b.h(px(28.))));
+        }
+        let viewport = window.viewport_size();
+        let popup = dialog::popup("voice-cloud-dialog", 448., cx)
+            .child(dialog::header(title, Some(description.into()), cx))
+            .children(body.map(|body| div().px_6().pt_1().pb_6().tw_sm().child(body)))
+            .children(self.error.clone().map(|error| div().px_6().pb_4().tw_sm().text_color(theme.danger).child(error)))
+            .child(footer)
+            .when(!busy, |d| {
+                d.child(dialog::close_button("voice-cloud-close", cx).on_click(cx.listener(|this, _, _, cx| this.close(cx))))
+            });
+        deferred(
+            anchored().position(point(px(0.), px(0.))).child(
+                dialog::overlay("voice-cloud-overlay", cx)
+                    .w(viewport.width)
+                    .h(viewport.height)
+                    .track_focus(&self.focus)
+                    .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "escape" {
+                            cx.stop_propagation();
+                            this.close(cx);
+                        }
+                    }))
+                    .child(popup),
+            ),
+        )
+        .with_priority(3)
+    }
+}

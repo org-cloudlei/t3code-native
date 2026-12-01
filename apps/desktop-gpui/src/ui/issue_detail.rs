@@ -257,6 +257,8 @@ pub struct IssueDetailView {
     closed_sections: HashSet<&'static str>,
     scroll: ScrollHandle,
     comment: Entity<TextareaState>,
+    /// Dictation into the comment.
+    voice: Entity<crate::ui::composer::voice::VoiceField>,
     /// `audience`: internal unless the viewer picks a reply to the customer.
     audience: &'static str,
     title_editor: Option<(Entity<InputState>, Subscription)>,
@@ -323,6 +325,18 @@ impl IssueDetailView {
         ];
         let reference_clone = reference.clone();
         store.update(cx, |store, cx| store.ensure(&reference_clone, cx));
+        let voice = crate::ui::composer::voice::text_field(
+            &comment,
+            crate::ui::composer::voice::Sync {
+                owner: format!("issue-comment:{panel_key}"),
+                label: None,
+                environment: stores.project_env(&reference.project_id, cx),
+                project: None,
+                disabled: true,
+                presented: true,
+            },
+            cx,
+        );
         Self {
             stores,
             store,
@@ -333,6 +347,7 @@ impl IssueDetailView {
             closed_sections: HashSet::new(),
             scroll: ScrollHandle::new(),
             comment,
+            voice,
             audience: "internal",
             title_editor: None,
             body_editor: None,
@@ -389,6 +404,15 @@ impl IssueDetailView {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // `submitAfterDictation`: a running dictation finishes first, then the comment posts.
+        if self.voice.read(cx).blocks_submission(cx) {
+            let view = cx.entity().downgrade();
+            let submit: crate::voice::session::Submit = Rc::new(move |_, window, cx| {
+                let _ = view.update(cx, |this, cx| this.submit(window, cx));
+            });
+            self.voice.update(cx, |voice, cx| voice.submit_after_dictation(submit, window, cx));
+            return;
+        }
         let body = self.comment.read(cx).value().to_string();
         if body.trim().is_empty() || self.slot(cx).is_some_and(|s| s.commenting) {
             return;
@@ -1459,8 +1483,28 @@ impl IssueDetailView {
             "You cannot comment here."
         });
         let commenting = self.slot(cx).is_some_and(|s| s.commenting);
-        let empty = self.comment.read(cx).value().trim().is_empty();
-        let disabled = empty || commenting || blocked.is_some();
+        let locked = blocked.is_some() || commenting;
+        let project = self
+            .stores
+            .shell
+            .read(cx)
+            .shell
+            .project(&self.reference.project_id)
+            .map(|p| (p.id.clone(), p.title.clone()));
+        let voice_sync = crate::ui::composer::voice::Sync {
+            owner: format!("issue-comment:{}", self.panel_key),
+            label: None,
+            environment: self.stores.project_env(&self.reference.project_id, cx),
+            project,
+            disabled: locked,
+            presented: true,
+        };
+        self.voice.update(cx, |voice, cx| voice.sync(voice_sync, cx));
+        let dictating = self.voice.read(cx).blocks_submission(cx);
+        let preparing = self.voice.read(cx).preparing(cx);
+        let voice_preview = crate::ui::composer::voice::text_field_preview(&self.voice, cx);
+        let empty = self.comment.read(cx).value().trim().is_empty() && !dictating;
+        let disabled = empty || commenting || blocked.is_some() || preparing;
         let (fill, glyph) = if disabled {
             (theme.foreground.opacity(0.12), theme.muted_foreground)
         } else {
@@ -1485,7 +1529,6 @@ impl IssueDetailView {
         // Each comment is an internal note unless the viewer picks a reply to the customer.
         let audiences = detail.comment_audiences == Some(true);
         let internal = audiences && self.audience == "internal";
-        let locked = blocked.is_some() || commenting;
         let audience = audiences.then(|| {
             let open = self.menus.is_open("issue-audience");
             parts::xs_button(
@@ -1545,9 +1588,11 @@ impl IssueDetailView {
                                     .tw_sm()
                                     .w_full()
                                     .when(audiences, |t| t.min_h(px(56.)))
-                                    .disabled(locked),
+                                    .disabled(locked)
+                                    .readonly(dictating),
                             ),
                     )
+                    .children(voice_preview.map(|preview| div().px(px(10.)).child(preview)))
                     .child(
                         h_flex()
                             .flex_wrap()
@@ -1556,6 +1601,7 @@ impl IssueDetailView {
                             .px(px(10.))
                             .pb(px(10.))
                             .children(audience)
+                            .child(self.voice.clone())
                             .child(send),
                     ),
             )

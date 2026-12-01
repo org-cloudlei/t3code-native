@@ -702,6 +702,7 @@ impl Render for Workspace {
                 }
             }))
             .map(|root| self.command_handlers(root, cx))
+            .map(|root| composer::voice::shortcut_handlers(root, cx))
             .on_action(cx.listener(|this, _: &PreviousThread, _, cx| this.step_thread(-1, cx)))
             .on_action(cx.listener(|this, _: &NextThread, _, cx| this.step_thread(1, cx)))
             .on_action(cx.listener(|this, _: &TogglePalette, window, cx| {
@@ -1013,6 +1014,7 @@ impl Render for Workspace {
             })
             .children(details::overlay::views(cx))
             .children(settings::theme_editor::views(cx))
+            .children(composer::voice::views(cx))
             .children(right_panel::search::views(window, cx))
             .child(self.toasts.clone())
     }

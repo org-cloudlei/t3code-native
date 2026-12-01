@@ -30,6 +30,7 @@ pub mod theme_editor;
 mod threads;
 mod typography;
 mod update_track;
+mod voice;
 mod writing;
 
 use crate::prefs::Prefs;
@@ -253,6 +254,7 @@ impl SettingsView {
         typography::init(window, cx);
         threads::init(window, cx);
         writing::init(window, cx);
+        voice::init(window, cx);
         let stores = Stores::get(cx);
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let focus = cx.focus_handle();
@@ -833,7 +835,7 @@ impl Render for SettingsView {
             Pane::Chat => self.render_chat(cx),
             Pane::Diffs => self.render_diffs(cx),
             Pane::Keybindings => self.render_keybindings(cx),
-            Pane::Voice => self.render_voice(cx),
+            Pane::Voice => self.render_voice(window, cx),
             Pane::Snapshots => self.render_snapshots(cx),
             Pane::Providers => self.render_providers(window, cx),
             Pane::Threads => self.render_threads(cx),
@@ -1132,6 +1134,12 @@ pub fn client_default(key: &str) -> Value {
         "voiceShortcutMode" => json!("auto"),
         "speechSilenceFiltering" => json!(true),
         "speechRemoveFillerWords" => json!(true),
+        "voiceMicrophone" | "speechCorrectionWord" => json!(""),
+        "speechLanguage" => json!("auto"),
+        "voiceMicrophones" | "speechCustomWords" => json!([]),
+        "speechTranslateToEnglish" => json!(false),
+        "speechStreaming" => json!(true),
+        "speechPostProcessingPrompt" => json!({"mode": "default", "customInstructions": ""}),
         "snapShotEnabled" => json!(false),
         "browserLinkTarget" => json!("system"),
         "browserAutoShowFloatingPreview" => json!(true),

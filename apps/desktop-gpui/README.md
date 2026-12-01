@@ -15,7 +15,7 @@ cargo build --features linux-webview   # Linux: the Browser page, with libwebkit
 Builds embed the web's Mermaid renderer from `apps/web/node_modules/pele`, so install the
 workspace's packages (`vp i`) first.
 
-Linux builds need ALSA's development package for notification sounds (`libasound2-dev` on
+Linux builds need ALSA's development package for notification sounds and voice input (`libasound2-dev` on
 Debian and Ubuntu, `alsa-lib-devel` on Fedora), as Zed's do. The app version comes from
 `apps/desktop/package.json`.
 
@@ -86,17 +86,17 @@ Debian and Ubuntu, `alsa-lib-devel` on Fedora), as Zed's do. The app version com
 
 ## Not yet ported
 
-- **Input:** voice dictation, `#` pull request and machine mentions, playing video and audio in
-  place (they open outside the app).
+- **Input:** Apple Speech (on-device dictation on macOS), `#` pull request and machine mentions,
+  playing video and audio in place (they open outside the app).
 - **Environments:** T3 Connect sign-in and relay routes, SSH environments, linked environments
   (peer links), learned routes, and searching remote environments' threads.
 - **Pull requests:** comments on a range of lines, ticking task lists in a description, the
   acting-environment picker.
 - **Browser and devices:** annotation, screenshots, recording, the floating and separate preview
   windows, the device toolbar, device video.
-- **Settings:** the scheduled task editor, device sources, SnapShots, the voice dictionary and
-  models, the project icon picker, pull request routing; custom theme CSS is saved but not
-  rendered, and switching the update track only saves it (the native app has no updater yet).
+- **Settings:** the scheduled task editor, device sources, SnapShots, the project icon picker,
+  pull request routing; custom theme CSS is saved but not rendered, and switching the update
+  track only saves it (the native app has no updater yet).
 - **Files:** Word, Excel, PowerPoint, OpenDocument, RTF, EPUB and SQLite previews, WOFF2 fonts,
   rendered Markdown, Mermaid, HTML and CSV views of a file, notebook HTML outputs, searching
   inside a PDF, line comments on a file; the Diff panel's tool-call diffs and its pickers for a

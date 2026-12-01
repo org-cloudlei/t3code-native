@@ -1,17 +1,17 @@
 //! The device preference pages: General, Chat, Diffs & pull requests, Keybindings,
-//! Voice and SnapShots (`SettingsPanels.tsx`, `ThemeSettings.tsx`, `KeybindingsSettings.tsx`,
-//! `VoiceSettingsPanel.tsx`, `SnapShotSettings.tsx`).
+//! and SnapShots (`SettingsPanels.tsx`, `ThemeSettings.tsx`, `KeybindingsSettings.tsx`,
+//! `SnapShotSettings.tsx`).
 
 use super::kit::{self, Row, choice};
 use super::{SettingsView, client_default, set_client};
 use crate::prefs::Prefs;
 use crate::theme;
-use crate::ui::widgets::{Typography, lucide, tip};
+use crate::ui::widgets::{Typography, lucide};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use serde_json::{Value, json};
+use serde_json::json;
 
 /// `SUPPORTED_LOCALES` with their `nativeLanguageName`s.
 const LANGUAGES: &[(&str, &str)] = &[
@@ -434,174 +434,6 @@ impl SettingsView {
         vec![self.keybindings.clone().into_any_element()]
     }
 
-    pub(super) fn render_voice(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let theme = cx.theme().clone();
-        let no_audio = "Microphone access is not available in the native desktop client yet.";
-        let saved = self.client("voiceMicrophones", cx);
-        let mut microphones: Vec<String> = saved
-            .as_array()
-            .map(|list| {
-                list.iter()
-                    .map(|m| match m.get("kind").and_then(Value::as_str) {
-                        Some("device") => m
-                            .get("label")
-                            .and_then(Value::as_str)
-                            .unwrap_or("Saved microphone")
-                            .to_owned(),
-                        _ => "System default".to_owned(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        if !microphones.iter().any(|m| m == "System default") {
-            microphones.insert(0, "System default".to_owned());
-        }
-        let count = microphones.len();
-        let list = v_flex()
-            .mt_3()
-            .mb_2()
-            .rounded(px(8.))
-            .border_1()
-            .border_color(theme.border)
-            .children(microphones.into_iter().enumerate().map(|(index, name)| {
-                let arrow = |icon: Lucide, enabled: bool| {
-                    div()
-                        .size(px(24.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(6.))
-                        .text_color(theme.muted_foreground)
-                        .when(!enabled, |d| d.opacity(0.64))
-                        .child(lucide(icon).size(px(14.)))
-                };
-                h_flex()
-                    .h(px(36.))
-                    .pl_3()
-                    .pr_2()
-                    .gap_2()
-                    .when(index > 0, |d| d.border_t_1().border_color(theme.border))
-                    .child(
-                        div()
-                            .w(px(16.))
-                            .text_center()
-                            .tw_xs()
-                            .text_color(theme.muted_foreground)
-                            .child((index + 1).to_string()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .tw_sm()
-                            .text_color(theme.foreground)
-                            .child(name),
-                    )
-                    .child(
-                        lucide(Lucide::GripVertical)
-                            .size(px(14.))
-                            .text_color(theme.muted_foreground.opacity(0.7)),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_0p5()
-                            .child(arrow(Lucide::ArrowUp, index > 0))
-                            .child(arrow(Lucide::ArrowDown, index + 1 < count))
-                            .child(div().size(px(24.))),
-                    )
-            }));
-        let microphone = kit::row("voice-microphone", "Microphone")
-            .desc("Voice input uses the first connected microphone in this list.")
-            .control(
-                div()
-                    .opacity(0.64)
-                    .child(kit::outline_icon_button(
-                        "refresh-microphones",
-                        Lucide::RefreshCw,
-                        16.,
-                        None,
-                        cx,
-                    ))
-                    .id("refresh-microphones-tip")
-                    .tooltip(tip(no_audio)),
-            )
-            .child(list);
-        let record = kit::row("microphone-test", "Test microphone")
-            .desc("Record ten seconds and play it back. The audio stays on this device.")
-            .control(
-                kit::outline_button("record-microphone", Some(Lucide::Mic), "Record", false, cx)
-                    .tooltip(tip(no_audio)),
-            );
-        let mode = self.client("voiceShortcutMode", cx);
-        let hint = match mode.as_str() {
-            Some("hold") => "Record while held",
-            Some("toggle") => "Tap to start, tap to stop",
-            _ => "Tap to toggle, hold to talk",
-        };
-        let shortcut = self.client_choice(
-            "dictation-shortcut-mode",
-            "Dictation shortcut",
-            format!("{hint}."),
-            "voiceShortcutMode",
-            vec![
-                choice("auto", "Auto").hint("Tap to toggle, hold to talk"),
-                choice("hold", "Hold").hint("Record while held"),
-                choice("toggle", "Toggle").hint("Tap to start, tap to stop"),
-            ],
-            cx,
-        );
-        let destination = kit::row("voice-transcription-destination", "Transcribe with")
-            .desc("Where your speech is turned into text.")
-            .control(
-                div()
-                    .id("transcribe-with")
-                    .tooltip(tip(
-                        "Dictation is not available in the native desktop client yet.",
-                    ))
-                    .child(
-                        kit::select(
-                            "transcribe-with",
-                            vec![choice("off", "Off")],
-                            "off",
-                            |_, _, _| {},
-                        )
-                        .leading(
-                            lucide(Lucide::MicOff)
-                                .size(px(16.))
-                                .text_color(theme.muted_foreground),
-                        )
-                        .enabled(false),
-                    ),
-            );
-        vec![
-            kit::section("Input")
-                .child(microphone)
-                .child(record)
-                .child(shortcut)
-                .into_any_element(),
-            kit::section("Transcription")
-                .child(destination)
-                .child(self.client_toggle(
-                    "speech-silence-filtering",
-                    "Silence filtering",
-                    "Skip silence and background noise before transcribing.",
-                    "speechSilenceFiltering",
-                    cx,
-                ))
-                .child(self.client_toggle(
-                    "remove-filler-words",
-                    "Remove filler words",
-                    "Drop “um” and “uh” from transcripts.",
-                    "speechRemoveFillerWords",
-                    cx,
-                ))
-                .into_any_element(),
-        ]
-    }
-
-    /// `SnapShotSettings` without a capture backend: `SettingsUnavailableGroup`'s notice over the
-    /// switch, as the web shows it where the desktop bridge offers no snapshots.
     pub(super) fn render_snapshots(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
         let extra = theme::extra(cx);
