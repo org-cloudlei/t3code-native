@@ -299,8 +299,9 @@ impl ComposerView {
             .any(|span| span.range().start == cursor || span.range().end == cursor)
     }
 
-    /// A thread chip opens its thread, a citation its source or, from its pencil, its comment
-    /// editor; other chips only take the selection.
+    /// A thread chip opens its thread, a pull request its pull request, a citation its source
+    /// or, from its pencil, its comment editor; skills, models and review comments toggle their
+    /// popover; other chips only take the selection.
     pub(super) fn open_chip(
         &mut self,
         event: &InlineTokenClickEvent,
@@ -309,6 +310,9 @@ impl ComposerView {
     ) {
         if let Some(href) = chip::token_citation(event.token().id()) {
             self.open_citation_chip(href.to_owned(), event, window, cx);
+            return;
+        }
+        if self.toggle_chip_popover(event, cx) {
             return;
         }
         let Some(context_id) = chip::token_context_id(event.token().id()) else {
@@ -343,36 +347,41 @@ impl ComposerView {
         }
     }
 
+    /// `resolvePullRequestPreviewTarget`: the pull request a link names, read through the project
+    /// here that holds its repository (the routed thread's own first).
+    pub(super) fn pull_request_target(&self, url: &str, cx: &App) -> Option<crate::model::change_request::Reference> {
+        use crate::model::change_request::{Reference, parse_change_request_url};
+        let link = parse_change_request_url(url)?;
+        let shell = &self.stores.shell.read(cx).shell;
+        let own = match self.route(cx) {
+            Route::Thread(id) => shell.thread(&id).map(|t| t.project_id.clone()),
+            _ => self.draft_project(cx),
+        };
+        let env = self.stores.view_env(cx);
+        let mut projects: Vec<_> = shell.projects.iter().filter(|p| p.environment_id == env).collect();
+        projects.sort_by_key(|p| Some(&p.id) != own.as_ref());
+        let project = projects.into_iter().find(|p| {
+            p.repository_identity
+                .as_ref()
+                .and_then(super::pull_requests::repository_selector)
+                .is_some_and(|r| r.eq_ignore_ascii_case(&link.repository))
+        })?;
+        Some(Reference {
+            project_id: project.id.clone(),
+            host: Some(link.host),
+            repository: link.repository,
+            number: link.number,
+        })
+    }
+
     /// `useOpenPrLink`: a pull request chip opens in the right panel when a project here holds
     /// its repository and links open in the app, else in the browser.
     fn open_pull_request_chip(&self, url: &str, external: bool, cx: &mut Context<Self>) {
-        use crate::model::change_request::{Reference, parse_change_request_url};
         let prefs = &self.stores.prefs.read(cx).prefs;
         let in_app = crate::ui::settings::client_value(prefs, "pullRequestLinksOpenInApp")
             .as_bool()
             .unwrap_or(true);
-        let target = parse_change_request_url(url).and_then(|link| {
-            let shell = &self.stores.shell.read(cx).shell;
-            let own = match self.route(cx) {
-                Route::Thread(id) => shell.thread(&id).map(|t| t.project_id.clone()),
-                _ => self.draft_project(cx),
-            };
-            let env = self.stores.view_env(cx);
-            let mut projects: Vec<_> = shell.projects.iter().filter(|p| p.environment_id == env).collect();
-            projects.sort_by_key(|p| Some(&p.id) != own.as_ref());
-            let project = projects.into_iter().find(|p| {
-                p.repository_identity
-                    .as_ref()
-                    .and_then(super::pull_requests::repository_selector)
-                    .is_some_and(|r| r.eq_ignore_ascii_case(&link.repository))
-            })?;
-            Some(Reference {
-                project_id: project.id.clone(),
-                host: Some(link.host),
-                repository: link.repository,
-                number: link.number,
-            })
-        });
+        let target = self.pull_request_target(url, cx);
         let key = crate::ui::right_panel::panel_key(&self.stores, cx);
         match (target, key) {
             (Some(reference), Some(key)) if in_app && !external => {

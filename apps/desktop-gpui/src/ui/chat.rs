@@ -2278,13 +2278,13 @@ impl ChatView {
     /// `resolveThreadDetailsCardLayout`: the card floats inline only when the canvas keeps a
     /// 640px chat lane beside it; otherwise its toggle opens it as a popover.
     fn details_inline(&self, window: &Window, cx: &App) -> bool {
-        details::inline_placement(details::Canvas::measure(&self.stores, window, cx)).is_some()
+        details::placement(&self.stores, window, cx).is_some()
     }
 
-    /// The open inline card's place on the canvas.
+    /// The open inline card's place on the canvas, folded beside a floating player.
     fn inline_card(&self, window: &Window, cx: &App) -> Option<details::Placement> {
         let key = self.stores.nav.read(cx).view().panel_key();
-        details::inline_placement(details::Canvas::measure(&self.stores, window, cx))
+        details::placement(&self.stores, window, cx)
             .filter(|_| self.stores.layout.read(cx).details_open(&key, true))
     }
 

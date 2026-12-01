@@ -3,6 +3,7 @@
 
 mod attachments;
 pub(crate) mod chip;
+mod chip_popover;
 mod chip_tips;
 mod history;
 mod machines;
@@ -10,6 +11,7 @@ mod menu;
 mod notices;
 mod preview_annotation;
 mod citation;
+mod pr_preview;
 mod pull_requests;
 mod reply;
 mod resume;
@@ -144,6 +146,10 @@ pub struct ComposerView {
     history: Option<history::Position>,
     /// The comment editor of a citation chip, while open.
     citation_editor: Option<citation::Editor>,
+    /// A skill, model or review comment chip's popover, while open.
+    chip_popover: Option<chip_popover::Open>,
+    /// The pull request chip under the pointer and its preview card.
+    pr_hover: Option<pr_preview::Hover>,
     /// A queued message being edited here (`useQueuedRunEdit`): its run, and the draft it set
     /// aside, which comes back when the edit saves or is cancelled.
     queued_edit: Option<QueuedEdit>,
@@ -303,6 +309,8 @@ impl ComposerView {
             thread_drop: false,
             replies: HashMap::new(),
             citation_editor: None,
+            chip_popover: None,
+            pr_hover: None,
             chip_catalog_seen: 0,
             mounted_ms: crate::model::timeline::now_ms() as f64,
             mention_threads: None,
@@ -534,6 +542,7 @@ impl ComposerView {
     /// Escape: a held send first, then the open menu, then the prompt suggestion.
     fn on_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.send_held.take().is_some()
+            || self.close_chip_popover(cx)
             || self.stash_menu_key("escape", Modifiers::default(), window, cx)
         {
             cx.stop_propagation();
@@ -2228,6 +2237,7 @@ impl Render for ComposerView {
         let model_picker = self.render_model_picker(open_picker, cx);
         let view = cx.entity().downgrade();
         let chip_view = cx.entity().downgrade();
+        let hover_view = cx.entity().downgrade();
         let chip_tips = std::rc::Rc::new(self.chip_tips(cx));
         self.sync_voice(dictation_disabled, cx);
         let voice_frozen = self.voice.read(cx).blocks_submission(cx);
@@ -2240,6 +2250,8 @@ impl Render for ComposerView {
         let runtime = self.render_runtime_mode(open_mode, cx);
         let thread_drop = self.thread_drop && cx.has_active_drag();
         let citation_editor = self.render_citation_editor(cx);
+        let chip_popover = self.render_chip_popover(cx);
+        let pull_request_preview = self.render_pull_request_preview(window, cx);
         let shell = v_flex()
             .relative()
             .w_full()
@@ -2344,6 +2356,9 @@ impl Render for ComposerView {
                                 let _ = chip_view
                                     .update(cx, |this, cx| this.open_chip(event, window, cx));
                             })
+                            .on_token_hover(move |event, _, cx| {
+                                let _ = hover_view.update(cx, |this, cx| this.hover_chip(event, cx));
+                            })
                             .on_paste(move |item, window, cx| {
                                 view.update(cx, |this, cx| this.paste(item, window, cx))
                                     .unwrap_or(false)
@@ -2377,7 +2392,9 @@ impl Render for ComposerView {
             }))
             .children(menu)
             .child(shell)
-            .children(citation_editor);
+            .children(citation_editor)
+            .children(chip_popover)
+            .children(pull_request_preview);
         if draft {
             // `ComposerSurface.ContextStrip`: workspace on the left, branch and permissions right.
             let strip = h_flex()

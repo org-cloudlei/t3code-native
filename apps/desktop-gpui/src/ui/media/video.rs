@@ -44,6 +44,8 @@ pub struct Options {
     pub expanded_states: bool,
     /// The video box's rounded border, as the border color's opacity.
     pub border: Option<f32>,
+    /// `actionsSource`: the copy and save menu, and what hovering the player names.
+    pub actions: Option<super::video_menu::Actions>,
 }
 
 impl Options {
@@ -54,6 +56,7 @@ impl Options {
             original_url: None,
             expanded_states: false,
             border: None,
+            actions: None,
         }
     }
 }
@@ -87,6 +90,14 @@ pub struct VideoPlayer {
     frame_box: Rc<Cell<Bounds<Pixels>>>,
     scrubbing: Option<Scrub>,
     focus: FocusHandle,
+    /// The loaded file's revision, when the server reports one.
+    revision: Option<String>,
+    /// The file changed while it played; it loads again once playback pauses.
+    reload_on_pause: bool,
+    /// Where the player is drawn, for a keyboard-opened menu.
+    shown_at: Rc<Cell<Bounds<Pixels>>>,
+    /// The menu opened since the pointer last came or went; the tooltip stays away until then.
+    menu_open: bool,
     _tasks: Vec<Task<()>>,
 }
 
@@ -139,6 +150,10 @@ impl VideoPlayer {
             frame_box: Rc::default(),
             scrubbing: None,
             focus: cx.focus_handle(),
+            revision: None,
+            reload_on_pause: false,
+            shown_at: Rc::default(),
+            menu_open: false,
             _tasks: Vec::new(),
         };
         this.load(cx);
@@ -147,6 +162,11 @@ impl VideoPlayer {
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
+        self.open(None, cx);
+    }
+
+    /// Loads the source, or `minted`, an address and revision already read for it.
+    fn open(&mut self, minted: Option<(String, Option<String>)>, cx: &mut Context<Self>) {
         self.state = State::Resolving;
         self.frame = None;
         let source = self.source.clone();
@@ -163,15 +183,16 @@ impl VideoPlayer {
                 let _ = this.update(cx, |this, cx| this.fail(Some(message), cx));
                 return;
             }
-            let url = match &source {
-                Source::Url(url) => Some(url.clone()),
-                Source::Asset(_) => store::open_url(&source, &client).await,
+            let minted = match minted {
+                Some(minted) => Some(minted),
+                None => store::open_url_with_revision(&source, &client).await,
             };
-            let Some(url) = url else {
+            let Some((url, revision)) = minted else {
                 let _ = this.update(cx, |this, cx| this.fail(None, cx));
                 return;
             };
             let _ = this.update(cx, |this, cx| {
+                this.revision = revision;
                 match media::open(&url, sink) {
                     Ok(playback) => {
                         playback.set_volume(this.volume, this.muted);
@@ -195,6 +216,42 @@ impl VideoPlayer {
         });
         self._tasks = vec![open, updates];
         cx.notify();
+    }
+
+    /// A workspace change may have rewritten the file (`workspaceMutationId`): it loads again,
+    /// once playback pauses, unless the server says the revision playing is still current.
+    pub fn source_changed(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.source, Source::Asset(_)) {
+            return;
+        }
+        if self.playing {
+            self.reload_on_pause = true;
+            return;
+        }
+        self.reload_on_pause = false;
+        let (source, client) = (self.source.clone(), crate::state::Stores::get(cx).client.clone());
+        let check = cx.spawn(async move |this, cx| {
+            let minted = store::open_url_with_revision(&source, &client).await;
+            let _ = this.update(cx, |this, cx| match minted {
+                Some((_, Some(revision))) if this.revision.as_ref() == Some(&revision) => {}
+                minted => {
+                    this.natural = None;
+                    this.duration = None;
+                    this.position = 0.;
+                    this.ended = false;
+                    this.retire(cx);
+                    this.open(minted, cx);
+                }
+            });
+        });
+        self._tasks.push(check);
+    }
+
+    /// Playback paused or ended: a change that waited for it loads now.
+    fn paused(&mut self, cx: &mut Context<Self>) {
+        if self.reload_on_pause {
+            self.source_changed(cx);
+        }
     }
 
     fn fail(&mut self, detail: Option<String>, cx: &mut Context<Self>) {
@@ -241,6 +298,7 @@ impl VideoPlayer {
             if let Some(duration) = self.duration {
                 self.position = duration;
             }
+            self.paused(cx);
         }
         if let Some(frame) = update.frame {
             self.natural.get_or_insert((frame.width, frame.height));
@@ -272,6 +330,9 @@ impl VideoPlayer {
             self.ended = false;
         }
         self.playing = !self.playing;
+        if !self.playing {
+            self.paused(cx);
+        }
         cx.notify();
     }
 
@@ -341,6 +402,13 @@ impl VideoPlayer {
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
+        let shift_only = Modifiers { shift: true, ..Modifiers::default() };
+        if (keystroke.key == "f10" && keystroke.modifiers == shift_only) || (keystroke.key == "menu" && !keystroke.modifiers.modified()) {
+            let bounds = self.shown_at.get();
+            self.show_menu(point(bounds.left(), bounds.bottom()), window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if keystroke.modifiers.modified() {
             return;
         }
@@ -352,6 +420,34 @@ impl VideoPlayer {
             _ => return,
         }
         cx.stop_propagation();
+    }
+
+    /// `MediaActions`' menu at `position`, when the caller gave the player one.
+    fn show_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(actions) = &self.options.actions else { return };
+        super::video_menu::show(actions, Some(&self.source), position, window, cx);
+        self.menu_open = true;
+        cx.notify();
+    }
+
+    /// The menu on a right-click, and the reference named while hovered.
+    fn with_actions(&self, element: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let Some(actions) = &self.options.actions else { return element };
+        let shown_at = self.shown_at.clone();
+        element
+            .when(!self.menu_open, |d| d.tooltip(super::video_menu::code_tip(actions.tooltip())))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.show_menu(event.position, window, cx);
+                }),
+            )
+            .child(
+                canvas(move |bounds, _, _| shown_at.set(bounds), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0(),
+            )
     }
 
     /// The frame's size in the caller's layout, once its own size is known.
@@ -583,8 +679,9 @@ impl VideoPlayer {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                if this.hovered != *hovered {
+                if this.hovered != *hovered || this.menu_open {
                     this.hovered = *hovered;
+                    this.menu_open = false;
                     cx.notify();
                 }
             }))
@@ -606,6 +703,7 @@ impl VideoPlayer {
             )
             .child(frame)
             .when(show_controls, |d| d.child(self.render_controls(cx)));
+        let base = if thumbnail { base } else { self.with_actions(base, cx) };
         let base = if thumbnail {
             base.size_full()
         } else {
@@ -663,7 +761,7 @@ impl VideoPlayer {
             cx.stop_propagation();
             this.retry(cx);
         }));
-        v_flex()
+        let card = v_flex()
             .id("video-failed")
             .items_center()
             .justify_center()
@@ -694,11 +792,18 @@ impl VideoPlayer {
                 }
             })
             .on_click(|_, _, cx| cx.stop_propagation())
+            .on_hover(cx.listener(|this, _: &bool, _, cx| {
+                if this.menu_open {
+                    this.menu_open = false;
+                    cx.notify();
+                }
+            }))
             .child(
                 h_flex()
+                    .max_w_full()
                     .gap(px(6.))
                     .child(lucide(Lucide::TriangleAlert).size(px(14.)).flex_none())
-                    .child(message.join(" · ")),
+                    .child(div().min_w_0().child(message.join(" · "))),
             )
             .child(
                 h_flex()
@@ -707,8 +812,8 @@ impl VideoPlayer {
                     .gap_2()
                     .child(retry)
                     .children(open_media_link(&item, cx)),
-            )
-            .into_any_element()
+            );
+        self.with_actions(card, cx).into_any_element()
     }
 }
 

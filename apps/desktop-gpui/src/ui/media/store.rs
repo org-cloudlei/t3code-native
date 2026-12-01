@@ -188,12 +188,18 @@ pub fn image(source: &Source, tier: Tier, window: &mut Window, cx: &mut App) -> 
 
 /// The URL a picture opens at outside the app: its own, or a freshly minted asset URL.
 pub async fn open_url(source: &Source, client: &ClientHandle) -> Option<String> {
+    open_url_with_revision(source, client).await.map(|(url, _)| url)
+}
+
+/// [`open_url`] with the file's revision, which servers that know it report for workspace
+/// files (`fileRevision`).
+pub async fn open_url_with_revision(source: &Source, client: &ClientHandle) -> Option<(String, Option<String>)> {
     match source {
-        Source::Url(url) => Some(url.clone()),
+        Source::Url(url) => Some((url.clone(), None)),
         Source::Asset(resource) => {
             let resource: Value = serde_json::from_str(resource).ok()?;
             let minted = mint(client, &resource).await.ok()?;
-            Some(minted.url)
+            Some((minted.url, minted.revision))
         }
     }
 }
@@ -201,6 +207,7 @@ pub async fn open_url(source: &Source, client: &ClientHandle) -> Option<String> 
 struct Minted {
     url: String,
     dimensions: Option<(u32, u32)>,
+    revision: Option<String>,
 }
 
 async fn mint(client: &ClientHandle, resource: &Value) -> Result<Minted, Failure> {
@@ -235,6 +242,7 @@ async fn mint(client: &ClientHandle, resource: &Value) -> Result<Minted, Failure
     Ok(Minted {
         url: format!("{}{relative}", base.trim_end_matches('/')),
         dimensions,
+        revision: value.get("fileRevision").and_then(Value::as_str).map(str::to_owned),
     })
 }
 

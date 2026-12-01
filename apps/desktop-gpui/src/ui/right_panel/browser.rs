@@ -10,7 +10,7 @@ mod mini_player;
 mod separate;
 mod view;
 
-pub use mini_player::{chat_inset, render_mini_player};
+pub use mini_player::{chat_inset, player_layout, render_mini_player};
 pub use view::{BrowserView, Project};
 
 use super::webview::{Page, PageCommand, PageEvent, PageId, PageOptions, WebViews};

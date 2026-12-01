@@ -414,6 +414,18 @@ pub fn token_icon(id: &str) -> ChipIcon {
     }
 }
 
+/// The skill a composer skill token names.
+pub fn token_skill(id: &str) -> Option<&str> {
+    id.strip_prefix("skill")?.strip_prefix(SEP)
+}
+
+/// The provider instance and model a composer model token names.
+pub fn token_model(id: &str) -> Option<(&str, &str)> {
+    let mut parts = id.strip_prefix("model")?.strip_prefix(SEP)?.splitn(2, SEP);
+    let _driver = parts.next()?;
+    parts.next()?.split_once('/')
+}
+
 /// The citation a composer citation token carries, as its link.
 pub fn token_citation(id: &str) -> Option<&str> {
     id.strip_prefix("cite")?.strip_prefix(SEP)
@@ -479,7 +491,7 @@ fn h_flex_chip() -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{Accent, ChipIcon, TokenKind, solve_accents, token, token_context_id, token_icon};
+    use super::{Accent, ChipIcon, TokenKind, solve_accents, token, token_context_id, token_icon, token_model, token_skill};
     use gpui_kit::{Hsla, Rgba, rgb};
 
     fn hex(color: Hsla) -> String {
@@ -536,6 +548,15 @@ mod tests {
         let chip = token(&thread, "[T](t3-context://v1/thread/thread_1)", &icon, "T");
         assert_eq!(token_icon(chip.id()), icon);
         assert_eq!(token_context_id(chip.id()), Some("thread_1"));
+        let skill = token(&TokenKind::Skill { name: "review".into() }, "$review", &ChipIcon::Skill, "Review");
+        assert_eq!(token_skill(skill.id()), Some("review"));
+        let model = TokenKind::Model {
+            instance: "codex".into(),
+            model: "openai/gpt-5".into(),
+        };
+        let chip = token(&model, "model:codex/openai/gpt-5", &ChipIcon::Model("codex".into()), "GPT-5");
+        assert_eq!(token_model(chip.id()), Some(("codex", "openai/gpt-5")));
+        assert_eq!(token_skill(chip.id()), None);
         for (kind, icon) in [
             ("review-comment", ChipIcon::PullRequest("merged".into())),
             ("review-comment", ChipIcon::ReviewComment),

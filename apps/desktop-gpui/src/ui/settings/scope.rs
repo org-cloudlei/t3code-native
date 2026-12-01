@@ -3,6 +3,8 @@
 //! page scoped to one reads and writes that environment's settings. Across all of them, a server
 //! setting is written to every connected environment.
 
+pub(super) mod search;
+
 use super::SettingsView;
 use super::kit;
 use crate::environment::EnvId;
@@ -247,6 +249,40 @@ impl SettingsView {
             .collect();
         let current = selected.map(|v| v.id);
         let view = cx.entity().downgrade();
+        if views.len() > search::SEARCH_AFTER {
+            let options: Vec<search::Choice> = choices
+                .iter()
+                .map(|(env, primary, secondary, icon, offline)| search::Choice {
+                    value: env.as_ref().map_or_else(|| "__all__".to_owned(), |env| env.to_string()),
+                    label: primary.clone(),
+                    secondary: secondary.clone(),
+                    glyph: search::Glyph::Icon(*icon),
+                    offline: *offline,
+                    checked: *env == current,
+                })
+                .collect();
+            let envs: Vec<Option<EnvId>> = choices.into_iter().map(|(env, ..)| env).collect();
+            let options = std::rc::Rc::new(options);
+            return Popover::new("scope-environment-menu")
+                .anchor(Anchor::TopLeft)
+                .appearance(false)
+                .trigger(crate::ui::popup::trigger(trigger))
+                .content(move |_, window, cx| {
+                    let (view, envs) = (view.clone(), envs.clone());
+                    search::render(
+                        "scope-environment-search",
+                        t("Search environments"),
+                        options.clone(),
+                        move |index, _, cx| {
+                            let pick = envs.get(index).cloned().flatten();
+                            let _ = view.update(cx, |this, cx| this.set_environment_scope(pick, cx));
+                        },
+                        window,
+                        cx,
+                    )
+                })
+                .into_any_element();
+        }
         let choices = std::rc::Rc::new(choices);
         Popover::new("scope-environment-menu")
             .anchor(Anchor::TopLeft)

@@ -99,6 +99,13 @@ pub(super) struct MapState {
     pub(super) shape: String,
     /// The link whose line a press started on.
     pressed_line: Option<String>,
+    /// The link whose line is under the pointer, which names it in a tooltip (`<title>`).
+    line: Option<String>,
+    /// The link handle under the pointer, and the one whose `hover:scale-110` last changed.
+    handle_hover: Option<String>,
+    handle_moved: Option<(String, bool)>,
+    /// The roving environment's link handle: Tab from the environment reaches it.
+    pub(super) handle_focus: FocusHandle,
     /// The locale `query`'s placeholder is in.
     query_locale: &'static str,
     _subscriptions: Vec<Subscription>,
@@ -108,7 +115,9 @@ impl MapState {
     pub(super) fn new(window: &mut Window, cx: &mut Context<EnvironmentsPane>) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Find a machine"));
         let stack_query = cx.new(|cx| InputState::new(window, cx).placeholder("Filter by name"));
+        let handle_focus = cx.focus_handle().tab_stop(true);
         let subscriptions = vec![
+            cx.on_focus(&handle_focus, window, |this, window, cx| this.handle_focused(window, cx)),
             cx.subscribe(&query, |this, _, event: &InputEvent, cx| match event {
                 InputEvent::Change => cx.notify(),
                 InputEvent::PressEnter { .. } => this.go_to_first_match(cx),
@@ -134,7 +143,7 @@ impl MapState {
             selecting: None,
             hover: None,
             dropped: None,
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             roving: fleet::CLIENT_NODE_ID.into(),
             found: None,
             stack_query,
@@ -144,6 +153,10 @@ impl MapState {
             layout_cache: RefCell::new(None),
             shape: String::new(),
             pressed_line: None,
+            line: None,
+            handle_hover: None,
+            handle_moved: None,
+            handle_focus,
             _subscriptions: subscriptions,
         }
     }
@@ -404,6 +417,33 @@ fn distance_to(points: &[(f32, f32)], at: (f32, f32)) -> f32 {
         .fold(f32::INFINITY, f32::min)
 }
 
+/// `linkName`: a link in words, each direction of a two-way one.
+fn link_name(graph: &fleet::Graph, edge: &LinkEdge, back: Option<&LinkEdge>) -> String {
+    let label = |id: &str| graph.node(id).map(|node| node.label.clone()).unwrap_or_default();
+    let (source, target) = (label(&edge.from), label(&edge.to));
+    let access = access_label(&edge.access).0;
+    match back {
+        None => t_with(
+            "Link from {source} to {target}: {summary}",
+            &[
+                ("source", &source),
+                ("target", &target),
+                ("summary", &format!("{access}, {}", health_label(&edge.health))),
+            ],
+        ),
+        Some(back) => t_with(
+            "Two-way link between {source} and {target}, {access}. {source} to {target}: {forward}. {target} to {source}: {back}",
+            &[
+                ("source", &source),
+                ("target", &target),
+                ("access", &access),
+                ("forward", &health_label(&edge.health)),
+                ("back", &health_label(&back.health)),
+            ],
+        ),
+    }
+}
+
 /// The link whose line passes within the web's 14px hit stroke of `at`.
 fn line_at(scene: &Scene, layout: &Layout, at: (f32, f32)) -> Option<String> {
     scene
@@ -611,6 +651,24 @@ impl EnvironmentsPane {
         LinkDialog::open(&self.stores, cx.entity().downgrade(), source, prefill, window, cx);
     }
 
+    /// The handle took focus from the keyboard: it comes into view on its own, since it
+    /// straddles the card's edge.
+    fn handle_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !window.last_input_was_keyboard() {
+            return;
+        }
+        let Some((_, layout, width, height)) = self.drawn() else { return };
+        let Some(&(x, y)) = layout.handles.get(&self.map.roving) else { return };
+        let view = self.current_view(&layout, width, height);
+        let rect = Rect { x: x - 9., y: y - 9., width: 18., height: 18. };
+        let (left, top) = (rect.x * view.scale + view.x, rect.y * view.scale + view.y);
+        let shown = left >= 0. && top >= 0. && left + 18. * view.scale <= width && top + 18. * view.scale <= height;
+        if !shown {
+            self.reveal(rect, &layout, width, height, false);
+        }
+        cx.notify();
+    }
+
     /// `requestLink`: one way in for every gesture, the handle, a drop, the details and the toolbar.
     fn request_link(&mut self, source_id: &str, target_id: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let views = self.stores.environment_views(cx);
@@ -775,7 +833,7 @@ impl EnvironmentsPane {
         let (layout, width, height) = self.scene_layout(&scene);
         let view = self.current_view(&layout, width, height);
         let notice = self.render_code_only(&scene, cx);
-        let canvas = self.render_canvas(&scene, &layout, view, height, matches.as_deref(), cx);
+        let canvas = self.render_canvas(&scene, &layout, view, height, matches.as_deref(), window, cx);
         let two_way = !fleet::two_way_links(&scene.graph).is_empty();
         let legend = h_flex()
             .justify_between()
@@ -976,7 +1034,8 @@ impl EnvironmentsPane {
             .into_any_element()
     }
 
-    fn render_canvas(&mut self, scene: &Scene, layout: &Layout, view: fleet::View, height: f32, matches: Option<&[String]>, cx: &mut Context<Self>) -> AnyElement {
+    #[allow(clippy::too_many_arguments)]
+    fn render_canvas(&mut self, scene: &Scene, layout: &Layout, view: fleet::View, height: f32, matches: Option<&[String]>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let extra = crate::theme::extra(cx);
         let s = view.scale;
@@ -1534,43 +1593,84 @@ impl EnvironmentsPane {
             };
             children.push(element);
             // The link handle on the card's right edge: press to link, drag onto a machine.
-            if let (NodeKind::Environment(env), Some((hx, hy))) = (&node.kind, layout.handles.get(&node.id))
+            if let (NodeKind::Environment(env), Some(&(hx, hy))) = (&node.kind, layout.handles.get(&node.id))
                 && env.linking == Linking::Ready
             {
-                let (left, top) = at(hx - 9., hy - 9.);
                 let source = node.id.clone();
-                children.push(
-                    div()
-                        .id(SharedString::from(format!("map-handle-{}", node.id)))
-                        .absolute()
-                        .left(px(left))
-                        .top(px(top))
-                        .size(px(18. * s))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_full()
-                        .bg(theme.primary)
-                        .text_color(theme.primary_foreground)
-                        .cursor(CursorStyle::Crosshair)
-                        .when(node_dimmed(&node.id), |d| d.opacity(0.4))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                cx.stop_propagation();
-                                this.map.link_drag = Some(LinkDrag {
-                                    source_id: source.clone(),
-                                    start: event.position,
-                                    x: 0.,
-                                    y: 0.,
-                                    over: None,
-                                    moved: false,
-                                });
-                            }),
+                let hover_id = node.id.clone();
+                // `hover:scale-110`, eased over 150ms when motion is allowed.
+                let hovered = self.map.handle_hover.as_deref() == Some(node.id.as_str());
+                let scale = |hovered: bool| if hovered { 1.1 } else { 1. };
+                let place = move |d: Stateful<Div>, k: f32| {
+                    let (left, top) = at(hx - 9. * k, hy - 9. * k);
+                    d.left(px(left)).top(px(top)).size(px(18. * k * s))
+                };
+                let moved = self
+                    .map
+                    .handle_moved
+                    .as_ref()
+                    .filter(|(id, now)| *id == node.id && *now == hovered && !cx.reduce_motion())
+                    .is_some();
+                let focused = node.id == self.map.roving;
+                let ring = focused && self.map.handle_focus.is_focused(window) && window.last_input_was_keyboard();
+                let foreground = theme.foreground;
+                let icon = lucide(Lucide::Plus).size(px(12. * s * scale(hovered)));
+                let handle = div()
+                    .id(SharedString::from(format!("map-handle-{}", node.id)))
+                    .absolute()
+                    .map(|d| place(d, scale(hovered)))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(theme.primary)
+                    .text_color(theme.primary_foreground)
+                    .cursor(CursorStyle::Crosshair)
+                    .when(focused, |d| d.track_focus(&self.map.handle_focus))
+                    .when(ring, |d| {
+                        d.child(div().absolute().inset_0().rounded_full().border_2().border_color(foreground))
+                    })
+                    .when(node_dimmed(&node.id), |d| d.opacity(0.4))
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        let now = hovered.then(|| hover_id.clone());
+                        if now != this.map.handle_hover {
+                            this.map.handle_hover = now;
+                            this.map.handle_moved = Some((hover_id.clone(), *hovered));
+                            cx.notify();
+                        }
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.map.link_drag = Some(LinkDrag {
+                                source_id: source.clone(),
+                                start: event.position,
+                                x: 0.,
+                                y: 0.,
+                                over: None,
+                                moved: false,
+                            });
+                        }),
+                    );
+                let handle = if moved {
+                    let (from, to) = (scale(!hovered), scale(hovered));
+                    handle
+                        .child(icon.with_animation(
+                            SharedString::from(format!("map-handle-icon-{}-{hovered}", node.id)),
+                            Animation::new(std::time::Duration::from_millis(150)).with_easing(ease_in_out),
+                            move |icon, delta| icon.size(px(12. * s * (from + (to - from) * delta))),
+                        ))
+                        .with_animation(
+                            SharedString::from(format!("map-handle-scale-{}-{hovered}", node.id)),
+                            Animation::new(std::time::Duration::from_millis(150)).with_easing(ease_in_out),
+                            move |d, delta| place(d, from + (to - from) * delta),
                         )
-                        .child(lucide(Lucide::Plus).size(px(12. * s)))
-                        .into_any_element(),
-                );
+                        .into_any_element()
+                } else {
+                    handle.child(icon).into_any_element()
+                };
+                children.push(handle);
             }
         }
         // Machines ticked for a batch link.
@@ -1645,6 +1745,20 @@ impl EnvironmentsPane {
                     .border_1()
                     .border_color(theme.primary)
                     .bg(theme.primary.opacity(0.1))
+                    .into_any_element(),
+            );
+        }
+        // `<title>` on the line under the pointer: the canvas-wide layer it hangs off goes when
+        // the pointer leaves the line, which takes the tooltip with it.
+        if let Some(edge) = self.map.line.as_ref().and_then(|id| graph.links().find(|edge| edge.id == *id)) {
+            let back = pairs.get(&edge.id).and_then(|p| graph.links().find(|l| l.id == p.back));
+            children.insert(
+                1,
+                div()
+                    .id(SharedString::from(format!("map-line-{}", edge.id)))
+                    .absolute()
+                    .inset_0()
+                    .tooltip(tip(link_name(graph, edge, back)))
                     .into_any_element(),
             );
         }
@@ -1920,7 +2034,13 @@ impl EnvironmentsPane {
     fn hover_line(&mut self, event: &MouseMoveEvent, view: fleet::View, cx: &mut Context<Self>) {
         let at = self.scene_point(event.position, view);
         let Some((scene, layout, ..)) = self.drawn() else { return };
-        if over_item(&layout, &self.map.hover, at) && !matches!(self.map.hover, Some(Focus::Edge(_))) {
+        let over = over_item(&layout, &self.map.hover, at);
+        let line = (!over).then(|| line_at(&scene, &layout, at)).flatten();
+        if line != self.map.line {
+            self.map.line = line;
+            cx.notify();
+        }
+        if over && !matches!(self.map.hover, Some(Focus::Edge(_))) {
             return;
         }
         let next = line_at(&scene, &layout, at).map(Focus::Edge);
@@ -2035,6 +2155,15 @@ impl EnvironmentsPane {
     /// Arrow keys move between items, Enter opens one's details, Space ticks it, plus and
     /// minus zoom, and zero fits the map.
     fn canvas_key(&mut self, event: &KeyDownEvent, view: fleet::View, window: &mut Window, cx: &mut Context<Self>) {
+        // On the link handle only Enter and Space act: they press it.
+        if self.map.handle_focus.is_focused(window) {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space") && !event.keystroke.modifiers.modified() {
+                let source = self.map.roving.clone();
+                cx.stop_propagation();
+                self.request_link(&source, None, window, cx);
+            }
+            return;
+        }
         let views = self.stores.environment_views(cx);
         let scene = self.scene(&views, cx);
         let (layout, width, height) = self.scene_layout(&scene);

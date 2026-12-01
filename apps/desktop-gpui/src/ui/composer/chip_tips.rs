@@ -31,6 +31,8 @@ pub struct PullCard {
     title: String,
     head: String,
     base: String,
+    /// The pull request a project here can read, which shows the live preview instead.
+    pub(super) target: Option<crate::model::change_request::Reference>,
 }
 
 #[derive(Clone)]
@@ -112,26 +114,7 @@ impl ComposerView {
                         unreadable: !here.is_empty() && environment != here && !linked.iter().any(|(id, _)| id == environment),
                     }))
                 }
-                (ChipIcon::PullRequest(_), Some(record)) => record.get("pullRequest").filter(|p| p.is_object()).map(|pull| {
-                    let text = |key| str_field(pull, key).unwrap_or_default().to_owned();
-                    let state = crate::model::change_request::state_key(
-                        str_field(pull, "state").unwrap_or_default(),
-                        pull.get("isDraft").and_then(Value::as_bool) == Some(true),
-                    );
-                    let term = crate::model::change_request::parse_change_request_url(&text("url"))
-                        .map_or("github", |link| link.provider);
-                    let number = pull.get("number").and_then(Value::as_u64).unwrap_or_default().to_string();
-                    ChipTip::PullRequest(PullCard {
-                        state,
-                        heading: t_with(
-                            "{term, select, mr {Merge request} cr {Change request} other {Pull request}} #{number}",
-                            &[("term", crate::model::change_request::term(term).kind()), ("number", &number)],
-                        ),
-                        title: text("title"),
-                        head: text("headBranch"),
-                        base: text("baseBranch"),
-                    })
-                }),
+                (ChipIcon::PullRequest(_), Some(record)) => self.pull_card(record, cx).map(ChipTip::PullRequest),
                 _ => None,
             };
             if let Some(tip) = tip {
@@ -139,6 +122,32 @@ impl ComposerView {
             }
         }
         tips
+    }
+}
+
+impl ComposerView {
+    /// A pull request chip's record as `PullRequestContextDetails` shows it.
+    pub(super) fn pull_card(&self, record: &Value, cx: &App) -> Option<PullCard> {
+        let pull = record.get("pullRequest").filter(|p| p.is_object())?;
+        let text = |key| str_field(pull, key).unwrap_or_default().to_owned();
+        let state = crate::model::change_request::state_key(
+            str_field(pull, "state").unwrap_or_default(),
+            pull.get("isDraft").and_then(Value::as_bool) == Some(true),
+        );
+        let term = crate::model::change_request::parse_change_request_url(&text("url"))
+            .map_or("github", |link| link.provider);
+        let number = pull.get("number").and_then(Value::as_u64).unwrap_or_default().to_string();
+        Some(PullCard {
+            state,
+            heading: t_with(
+                "{term, select, mr {Merge request} cr {Change request} other {Pull request}} #{number}",
+                &[("term", crate::model::change_request::term(term).kind()), ("number", &number)],
+            ),
+            title: text("title"),
+            head: text("headBranch"),
+            base: text("baseBranch"),
+            target: self.pull_request_target(&text("url"), cx),
+        })
     }
 }
 
@@ -150,6 +159,8 @@ pub fn with_tip(chip: Stateful<Div>, shown: Option<&ChipTip>) -> AnyElement {
         Some(ChipTip::Thread(card)) => chip
             .tooltip(move |_, cx| cx.new(|_| ThreadCardView(card.clone())).into())
             .into_any_element(),
+        // `PullRequestLinkPreview` takes over the hover.
+        Some(ChipTip::PullRequest(card)) if card.target.is_some() => chip.into_any_element(),
         Some(ChipTip::PullRequest(card)) => chip
             .tooltip(move |window, cx| {
                 let card = card.clone();
@@ -160,7 +171,7 @@ pub fn with_tip(chip: Stateful<Div>, shown: Option<&ChipTip>) -> AnyElement {
 }
 
 /// `PullRequestContextDetails`.
-fn pull_details(card: &PullCard, cx: &App) -> Div {
+pub(super) fn pull_details(card: &PullCard, cx: &App) -> Div {
     let theme = cx.theme();
     let extra = crate::theme::extra(cx);
     let (icon, tone) = crate::ui::pull_request::parts::state_glyph(card.state, cx);

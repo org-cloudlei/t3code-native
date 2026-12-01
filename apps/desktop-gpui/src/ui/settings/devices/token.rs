@@ -103,6 +103,9 @@ pub struct TokenField {
     reference_reset: Option<String>,
     check: Option<(String, Check)>,
     pub disabled: bool,
+    /// The environment the token is saved on, which checks its references; the app's own when
+    /// unset.
+    pub environment: Option<crate::environment::EnvId>,
     id: SharedString,
     _subscriptions: Vec<Subscription>,
 }
@@ -176,6 +179,7 @@ impl TokenField {
             reference_reset: None,
             check: None,
             disabled: false,
+            environment: None,
             id: id.into(),
             _subscriptions: subscriptions,
         }
@@ -290,7 +294,11 @@ impl TokenField {
     /// `SecretCheckButton`: asks the server to resolve the committed reference.
     fn check_button(&self, secret: &Value, cx: &mut Context<Self>) -> Option<AnyElement> {
         let stores = Stores::get(cx);
-        if !stores.config.read(cx).config.capability("secretSourceCheck") {
+        let config = match &self.environment {
+            Some(env) => stores.config_for(env, cx),
+            None => stores.config.clone(),
+        };
+        if !config.read(cx).config.capability("secretSourceCheck") {
             return None;
         }
         let theme = cx.theme().clone();
@@ -341,9 +349,11 @@ impl TokenField {
                         let key = secret_key.clone();
                         this.check = Some((key.clone(), Check::Checking));
                         cx.notify();
-                        let reply = Stores::get(cx)
-                            .client
-                            .call_with_reply("server.checkSecretSource", json!({"source": secret}));
+                        let client = match &this.environment {
+                            Some(env) => Stores::get(cx).client.on(env),
+                            None => Stores::get(cx).client,
+                        };
+                        let reply = client.call_with_reply("server.checkSecretSource", json!({"source": secret}));
                         cx.spawn(async move |this, cx| {
                             let next = match reply.recv().await {
                                 Ok(Ok(value)) if str_field(&value, "_tag") == Some("Resolved") => Check::Resolved,

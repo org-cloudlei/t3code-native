@@ -9,6 +9,8 @@
 mod acting;
 mod code;
 pub mod editing;
+pub mod link_preview;
+pub mod mini_list;
 mod guide;
 mod handoff;
 mod header;

@@ -4,6 +4,7 @@
 
 use super::fields;
 use super::token::{self, Entry, Flavor, TokenEvent, TokenField};
+use crate::environment::EnvId;
 use crate::i18n::{Rich, t, t_jsx, t_parts, t_with};
 use crate::model::str_field;
 use crate::state::Stores;
@@ -141,7 +142,25 @@ enum Identity {
 
 pub enum SimlockEvent {
     Close,
-    Save { host: Value, token: Entry },
+    Save { host: Value, tokens: Vec<(EnvId, Entry)> },
+}
+
+/// An environment the editor saves to (`SimlockHostEnvironment`): its label, the Simlock hosts
+/// it holds, and the secret sources its token can come from.
+pub struct Member {
+    pub environment: EnvId,
+    pub label: String,
+    pub hosts: Vec<Value>,
+    pub sources: Vec<SecretSource>,
+}
+
+/// One environment's agent token field and what its gateway says of it.
+struct EnvToken {
+    environment: EnvId,
+    label: String,
+    field: Entity<TokenField>,
+    /// The identity check's input, and its answer.
+    identity: Option<(Value, Identity)>,
 }
 
 pub struct SimlockEditor {
@@ -151,11 +170,11 @@ pub struct SimlockEditor {
     label: Entity<InputState>,
     gateway: Entity<InputState>,
     url_edited: bool,
-    token: Entity<TokenField>,
+    /// The gateway each environment's own agent-device points at, in the members' order.
+    detected: Vec<Option<String>>,
+    tokens: Vec<EnvToken>,
     leases: Entity<InputState>,
     lease_minutes: Entity<InputState>,
-    /// The identity check's input, and its answer.
-    identity: Option<(Value, Identity)>,
     pub busy: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -166,7 +185,7 @@ impl SimlockEditor {
     pub fn new(
         host: Value,
         is_new: bool,
-        sources: Vec<SecretSource>,
+        members: Vec<Member>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -190,8 +209,40 @@ impl SimlockEditor {
         );
         let leases = input(text("maxLeases"), None, window, cx);
         let lease_minutes = input(text("maxLeaseMinutes"), None, window, cx);
-        let saved = host.get("agentToken").cloned().unwrap_or(json!(""));
-        let token = cx.new(|cx| TokenField::new("simlock-token", Flavor::Simlock, saved, None, sources, window, cx));
+        let tokens: Vec<EnvToken> = members
+            .iter()
+            .enumerate()
+            .map(|(index, member)| {
+                let saved = member
+                    .hosts
+                    .iter()
+                    .find(|h| h.get("id") == host.get("id"))
+                    .and_then(|h| h.get("agentToken"))
+                    .cloned()
+                    .unwrap_or(json!(""));
+                let sources = member.sources.clone();
+                let environment = member.environment.clone();
+                let field = cx.new(|cx| {
+                    let mut field = TokenField::new(
+                        SharedString::from(format!("simlock-token-{index}")),
+                        Flavor::Simlock,
+                        saved,
+                        None,
+                        sources,
+                        window,
+                        cx,
+                    );
+                    field.environment = Some(environment);
+                    field
+                });
+                EnvToken {
+                    environment: member.environment.clone(),
+                    label: member.label.clone(),
+                    field,
+                    identity: None,
+                }
+            })
+            .collect();
         let mut subscriptions: Vec<Subscription> = [&label, &leases, &lease_minutes]
             .into_iter()
             .map(|state| {
@@ -210,10 +261,12 @@ impl SimlockEditor {
             InputEvent::PressEnter { .. } => this.save(window, cx),
             _ => {}
         }));
-        subscriptions.push(cx.subscribe_in(&token, window, |this, _, event: &TokenEvent, window, cx| match event {
-            TokenEvent::Changed => this.changed(cx),
-            TokenEvent::Submit => this.save(window, cx),
-        }));
+        for token in &tokens {
+            subscriptions.push(cx.subscribe_in(&token.field, window, |this, _, event: &TokenEvent, window, cx| match event {
+                TokenEvent::Changed => this.changed(cx),
+                TokenEvent::Submit => this.save(window, cx),
+            }));
+        }
         let focus = label.read(cx).focus_handle(cx);
         let mut this = Self {
             focus,
@@ -222,28 +275,41 @@ impl SimlockEditor {
             label,
             gateway,
             url_edited: false,
-            token,
+            detected: vec![None; members.len()],
+            tokens,
             leases,
             lease_minutes,
-            identity: None,
             busy: false,
             _subscriptions: subscriptions,
         };
         if is_new {
-            // A new host starts at the gateway the environment's agent-device already uses.
-            let reply = Stores::get(cx).client.call_with_reply("device.simlockIdentity", json!({}));
-            cx.spawn_in(window, async move |this, cx| {
-                let Ok(Ok(identity)) = reply.recv().await else { return };
-                let _ = this.update_in(cx, |this, window, cx| {
-                    let Some(url) = str_field(&identity, "gatewayUrl").filter(|u| !u.is_empty()) else { return };
-                    if !this.url_edited && this.gateway.read(cx).value().is_empty() {
-                        this.gateway.update(cx, |state, cx| state.set_value(url.to_owned(), window, cx));
-                        this.url_edited = false;
-                        this.changed(cx);
-                    }
-                });
-            })
-            .detach();
+            // A new host starts at the gateway an environment's agent-device already uses.
+            for (index, member) in members.iter().enumerate() {
+                let reply = Stores::get(cx)
+                    .client
+                    .on(&member.environment)
+                    .call_with_reply("device.simlockIdentity", json!({}));
+                cx.spawn_in(window, async move |this, cx| {
+                    let Ok(Ok(identity)) = reply.recv().await else { return };
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        let url = str_field(&identity, "gatewayUrl").filter(|u| !u.is_empty());
+                        let before = this.detected.iter().flatten().next().cloned();
+                        if let Some(slot) = this.detected.get_mut(index) {
+                            *slot = url.map(str::to_owned);
+                        }
+                        let first = this.detected.iter().flatten().next().cloned();
+                        let shown = this.gateway.read(cx).value().to_string();
+                        if let Some(first) = first.filter(|_| !this.url_edited)
+                            && (shown.is_empty() || Some(&shown) == before.as_ref())
+                        {
+                            this.gateway.update(cx, |state, cx| state.set_value(first, window, cx));
+                            this.url_edited = false;
+                            this.changed(cx);
+                        }
+                    });
+                })
+                .detach();
+            }
         }
         this.changed(cx);
         this
@@ -258,15 +324,15 @@ impl SimlockEditor {
         next
     }
 
-    /// The identity check's input for the token field: a cleared field asks about the machine's
-    /// own token, which a blank one falls back to.
-    fn identity_input(&self, cx: &App) -> Option<Value> {
+    /// The identity check's input for an environment's token field: a cleared field asks about
+    /// the machine's own token, which a blank one falls back to.
+    fn identity_input(&self, token: &EnvToken, cx: &App) -> Option<Value> {
         let next = self.next(cx);
         if simlock_problem(&next).is_some() {
             return None;
         }
         let gateway = str_field(&next, "gatewayUrl").unwrap_or_default().to_owned();
-        let entry = self.token.read(cx).entry.clone();
+        let entry = token.field.read(cx).entry.clone();
         let mut input = Map::new();
         input.insert("gatewayUrl".into(), json!(gateway));
         let entered = match &entry {
@@ -287,15 +353,20 @@ impl SimlockEditor {
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
-        let wanted = self.identity_input(cx);
-        if wanted.as_ref() != self.identity.as_ref().map(|(input, _)| input) {
-            self.identity = wanted.map(|input| {
-                let reply = Stores::get(cx).client.call_with_reply("device.simlockIdentity", input.clone());
+        for index in 0..self.tokens.len() {
+            let wanted = self.identity_input(&self.tokens[index], cx);
+            let token = &self.tokens[index];
+            if wanted.as_ref() == token.identity.as_ref().map(|(input, _)| input) {
+                continue;
+            }
+            let client = Stores::get(cx).client.on(&token.environment);
+            let identity = wanted.map(|input| {
+                let reply = client.call_with_reply("device.simlockIdentity", input.clone());
                 let asked = input.clone();
                 cx.spawn(async move |this, cx| {
                     let result = reply.recv().await.unwrap_or_else(|_| Err("Not connected".into()));
                     let _ = this.update(cx, |this, cx| {
-                        if let Some((input, identity)) = this.identity.as_mut()
+                        if let Some((input, identity)) = this.tokens.get_mut(index).and_then(|t| t.identity.as_mut())
                             && *input == asked
                         {
                             *identity = match result {
@@ -312,12 +383,18 @@ impl SimlockEditor {
                 .detach();
                 (input, Identity::Checking)
             });
+            self.tokens[index].identity = identity;
         }
         cx.notify();
     }
 
     fn problem(&self, cx: &App) -> Option<String> {
-        simlock_problem(&self.next(cx)).or_else(|| (!self.token.read(cx).valid).then(|| t("Enter a valid secret reference.")))
+        simlock_problem(&self.next(cx)).or_else(|| {
+            self.tokens
+                .iter()
+                .any(|token| !token.field.read(cx).valid)
+                .then(|| t("Enter a valid secret reference."))
+        })
     }
 
     fn save(&mut self, _: &mut Window, cx: &mut Context<Self>) {
@@ -325,8 +402,12 @@ impl SimlockEditor {
             return;
         }
         self.busy = true;
-        let token = self.token.read(cx).entry.clone();
-        cx.emit(SimlockEvent::Save { host: self.next(cx), token });
+        let tokens = self
+            .tokens
+            .iter()
+            .map(|token| (token.environment.clone(), token.field.read(cx).entry.clone()))
+            .collect();
+        cx.emit(SimlockEvent::Save { host: self.next(cx), tokens });
         cx.notify();
     }
 
@@ -336,10 +417,10 @@ impl SimlockEditor {
         }
     }
 
-    fn token_status(&self, cx: &App) -> Option<AnyElement> {
+    fn token_status(&self, token: &EnvToken, cx: &App) -> Option<AnyElement> {
         let theme = cx.theme();
-        let (_, identity) = self.identity.as_ref()?;
-        let cleared = self.token.read(cx).entry == Entry::Cleared;
+        let (_, identity) = token.identity.as_ref()?;
+        let cleared = token.field.read(cx).entry == Entry::Cleared;
         let (text, color) = match identity {
             Identity::Checking => (t_jsx("Checking…"), theme.muted_foreground),
             Identity::Accepted { signed_in_as, from_env: true } => (
@@ -355,7 +436,7 @@ impl SimlockEditor {
     }
 
     /// The token help, with its commands in the mono font wherever the language puts them.
-    fn token_help(&self, cx: &App) -> AnyElement {
+    fn token_help(&self, several: bool, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let (mut text, mut runs) = (String::new(), Vec::new());
         let run = |len: usize, family: SharedString| TextRun {
@@ -372,9 +453,16 @@ impl SimlockEditor {
                 text.push_str(piece);
             }
         };
-        for part in t_parts(
-            "Leases, drives, and streams devices. Create one with <code>simlock --gateway token create --role agent</code>, or leave it blank to add it later. A blank token uses the machine's <code>AGENT_DEVICE_DAEMON_AUTH_TOKEN</code> when its <code>AGENT_DEVICE_DAEMON_BASE_URL</code> is this gateway.",
-        ) {
+        let parts = if several {
+            t_parts(
+                "Leases, drives, and streams devices. Create one per environment with <code>simlock --gateway token create --role agent</code>, or leave it blank to add it later. A blank token uses the machine's <code>AGENT_DEVICE_DAEMON_AUTH_TOKEN</code> when its <code>AGENT_DEVICE_DAEMON_BASE_URL</code> is this gateway.",
+            )
+        } else {
+            t_parts(
+                "Leases, drives, and streams devices. Create one with <code>simlock --gateway token create --role agent</code>, or leave it blank to add it later. A blank token uses the machine's <code>AGENT_DEVICE_DAEMON_AUTH_TOKEN</code> when its <code>AGENT_DEVICE_DAEMON_BASE_URL</code> is this gateway.",
+            )
+        };
+        for part in parts {
             match part {
                 Rich::Text(piece) => push(&piece, theme.font_family.clone()),
                 Rich::Element { children, .. } => {
@@ -394,17 +482,32 @@ impl SimlockEditor {
 impl Render for SimlockEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.busy;
-        self.token.update(cx, |token, _| token.disabled = busy);
-        let token_cleared = self.token.read(cx).entry == Entry::Cleared;
-        let clear = (!token_cleared).then(|| {
-            layout::ghost_destructive_icon("simlock-token-clear", Lucide::X, 28., 14., cx)
-                .when(busy, |b| b.opacity(0.64))
-                .when(!busy, |b| {
-                    b.on_click(cx.listener(|this, _, window, cx| {
-                        this.token.update(cx, |token, cx| token.clear(window, cx));
-                    }))
-                })
-        });
+        let several = self.tokens.len() > 1;
+        let mut token_fields = Vec::new();
+        for (index, token) in self.tokens.iter().enumerate() {
+            token.field.update(cx, |field, _| field.disabled = busy);
+            let cleared = token.field.read(cx).entry == Entry::Cleared;
+            let clear = (!cleared).then(|| {
+                layout::ghost_destructive_icon(SharedString::from(format!("simlock-token-clear-{index}")), Lucide::X, 28., 14., cx)
+                    .when(busy, |b| b.opacity(0.64))
+                    .when(!busy, |b| {
+                        b.on_click(cx.listener(move |this, _, window, cx| {
+                            if let Some(token) = this.tokens.get(index) {
+                                token.field.clone().update(cx, |field, cx| field.clear(window, cx));
+                            }
+                        }))
+                    })
+            });
+            let label = if several {
+                t_with("Agent token · {label}", &[("label", &token.label)])
+            } else {
+                t("Agent token")
+            };
+            token_fields.push(
+                fields::field(label, h_flex().items_center().gap_2().child(token.field.clone()).children(clear))
+                    .children(self.token_status(token, cx)),
+            );
+        }
         let problem = self.problem(cx);
         let gateway_empty = self.gateway.read(cx).value().is_empty();
         let save_enabled = !busy && problem.is_none();
@@ -427,8 +530,12 @@ impl Render for SimlockEditor {
                         dialog::header(
                             t(if self.is_new { "Add Simlock host" } else { "Edit Simlock host" }),
                             Some(
-                                t("The environment's server leases devices from your Simlock gateway and releases them when they close.")
-                                    .into(),
+                                if several {
+                                    t("Each selected environment's server leases devices from your Simlock gateway with its own agent token, and releases them when they close.")
+                                } else {
+                                    t("The environment's server leases devices from your Simlock gateway and releases them when they close.")
+                                }
+                                .into(),
                             ),
                             cx,
                         )
@@ -438,18 +545,7 @@ impl Render for SimlockEditor {
                         fields::panel()
                             .child(fields::field(t_jsx("Name"), form::input(&self.label, cx)))
                             .child(fields::field(t_jsx("Gateway URL"), form::input(&self.gateway, cx)))
-                            .child(
-                                v_flex()
-                                    .gap_3()
-                                    .child(
-                                        fields::field(
-                                            t("Agent token"),
-                                            h_flex().items_center().gap_2().child(self.token.clone()).children(clear),
-                                        )
-                                        .children(self.token_status(cx)),
-                                    )
-                                    .child(self.token_help(cx)),
-                            )
+                            .child(v_flex().gap_3().children(token_fields).child(self.token_help(several, cx)))
                             .child(
                                 h_flex()
                                     .items_start()

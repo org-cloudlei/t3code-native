@@ -10,6 +10,7 @@ pub mod audio_chip;
 pub mod html_render;
 pub mod store;
 pub mod video;
+pub mod video_menu;
 pub mod viewer;
 
 use crate::ui::markdown::DiagramLayout;

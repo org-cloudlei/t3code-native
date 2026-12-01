@@ -8,6 +8,7 @@ mod fields;
 mod simlock;
 pub(crate) mod token;
 
+use crate::environment::EnvId;
 use crate::i18n::{t, t_ctx, t_with};
 use crate::ui::settings::kit::jsx;
 use super::SettingsView;
@@ -337,15 +338,100 @@ impl SettingsView {
         self.write_device_settings(json!({"easDeviceHosts": hosts}), "Expo host not saved everywhere", true, cx);
     }
 
-    /// `saveSimlock`: this environment's host list, with its own token.
-    fn save_simlock_host(&mut self, host: Value, token: token::Entry, cx: &mut Context<Self>) {
-        let hosts = self.listed_hosts("simlockDeviceHosts", cx);
-        let environments = [simlock::HostEnvironment { environment_id: "", hosts: &hosts }];
-        if let Ok(mut plan) = simlock::plan_simlock_save(&environments, &host, &[("", token)])
-            && let Some((_, hosts)) = plan.pop()
-        {
-            self.write_device_settings(json!({"simlockDeviceHosts": hosts}), "Simlock host not saved everywhere", true, cx);
+    /// The environments a Simlock host saves to (`members`): the scope's one, else every
+    /// connected one, each with its own hosts and secret sources.
+    fn simlock_members(&self, cx: &App) -> Vec<simlock::Member> {
+        let mut environments = match self.scope_environment() {
+            Some(env) => vec![env.clone()],
+            None => super::scope::write_targets(&self.stores),
+        };
+        if environments.is_empty() {
+            environments.push(self.stores.client.route(None));
         }
+        let views = self.base_stores.environment_views(cx);
+        environments.sort_by_key(|env| views.iter().position(|view| view.id == *env).unwrap_or(usize::MAX));
+        environments
+            .into_iter()
+            .map(|environment| {
+                let config = self.base_stores.config_for(&environment, cx);
+                let config = &config.read(cx).config;
+                simlock::Member {
+                    label: views
+                        .iter()
+                        .find(|view| view.id == environment)
+                        .map_or_else(|| config.environment_label(), |view| super::scope::label(view, &views)),
+                    hosts: config.settings.get("simlockDeviceHosts").and_then(Value::as_array).cloned().unwrap_or_default(),
+                    sources: super::providers::form::secret_sources_in(config),
+                    environment,
+                }
+            })
+            .collect()
+    }
+
+    /// `saveSimlock`: each environment's host list, with the shared fields and its own token.
+    fn save_simlock_host(&mut self, host: Value, tokens: Vec<(EnvId, token::Entry)>, cx: &mut Context<Self>) {
+        let members = self.simlock_members(cx);
+        let environments: Vec<simlock::HostEnvironment> = members
+            .iter()
+            .map(|member| simlock::HostEnvironment { environment_id: member.environment.as_str(), hosts: &member.hosts })
+            .collect();
+        let tokens: Vec<(&str, token::Entry)> = tokens.iter().map(|(env, entry)| (env.as_str(), entry.clone())).collect();
+        let Ok(plan) = simlock::plan_simlock_save(&environments, &host, &tokens) else { return };
+        let patches = members
+            .iter()
+            .zip(plan)
+            .map(|(member, (_, hosts))| (member.environment.clone(), member.label.clone(), json!({"simlockDeviceHosts": hosts})))
+            .collect();
+        self.write_environment_patches(patches, "Simlock host not saved everywhere", cx);
+    }
+
+    /// `removeSimlock`: the host leaves every environment that holds it.
+    fn remove_simlock_host(&mut self, id: String, cx: &mut Context<Self>) {
+        let patches = self
+            .simlock_members(cx)
+            .into_iter()
+            .filter(|member| member.hosts.iter().any(|h| str_field(h, "id") == Some(id.as_str())))
+            .map(|member| {
+                let hosts: Vec<&Value> = member.hosts.iter().filter(|h| str_field(h, "id") != Some(id.as_str())).collect();
+                (member.environment, member.label, json!({"simlockDeviceHosts": hosts}))
+            })
+            .collect();
+        self.write_environment_patches(patches, "Simlock host not removed everywhere", cx);
+    }
+
+    /// `write`: one settings patch per environment; the ones that refused are named in a toast
+    /// titled `failure`, and the editor stays open.
+    fn write_environment_patches(&mut self, patches: Vec<(EnvId, String, Value)>, failure: &'static str, cx: &mut Context<Self>) {
+        self.devices.busy = true;
+        cx.notify();
+        let replies: Vec<_> = patches
+            .into_iter()
+            .map(|(env, label, patch)| {
+                let reply = self.stores.client.on(&env).call_with_reply("server.updateSettings", json!({"patch": patch}));
+                (label, reply)
+            })
+            .collect();
+        cx.spawn(async move |this, cx| {
+            let mut failed = Vec::new();
+            for (label, reply) in replies {
+                if let Err(error) = reply.recv().await.unwrap_or_else(|_| Err("Not connected".into())) {
+                    failed.push(format!("{label}: {}", crate::model::vcs::error_message(&error)));
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.devices.busy = false;
+                if failed.is_empty() {
+                    this.devices.editor = None;
+                } else {
+                    if let Some((editor, _)) = &this.devices.editor {
+                        editor.unbusy(cx);
+                    }
+                    this.stores.show_toast(Toast::error(t(failure)).error_description(failed.join("\n")), cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn open_eas_editor(&mut self, host: Option<Value>, window: &mut Window, cx: &mut Context<Self>) {
@@ -369,12 +455,12 @@ impl SettingsView {
     fn open_simlock_editor(&mut self, host: Option<Value>, window: &mut Window, cx: &mut Context<Self>) {
         let is_new = host.is_none();
         let host = host.unwrap_or_else(|| simlock::new_simlock_host(&uuid::Uuid::new_v4().to_string()));
-        let sources = super::providers::form::secret_sources(&self.stores, cx);
-        let editor = cx.new(|cx| simlock::SimlockEditor::new(host, is_new, sources, window, cx));
+        let members = self.simlock_members(cx);
+        let editor = cx.new(|cx| simlock::SimlockEditor::new(host, is_new, members, window, cx));
         let subscription = cx.subscribe_in(&editor, window, |this, _, event, window, cx| {
             match event {
                 simlock::SimlockEvent::Close => this.devices.editor = None,
-                simlock::SimlockEvent::Save { host, token } => this.save_simlock_host(host.clone(), token.clone(), cx),
+                simlock::SimlockEvent::Save { host, tokens } => this.save_simlock_host(host.clone(), tokens.clone(), cx),
             }
             this.focus.focus(window, cx);
             cx.notify();
@@ -558,7 +644,7 @@ impl SettingsView {
                     Rc::new(move |_: &mut Window, cx: &mut App| {
                         let id = id.clone();
                         let _ = view.update(cx, |this, cx| {
-                            this.remove_listed("simlockDeviceHosts", id, "Simlock host not removed everywhere", cx)
+                            this.remove_simlock_host(id, cx)
                         });
                     })
                 };

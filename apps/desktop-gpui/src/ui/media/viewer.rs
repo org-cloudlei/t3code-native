@@ -737,6 +737,11 @@ impl Render for Viewer {
                 options.expanded_states = true;
                 options.border = Some(0.7);
                 options.original_url = item.original_url.clone();
+                let reference = match source {
+                    super::Source::Url(url) => super::video_menu::url_reference(url),
+                    super::Source::Asset(_) => None,
+                };
+                options.actions = Some(super::video_menu::Actions::new(item.name.to_string(), reference));
                 let key = SharedString::from(format!("viewer-video-{}", self.index));
                 video::player(key, source.clone(), item.name.clone(), options, window, cx).into_any_element()
             }

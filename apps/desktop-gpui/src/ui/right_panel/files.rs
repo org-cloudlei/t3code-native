@@ -353,6 +353,12 @@ impl FilesView {
             cx.observe(&stores.streams, |this, streams, cx| {
                 let status = streams.read(cx).items.get("vcs-status").cloned();
                 if status.is_some() && this.status.is_some() && status != this.status {
+                    // `workspaceMutationId`: an open video may have been rewritten.
+                    for view in this.previews.values() {
+                        if let PreviewView::Video(video) = view {
+                            video.update(cx, |video, cx| video.source_changed(cx));
+                        }
+                    }
                     if this.visible() {
                         this.refresh(cx);
                     } else {
@@ -1881,8 +1887,12 @@ impl FilesView {
                     ),
                     Kind::Video => PreviewView::Video(cx.new(|cx| {
                         use crate::ui::media::video::{Layout, Options, VideoPlayer};
+                        use crate::ui::media::video_menu::{Actions, file_reference};
                         let source = crate::ui::media::store::Source::asset(target.resource(false, false));
-                        VideoPlayer::new(source, target.name().into(), Options::new(Layout::Fill), cx)
+                        let mut options = Options::new(Layout::Fill);
+                        let reference = file_reference(&target.absolute(), Some(&target.cwd));
+                        options.actions = Some(Actions::new(target.name(), Some(reference)));
+                        VideoPlayer::new(source, target.name().into(), options, cx)
                     })),
                     _ => PreviewView::Document(cx.new(|cx| {
                         preview::document::DocumentPreview::new(target, kind, binary, cx)

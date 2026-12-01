@@ -363,6 +363,12 @@ fn video(media: &Media, doc: &Rc<Document>, source: &Source, window: &mut Window
         _ => None,
     };
     options.border = Some(0.4);
+    let name = if media.alt.is_empty() { "video".to_owned() } else { media.alt.to_string() };
+    let reference = match source {
+        Source::Url(url) => crate::ui::media::video_menu::url_reference(url),
+        Source::Asset(_) => None,
+    };
+    options.actions = Some(crate::ui::media::video_menu::Actions::new(name, reference));
     let key = SharedString::from(format!("md-video-{:x}-{}", Rc::as_ptr(doc) as usize, media.index));
     let player = video::player(key, source.clone(), media.alt.clone(), options, window, cx);
     div()

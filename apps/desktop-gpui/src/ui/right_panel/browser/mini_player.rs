@@ -49,6 +49,8 @@ pub struct MiniPlayer {
     device: Option<(DeviceTarget, Entity<DeviceView>)>,
     /// The chat lane's end inset the chat was last told of.
     inset: Cell<Option<f32>>,
+    /// Where the player last covered the details card, which folds it.
+    over_card: Cell<Option<(i32, i32, i32)>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -112,6 +114,7 @@ pub fn render_mini_player(stores: &Stores, composer_height: Pixels, host: Entity
                 composer_height: 0.,
                 device: None,
                 inset: Cell::new(None),
+                over_card: Cell::new(None),
                 _subscriptions: vec![
                     cx.observe(&store, |_, _, cx| cx.notify()),
                     cx.observe(&screens, |_, _, cx| cx.notify()),
@@ -123,6 +126,12 @@ pub fn render_mini_player(stores: &Stores, composer_height: Pixels, host: Entity
     };
     player.update(cx, |player, _| player.composer_height = f32::from(composer_height));
     Some(div().absolute().inset_0().child(player).into_any_element())
+}
+
+/// The floating player's layout over the route's chat, while one shows there.
+pub fn player_layout(stores: &Stores, window: &Window, cx: &App) -> Option<model::CanvasLayout> {
+    let (thread, source) = shown(stores, cx)?;
+    cx.try_global::<Global_>()?.0.read(cx).layout(&thread, &source, window, cx)
 }
 
 /// `--chat-lane-inset-end` beside the floating player, while one shows over the route's chat.
@@ -180,12 +189,25 @@ impl MiniPlayer {
         if container.width <= 0. || container.height <= 0. {
             return None;
         }
+        let card = crate::ui::details::player_obstacle(&self.stores, window, cx);
         let canvas = model::Canvas {
             padding: f64::from(f32::from(crate::ui::chat::lane_gutter(window))),
             max_chat_width: f64::from(crate::ui::chat::lane_max(cx)),
+            details_card: card.map(|(left, right, bottom)| {
+                (model::Span { left: f64::from(left), right: f64::from(right) }, f64::from(bottom))
+            }),
             ..model::Canvas::new(container, f64::from(self.composer_height))
         };
         Some(model::chat_canvas_layout(&canvas, Some((&placement, self.source(thread, source, cx)))))
+    }
+
+    /// Whether the player's cover of the details card changed since the chat was last told.
+    fn track_card(&self, layout: Option<&model::CanvasLayout>) -> bool {
+        let over = layout
+            .filter(|layout| layout.overlaps_details_card)
+            .and_then(|layout| layout.frame)
+            .map(|frame| (frame.x.round() as i32, frame.y.round() as i32, frame.width.round() as i32));
+        over != self.over_card.replace(over)
     }
 
     fn frame(&self, thread: &str, source: &FloatSource, window: &Window, cx: &App) -> Option<Frame> {
@@ -219,11 +241,12 @@ impl MiniPlayer {
                 cx.notify();
             }
         });
-        // The chat lane follows the player while it narrows beside it.
-        let inset = shown(&self.stores, cx)
-            .and_then(|(thread, source)| self.layout(&thread, &source, window, cx))
-            .map(|layout| layout.chat.inset_end as f32);
-        if inset != self.inset.get() {
+        // The chat lane follows the player while it narrows beside it, and the details card
+        // folds above it.
+        let layout = shown(&self.stores, cx).and_then(|(thread, source)| self.layout(&thread, &source, window, cx));
+        let inset = layout.map(|layout| layout.chat.inset_end as f32);
+        let folds = self.track_card(layout.as_ref());
+        if inset != self.inset.get() || folds {
             self.inset.set(inset);
             notify_host(cx);
         }
@@ -331,7 +354,8 @@ impl Render for MiniPlayer {
         };
         // The chat lane narrows beside the player; a newly measured canvas moves it too.
         let inset = Some(layout.chat.inset_end as f32);
-        if inset != self.inset.get() {
+        let folds = self.track_card(Some(&layout));
+        if inset != self.inset.get() || folds {
             self.inset.set(inset);
             notify_host(cx);
         }

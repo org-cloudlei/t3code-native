@@ -131,6 +131,46 @@ pub fn inline_placement(canvas: Canvas) -> Option<Placement> {
     })
 }
 
+thread_local! {
+    /// `measureDetailsCard`: the open card's whole height, by the view it shows on.
+    static MEASURED: RefCell<Option<(String, f32)>> = const { RefCell::new(None) };
+}
+
+/// `resolveChatCanvasModel`'s `detailsCard`: the span and bottom edge of the open inline card,
+/// which the floating player keeps clear of. Where the card sits before any player folds it.
+pub fn player_obstacle(stores: &Stores, window: &Window, cx: &App) -> Option<(f32, f32, f32)> {
+    let key = stores.nav.read(cx).view().panel_key();
+    if !stores.layout.read(cx).details_open(&key, true) {
+        return None;
+    }
+    let card = inline_placement(Canvas::measure(stores, window, cx))?;
+    let full = MEASURED.with(|m| m.borrow().as_ref().filter(|(k, _)| *k == key).map(|(_, h)| *h))?;
+    (full > 0.).then(|| (card.x, card.x + card.width, card.y + full.min(card.height)))
+}
+
+/// `resolveThreadDetailsCardLayout` with the floating player (`x`, `y`, `width`) over the card:
+/// the card ends above the player, and gives way to the popover once that leaves under 160px.
+pub fn fold(card: Placement, player: Option<(f32, f32, f32)>) -> Option<Placement> {
+    let height = match player {
+        Some((x, y, width)) if x + width > card.x - CARD_GAP && x < card.x + card.width + CARD_GAP => {
+            card.height.min(y - card.y - CARD_GAP)
+        }
+        _ => card.height,
+    };
+    (height >= 160.).then_some(Placement { height, ..card })
+}
+
+/// Where the inline card sits now: [`inline_placement`] folded beside a floating player that
+/// overlaps it, or `None` while the card opens as the popover.
+pub fn placement(stores: &Stores, window: &Window, cx: &App) -> Option<Placement> {
+    let card = inline_placement(Canvas::measure(stores, window, cx))?;
+    let player = super::right_panel::browser::player_layout(stores, window, cx)
+        .filter(|layout| layout.overlaps_details_card)
+        .and_then(|layout| layout.frame)
+        .map(|frame| (frame.x as f32, frame.y as f32, frame.width as f32));
+    fold(card, player)
+}
+
 /// `resolveChatCanvasLayout`'s `insetEnd` with no preview: the chat lane stays centered on the
 /// canvas while it clears the card by 32px, then moves left, then narrows.
 pub fn chat_inset_end(canvas: Canvas, card: Option<Placement>) -> f32 {
@@ -377,8 +417,8 @@ pub fn card_width(canvas: Canvas) -> f32 {
 }
 
 impl Frame {
-    pub fn resolve(facts: Facts, canvas: Canvas) -> Self {
-        let placement = inline_placement(canvas);
+    /// The card's frame on `canvas`, inline at `placement` or else as the popover.
+    pub fn resolve(facts: Facts, canvas: Canvas, placement: Option<Placement>) -> Self {
         // The popover is `min(--thread-details-panel-width + 1rem, anchor - 0.5rem)` around a
         // 0.5rem inset, and caps the card at `min(100dvh - 6.5rem, available - 1rem)`.
         let (width, available, max) = match placement {
@@ -1308,7 +1348,11 @@ impl DetailsView {
     fn frame(&self, window: &Window, cx: &App) -> (Card, Frame) {
         let canvas = Canvas::measure(&self.stores, window, cx);
         let card = self.card(card_width(canvas) - SECTION_INSET * 2., window, cx);
-        let frame = Frame::resolve(card.facts(cx), canvas);
+        let facts = card.facts(cx);
+        let frame = Frame::resolve(facts, canvas, placement(&self.stores, window, cx));
+        let full = Rows::resolve(facts, Density::Full).content_height(Density::Full);
+        let key = self.stores.nav.read(cx).view().panel_key();
+        MEASURED.with(|m| *m.borrow_mut() = Some((key, full)));
         (card, frame)
     }
 
@@ -1318,7 +1362,7 @@ impl DetailsView {
         if !matches!(view, Route::Thread(_) | Route::Draft { .. }) {
             return false;
         }
-        let inline = inline_placement(Canvas::measure(&self.stores, window, cx)).is_some();
+        let inline = placement(&self.stores, window, cx).is_some();
         self.stores
             .layout
             .read(cx)
@@ -2550,13 +2594,13 @@ mod tests {
             relationships: 86.,
             ..REPO
         };
-        let frame = Frame::resolve(with, canvas(844., 740.));
+        let frame = Frame::resolve(with, canvas(844., 740.), inline_placement(canvas(844., 740.)));
         assert_eq!(frame.density, Density::Full);
         assert_eq!(frame.height, 318.);
         // Density counts the rows and the rule above the lists: the popover has 52px less than
         // the canvas. The popover caps the card, which then scrolls the list rather than drop
         // rows.
-        let short = Frame::resolve(with, canvas(844., 232. + 52.));
+        let short = Frame::resolve(with, canvas(844., 232. + 52.), inline_placement(canvas(844., 232. + 52.)));
         assert_eq!(short.density, Density::Full);
         assert!(short.scrolls);
     }
@@ -2608,11 +2652,39 @@ mod tests {
     }
 
     #[test]
+    fn a_player_under_the_card_folds_it_into_the_popover() {
+        use crate::model::browser::mini_player::{self as player, Interaction, Point, Span};
+        use crate::model::browser::viewport::size;
+        let card = inline_placement(canvas(1100., 300.)).unwrap();
+        let measured = |full: f32| player::Canvas {
+            details_card: Some((
+                Span { left: f64::from(card.x), right: f64::from(card.x + card.width) },
+                f64::from(card.y + full.min(card.height)),
+            )),
+            ..player::Canvas::new(size(1100., 300.), 180.)
+        };
+        let float = player::Placement {
+            position: Some(Point { x: 760., y: 150. }),
+            width: Some(320.),
+            last: Interaction::Drag,
+        };
+        let layout = player::chat_canvas_layout(&measured(400.), Some((&float, size(1600., 1000.))));
+        assert!(layout.overlaps_details_card);
+        let frame = layout.frame.unwrap();
+        assert_eq!(super::fold(card, Some((frame.x as f32, frame.y as f32, frame.width as f32))), None);
+        // Room enough above the player: the card only shortens.
+        let short = super::fold(card, Some((800., 250., 300.))).unwrap();
+        assert_eq!(short.height, 250. - card.y - 12.);
+        // Clear of the card's column it keeps its height.
+        assert_eq!(super::fold(card, Some((100., 150., 320.))), Some(card));
+    }
+
+    #[test]
     fn density_drops_rows_as_height_runs_out() {
         assert_eq!(resolve_density(231., 231., 166.), Density::Full);
         assert_eq!(resolve_density(230., 231., 166.), Density::Compact);
         assert_eq!(resolve_density(165., 231., 166.), Density::Essential);
-        let popover = |height: f32| Frame::resolve(REPO, canvas(844., height));
+        let popover = |height: f32| Frame::resolve(REPO, canvas(844., height), inline_placement(canvas(844., height)));
         assert_eq!(popover(740.).density, Density::Full);
         assert_eq!(popover(740.).height, 231.);
         assert_eq!(popover(250.).density, Density::Compact);

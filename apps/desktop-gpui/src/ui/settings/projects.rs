@@ -1023,6 +1023,54 @@ impl SettingsView {
                     .text_color(theme.muted_foreground),
             );
         let view = cx.entity().downgrade();
+        if on_projects && projects.len() > super::scope::search::SEARCH_AFTER {
+            use super::scope::search::{Choice, Glyph, render};
+            let options: Vec<Choice> = std::iter::once(Choice {
+                value: "__all__".into(),
+                label: t("All projects"),
+                secondary: String::new(),
+                glyph: Glyph::None,
+                offline: false,
+                checked: selected.is_none(),
+            })
+            .chain(projects.iter().map(|(id, title)| Choice {
+                value: id.clone(),
+                label: title.clone(),
+                secondary: String::new(),
+                glyph: Glyph::Project(title.clone()),
+                offline: false,
+                checked: selected.as_deref() == Some(id.as_str()),
+            }))
+            .collect();
+            let ids: Vec<Option<String>> =
+                std::iter::once(None).chain(projects.iter().map(|(id, _)| Some(id.clone()))).collect();
+            let options = Rc::new(options);
+            return gpui_kit::component::popover::Popover::new("scope-project-menu")
+                .anchor(Anchor::TopLeft)
+                .appearance(false)
+                .trigger(crate::ui::popup::trigger(trigger))
+                .content(move |_, window, cx| {
+                    let view = view.clone();
+                    let ids = ids.clone();
+                    render(
+                        "scope-project-search",
+                        t("Search projects"),
+                        options.clone(),
+                        move |index, window, cx| {
+                            let _ = view.update(cx, |this, cx| match ids.get(index).cloned().flatten() {
+                                Some(id) => this.open_project(id, window, cx),
+                                None => {
+                                    this.projects.selected = None;
+                                    cx.notify();
+                                }
+                            });
+                        },
+                        window,
+                        cx,
+                    )
+                })
+                .into_any_element();
+        }
         let projects = Rc::new(projects);
         gpui_kit::component::popover::Popover::new("scope-project-menu")
             .anchor(Anchor::TopLeft)

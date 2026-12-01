@@ -384,6 +384,24 @@ impl SidebarView {
         }
     }
 
+    /// The card's footer: the thread's pull requests, once its environment's server config
+    /// arrived (`useSupportsMultiplePullRequests`).
+    fn hover_card_pull_requests(&self, thread: &ThreadShell, environment: &crate::environment::EnvId, cx: &App) -> Option<Div> {
+        let loaded = !self.stores.config_for(environment, cx).read(cx).config.raw.is_null();
+        let list = super::pull_request::mini_list::render(thread, cx).filter(|_| loaded)?;
+        let theme = cx.theme();
+        Some(
+            div()
+                .border_t_1()
+                .border_color(theme.border.opacity(0.6))
+                .pt_2()
+                .pl(px(2.))
+                .tw_xs()
+                .text_color(theme.muted_foreground)
+                .child(list),
+        )
+    }
+
     /// `SidebarThreadTooltip` in a glass `ThreadHoverCard`, 4px right of the row.
     fn render_hover_card(&self, thread: &ThreadShell, project: &str, cx: &App) -> AnyElement {
         use crate::model::host_pressure as hp;
@@ -543,7 +561,8 @@ impl SidebarView {
                     .text_color(theme.foreground)
                     .child(thread.display_title().to_owned()),
             )
-            .child(rows);
+            .child(rows)
+            .children(self.hover_card_pull_requests(thread, &environment, cx));
         div()
             .absolute()
             .top(px(-1.))
