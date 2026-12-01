@@ -82,9 +82,10 @@ manifest) and an empty `stitched_shaders.metal` in gpui-pre-apple's `OUT_DIR`.
   gzip archives, with their passwords), Diff (branch changes against any ref, uncommitted
   changes, commits, turns and single tool calls, per tracked repository, large changes read file
   by file), terminals, side chats, the thread's pull request and linked items, Browser tabs
-  in the platform web view (the device toolbar, screenshots, annotating a page into the composer,
-  the floating preview over the chat and the separate preview window), and Device setup; the file
-  picker and project content search.
+  in the platform web view (failed-load pages, the device toolbar with its keyboard-resizable
+  rails, screenshots, annotating a page into the composer with the style editor, source locations
+  and scrolling, the floating preview of a page or device beside a narrowed chat, and the separate
+  preview window), and Device setup; the file picker and project content search.
 - **Pages:** Pull requests and Issues with their detail panels (summary, timeline, code, checks,
   merge and the other actions; editing titles, descriptions, task lists and comments; reviews
   with line and line-range comments, Viewed marks and commit scopes; the acting environment; the review guide; Ask, Explain and Fix handing
@@ -109,9 +110,7 @@ manifest) and an empty `stitched_shaders.metal` in gpui-pre-apple's `OUT_DIR`.
 - **Environments:** T3 Connect account pages, linking several environments at once or through
   another one, the map's link edges and drag-to-link, pull request routing, and SSH's
   ControlMaster fallback.
-- **Browser and devices:** recording, device video, the annotation style editor, the HTML view of
-  a file on Linux (WebKitGTK runs once per process and the Browser owns it), and failed-load pages
-  on macOS and Windows.
+- **Browser and devices:** recording and device video.
 - **Settings:** SnapShots, adding or editing Expo and Simlock device sources, and secret-reference
   API keys; switching the update track only saves it (the native app has no updater yet).
 - **Files:** an EPUB's own styles, fonts and media, Excel cell selection, PowerPoint notes, links

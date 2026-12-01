@@ -75,6 +75,21 @@ const embedded = ["pele", "lucide-react", "@pierre/trees"].map((name) => {
     version: pkg.version ?? null,
   };
 });
+// react-grab's element context, which the Browser surface puts in pages it annotates
+// (`scripts/sync-react-grab.mjs`), with the bippy it bundles.
+const grab = NodeFS.realpathSync(NodePath.join(root, "../desktop/node_modules/react-grab"));
+for (const dir of [grab, NodeFS.realpathSync(NodePath.join(grab, "../bippy"))]) {
+  const pkg = JSON.parse(NodeFS.readFileSync(NodePath.join(dir, "package.json"), "utf8"));
+  embedded.push({
+    bundles: ["desktop"],
+    kind: "package",
+    license: pkg.license ?? "SEE LICENSE",
+    name: pkg.name,
+    noticeText: readNotice(dir).length > 0 ? readNotice(dir) : [spdx(pkg.license) ?? ""],
+    sourceUrl: sourceUrl(pkg.repository?.url ?? pkg.repository) ?? sourceUrl(pkg.homepage),
+    version: pkg.version ?? null,
+  });
+}
 embedded.push({
   bundles: ["desktop"],
   kind: "custom",

@@ -3,7 +3,8 @@
 //! gives the keyboard; on Windows it is a child window of the GPUI window, over GPUI's content.
 
 use super::{
-    PAGE_SCRIPT, Page, PageCommand, PageEvent, PageId, PageOptions, parse_message, script_for,
+    ELEMENT_CONTEXT_SCRIPT, PAGE_SCRIPT, Page, PageCommand, PageEvent, PageId, PageOptions, parse_message,
+    script_for,
 };
 use gpui_kit::*;
 use std::collections::HashMap;
@@ -46,6 +47,7 @@ impl Backend {
         let tabs = self.events.clone();
         let loads = self.events.clone();
         let builder = WebViewBuilder::new_with_web_context(context)
+            .with_initialization_script_for_main_only(ELEMENT_CONTEXT_SCRIPT, true)
             .with_initialization_script_for_main_only(PAGE_SCRIPT, true)
             .with_incognito(options.incognito)
             .with_devtools(true)
@@ -98,6 +100,7 @@ impl Backend {
         if options.zoom > 0. && (options.zoom - 1.).abs() > f64::EPSILON {
             let _ = webview.zoom(options.zoom);
         }
+        failures::watch(&webview, id, self.events.clone());
         Ok(NativePage {
             id,
             #[cfg(target_os = "macos")]
@@ -298,7 +301,6 @@ impl NativePage {
         let _ = self.webview.set_visible(_visible);
     }
 
-
     pub fn element(&self, page: Page) -> AnyElement {
         #[cfg(target_os = "macos")]
         {
@@ -312,4 +314,175 @@ impl NativePage {
                 .into_any_element()
         }
     }
+}
+
+impl Drop for NativePage {
+    fn drop(&mut self) {
+        failures::forget(&self.webview);
+    }
+}
+
+/// Main-frame load failures, which wry doesn't pass on. Electron's error page comes from them.
+#[cfg(target_os = "macos")]
+mod failures {
+    use super::{PageEvent, PageId};
+    use objc2::runtime::{AnyObject, Imp, Sel};
+    use objc2::{msg_send, sel};
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::ffi::{CStr, c_char};
+    use wry::WebViewExtMacOS as _;
+
+    type Events = async_channel::Sender<(PageId, PageEvent)>;
+
+    thread_local! {
+        /// Pages by their WKWebView, which the delegate's callbacks name.
+        static PAGES: RefCell<HashMap<usize, (PageId, Events)>> = RefCell::default();
+    }
+
+    fn key(webview: &wry::WebView) -> usize {
+        objc2::rc::Retained::as_ptr(&webview.webview()) as usize
+    }
+
+    /// wry's navigation delegate has no failure callbacks: they're added to its class, beside
+    /// wry's own methods.
+    pub fn watch(webview: &wry::WebView, id: PageId, events: Events) {
+        let wk = webview.webview();
+        PAGES.with(|pages| pages.borrow_mut().insert(key(webview), (id, events)));
+        // SAFETY: a live WKWebView on the main thread; the added methods take the delegate
+        // protocol's arguments ("v@:@@@").
+        unsafe {
+            let delegate: *mut AnyObject = msg_send![&*wk, navigationDelegate];
+            if delegate.is_null() {
+                return;
+            }
+            let class = (*delegate).class() as *const _ as *mut objc2::runtime::AnyClass;
+            let imp = std::mem::transmute::<
+                unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject, *mut AnyObject, *mut AnyObject),
+                Imp,
+            >(did_fail);
+            for selector in [
+                sel!(webView:didFailProvisionalNavigation:withError:),
+                sel!(webView:didFailNavigation:withError:),
+            ] {
+                objc2::ffi::class_addMethod(class, selector, imp, c"v@:@@@".as_ptr());
+            }
+            // WebKit notes which delegate methods exist when the delegate is set.
+            let _: () = msg_send![&*wk, setNavigationDelegate: delegate];
+        }
+    }
+
+    pub fn forget(webview: &wry::WebView) {
+        PAGES.with(|pages| pages.borrow_mut().remove(&key(webview)));
+    }
+
+    unsafe fn text(string: *mut AnyObject) -> Option<String> {
+        if string.is_null() {
+            return None;
+        }
+        let utf8: *const c_char = unsafe { msg_send![string, UTF8String] };
+        (!utf8.is_null()).then(|| unsafe { CStr::from_ptr(utf8) }.to_string_lossy().into_owned())
+    }
+
+    unsafe extern "C-unwind" fn did_fail(
+        _this: *mut AnyObject,
+        _cmd: Sel,
+        webview: *mut AnyObject,
+        _navigation: *mut AnyObject,
+        error: *mut AnyObject,
+    ) {
+        let Some((id, events)) = PAGES.with(|pages| pages.borrow().get(&(webview as usize)).cloned()) else {
+            return;
+        };
+        if error.is_null() {
+            return;
+        }
+        // SAFETY: the NSError and WKWebView WebKit passes the delegate.
+        let (domain, code, url) = unsafe {
+            let domain: *mut AnyObject = msg_send![error, domain];
+            let code: isize = msg_send![error, code];
+            let info: *mut AnyObject = msg_send![error, userInfo];
+            let key = objc2_foundation::NSString::from_str("NSErrorFailingURLStringKey");
+            let failing: *mut AnyObject = if info.is_null() {
+                std::ptr::null_mut()
+            } else {
+                msg_send![info, objectForKey: &*key]
+            };
+            let url = text(failing).or_else(|| {
+                let current: *mut AnyObject = msg_send![webview, URL];
+                if current.is_null() {
+                    return None;
+                }
+                text(msg_send![current, absoluteString])
+            });
+            (text(domain).unwrap_or_default(), code as i64, url.unwrap_or_default())
+        };
+        if let Some((code, description)) = super::super::webkit_error(&domain, code) {
+            let _ = events.try_send((
+                id,
+                PageEvent::LoadFailed {
+                    url,
+                    code,
+                    description: description.into(),
+                },
+            ));
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod failures {
+    use super::{PageEvent, PageId};
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_WEB_ERROR_STATUS, ICoreWebView2NavigationCompletedEventArgs2,
+    };
+    use webview2_com::NavigationCompletedEventHandler;
+    use windows::core::{BOOL, Interface as _, PWSTR};
+    use wry::WebViewExtWindows as _;
+
+    /// `NavigationCompleted` with `IsSuccess` false, beside wry's own handler of it.
+    pub fn watch(webview: &wry::WebView, id: PageId, events: async_channel::Sender<(PageId, PageEvent)>) {
+        let core = webview.webview();
+        let handler = NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
+            let (Some(sender), Some(args)) = (sender, args) else {
+                return Ok(());
+            };
+            let mut success = BOOL::default();
+            let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+            let mut http = 0;
+            // SAFETY: COM calls on the event's own arguments, on the UI thread.
+            unsafe {
+                args.IsSuccess(&mut success)?;
+                if success.as_bool() {
+                    return Ok(());
+                }
+                args.WebErrorStatus(&mut status)?;
+                if let Ok(args) = args.cast::<ICoreWebView2NavigationCompletedEventArgs2>() {
+                    let _ = args.HttpStatusCode(&mut http);
+                }
+            }
+            let Some((code, description)) = super::super::webview2_error(status.0, http) else {
+                return Ok(());
+            };
+            let mut uri = PWSTR::null();
+            // SAFETY: as above; the URI is ours to free.
+            let url = unsafe { sender.Source(&mut uri) }
+                .map(|()| webview2_com::take_pwstr(uri))
+                .unwrap_or_default();
+            let _ = events.try_send((
+                id,
+                PageEvent::LoadFailed {
+                    url,
+                    code,
+                    description: description.into(),
+                },
+            ));
+            Ok(())
+        }));
+        let mut token = 0i64;
+        // SAFETY: as above.
+        let _ = unsafe { core.add_NavigationCompleted(&handler, &mut token) };
+    }
+
+    pub fn forget(_: &wry::WebView) {}
 }

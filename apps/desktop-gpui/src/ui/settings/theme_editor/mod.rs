@@ -5,7 +5,7 @@
 //! theme, but this client cannot render it.
 
 mod groups;
-mod picker;
+pub(crate) mod picker;
 
 use super::kit;
 use crate::i18n::{t, t_text, t_with};

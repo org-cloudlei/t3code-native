@@ -25,6 +25,19 @@ const LOGOS: &[(&str, &[u8])] = &[
         "app-icons/ResizeCornerMirrored.svg",
         include_bytes!("../assets/icons/ResizeCornerMirrored.svg"),
     ),
+    // The annotation overlay's adjust and aspect-ratio buttons (`PickPreload.ts`).
+    (
+        "app-icons/AnnotationAdjust.svg",
+        include_bytes!("../assets/icons/AnnotationAdjust.svg"),
+    ),
+    (
+        "app-icons/AnnotationAspectLocked.svg",
+        include_bytes!("../assets/icons/AnnotationAspectLocked.svg"),
+    ),
+    (
+        "app-icons/AnnotationAspectUnlocked.svg",
+        include_bytes!("../assets/icons/AnnotationAspectUnlocked.svg"),
+    ),
     (
         "app-icons/OpenAI.svg",
         include_bytes!("../assets/icons/OpenAI.svg"),

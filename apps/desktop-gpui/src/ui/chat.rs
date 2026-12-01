@@ -2168,7 +2168,9 @@ impl ChatView {
             return px(0.);
         }
         let canvas = details::Canvas::measure(&self.stores, window, cx);
-        px(details::chat_inset_end(canvas, self.inline_card(window, cx)))
+        let card = details::chat_inset_end(canvas, self.inline_card(window, cx));
+        let player = super::right_panel::browser::chat_inset(&self.stores, window, cx);
+        px(player.map_or(card, |player| player.max(card)))
     }
 
     /// `chat/PanelLayoutControls.tsx`: thread details, terminal drawer and right panel.

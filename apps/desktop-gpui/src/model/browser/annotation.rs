@@ -392,12 +392,14 @@ impl Marks {
 }
 
 /// `PreviewAnnotationPayload`, from the marks and the elements' captured details.
+#[allow(clippy::too_many_arguments)]
 pub fn payload(
     id: &str,
     (page_url, page_title): (&str, &str),
     comment: &str,
     marks: &Marks,
     elements: &[Value],
+    style_changes: &[StyleChange],
     screenshot: Option<Value>,
     created_at: &str,
 ) -> Value {
@@ -414,16 +416,53 @@ pub fn payload(
         })).collect::<Vec<_>>(),
         "regions": marks.regions.iter().map(|r| json!({"id": r.id, "rect": r.rect})).collect::<Vec<_>>(),
         "strokes": marks.strokes.iter().map(Stroke::to_json).collect::<Vec<_>>(),
-        "styleChanges": [],
+        "styleChanges": style_changes.iter().map(|change| {
+            // A change carries its element's selector once the details are in.
+            let selector = marks
+                .selected
+                .iter()
+                .zip(elements)
+                .find(|(target, _)| target.id == change.target_id)
+                .and_then(|(_, element)| element.get("selector").and_then(Value::as_str).map(str::to_owned));
+            json!({
+                "targetId": change.target_id,
+                "selector": selector,
+                "property": change.property,
+                "previousValue": change.previous_value,
+                "value": change.value,
+            })
+        }).collect::<Vec<_>>(),
         "screenshot": screenshot.unwrap_or(Value::Null),
         "createdAt": created_at,
     })
 }
 
-/// `PickedElementPayload` from the page script's report, every field checked.
+/// `toStackFrame`: a page-reported frame, each field a string, a finite number or null.
+fn stack_frame(frame: &Value) -> Value {
+    let text = |key: &str| frame.get(key).and_then(Value::as_str).map_or(Value::Null, |t| json!(t));
+    let number = |key: &str| match frame.get(key) {
+        Some(Value::Number(n)) if n.as_f64().is_some_and(f64::is_finite) => Value::Number(n.clone()),
+        _ => Value::Null,
+    };
+    json!({
+        "functionName": text("functionName"),
+        "fileName": text("fileName"),
+        "lineNumber": number("lineNumber"),
+        "columnNumber": number("columnNumber"),
+    })
+}
+
+/// `PickedElementPayload` from the page script's report (`captureElement`), every field checked.
 pub fn picked_element(value: &Value, page_url: &str, page_title: &str, picked_at: &str) -> Value {
     let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
     let title = page_title.trim();
+    let stack: Vec<Value> = value
+        .get("stack")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(stack_frame)
+        .collect();
     json!({
         "pageUrl": text("pageUrl").unwrap_or_else(|| page_url.to_owned()),
         "pageTitle": if title.is_empty() { Value::Null } else { json!(title) },
@@ -431,11 +470,121 @@ pub fn picked_element(value: &Value, page_url: &str, page_title: &str, picked_at
         "selector": text("selector"),
         "htmlPreview": text("htmlPreview").unwrap_or_default(),
         "componentName": text("componentName"),
-        "source": Value::Null,
-        "stack": [],
+        "source": stack.first().cloned().unwrap_or(Value::Null),
+        "stack": stack,
         "styles": text("styles").unwrap_or_default(),
         "pickedAt": picked_at,
     })
+}
+
+/// `PreviewAnnotationStyleChange`, keyed by its target and property while the session lasts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StyleChange {
+    pub target_id: String,
+    pub property: String,
+    pub previous_value: String,
+    pub value: String,
+}
+
+/// `setStyleForSelected`'s record: one change per target and property, keeping the value the
+/// property had before the first edit.
+pub fn record_style_change(changes: &mut Vec<StyleChange>, target_id: &str, property: &str, computed_before: &str, value: &str) {
+    match changes
+        .iter_mut()
+        .find(|change| change.target_id == target_id && change.property == property)
+    {
+        Some(change) => change.value = value.to_owned(),
+        None => changes.push(StyleChange {
+            target_id: target_id.to_owned(),
+            property: property.to_owned(),
+            previous_value: computed_before.trim().to_owned(),
+            value: value.to_owned(),
+        }),
+    }
+}
+
+/// The style editor's font menus (`fontFamily`, `fontWeight`).
+pub const FONT_FAMILIES: [&str; 5] = ["inherit", "system-ui", "sans-serif", "serif", "monospace"];
+pub const FONT_WEIGHTS: [&str; 7] = ["300", "400", "500", "600", "700", "800", "900"];
+
+/// `parseFloat`: the number a CSS value starts with.
+pub fn parse_float(value: &str) -> Option<f64> {
+    let value = value.trim_start();
+    let mut end = 0;
+    let mut seen_digit = false;
+    let mut seen_dot = false;
+    for (index, c) in value.char_indices() {
+        match c {
+            '+' | '-' if index == 0 => {}
+            '.' if !seen_dot => seen_dot = true,
+            c if c.is_ascii_digit() => seen_digit = true,
+            _ => break,
+        }
+        end = index + c.len_utf8();
+    }
+    if !seen_digit {
+        return None;
+    }
+    value[..end].parse().ok()
+}
+
+/// The style editor's fields as `syncStyleControls` fills them from the first selected
+/// element's computed style.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct StyleFields {
+    pub width: String,
+    pub height: String,
+    pub aspect_ratio: f64,
+    pub font_family: String,
+    pub font_size: String,
+    pub font_weight: String,
+    pub line_height: String,
+    pub color: String,
+    pub background: String,
+    pub border_color: String,
+    pub opacity: f64,
+    pub radius: String,
+    pub border_width: String,
+    pub padding: String,
+    pub margin: String,
+    pub gap: String,
+}
+
+pub fn style_fields(computed: &Value) -> Option<StyleFields> {
+    let text = |key: &str| computed.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+    let number = |key: &str| computed.get(key).and_then(Value::as_f64).filter(|n| n.is_finite());
+    let rounded = |value: Option<f64>, fallback: f64| format!("{}", value.unwrap_or(fallback).round() as i64);
+    let (width, height) = (number("width")?, number("height")?);
+    let weight = text("fontWeight");
+    let family = text("fontFamily");
+    let gap = text("gap");
+    Some(StyleFields {
+        width: rounded(Some(width), 0.),
+        height: rounded(Some(height), 0.),
+        aspect_ratio: if height > 0. { width / height } else { 1. },
+        font_family: if FONT_FAMILIES.contains(&family.as_str()) { family } else { "inherit".into() },
+        font_size: rounded(parse_float(&text("fontSize")).filter(|n| *n != 0.), 16.),
+        font_weight: if !weight.is_empty() && weight.chars().all(|c| c.is_ascii_digit()) { weight } else { "400".into() },
+        line_height: text("lineHeight"),
+        color: text("color"),
+        background: text("backgroundColor"),
+        border_color: text("borderColor"),
+        opacity: parse_float(&text("opacity")).unwrap_or(1.).clamp(0., 1.),
+        radius: rounded(parse_float(&text("borderRadius")), 0.),
+        border_width: rounded(parse_float(&text("borderWidth")), 0.),
+        padding: text("padding"),
+        margin: text("margin"),
+        gap: if gap == "normal" { "0px".into() } else { gap },
+    })
+}
+
+/// The other side of a locked aspect ratio as the size fields type it: whole pixels, at least 1.
+pub fn locked_side(typed: f64, ratio: f64, typed_is_width: bool) -> Option<u64> {
+    if !(ratio > 0. && ratio.is_finite()) {
+        return None;
+    }
+    let other = if typed_is_width { typed / ratio } else { typed * ratio };
+    Some(other.round().max(1.) as u64)
 }
 
 const LABEL_UNITS: usize = 48;
@@ -517,6 +666,26 @@ fn element_context(raw: &Value) -> Option<Value> {
     let optional = |key: &str| text(key).filter(|t| !t.is_empty());
     let page_url = text("pageUrl").filter(|t| !t.is_empty())?;
     let tag_name = text("tagName").filter(|t| !t.is_empty())?.to_lowercase();
+    let frame = raw
+        .get("source")
+        .filter(|source| source.is_object())
+        .or_else(|| raw.get("stack").and_then(Value::as_array).and_then(|stack| stack.first()));
+    let source = frame.map_or(Value::Null, |frame| {
+        let text = |key: &str| {
+            frame
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map_or(Value::Null, |t| json!(t))
+        };
+        json!({
+            "functionName": text("functionName"),
+            "fileName": text("fileName"),
+            "lineNumber": frame.get("lineNumber").cloned().unwrap_or(Value::Null),
+            "columnNumber": frame.get("columnNumber").cloned().unwrap_or(Value::Null),
+        })
+    });
     Some(json!({
         "pageUrl": page_url,
         "pageTitle": text("pageTitle"),
@@ -524,7 +693,7 @@ fn element_context(raw: &Value) -> Option<Value> {
         "selector": optional("selector"),
         "htmlPreview": element_text(raw.get("htmlPreview").and_then(Value::as_str).unwrap_or_default()),
         "componentName": optional("componentName"),
-        "source": Value::Null,
+        "source": source,
         "styles": element_text(raw.get("styles").and_then(Value::as_str).unwrap_or_default()),
     }))
 }
@@ -545,6 +714,8 @@ pub fn context_record(annotation: &Value) -> Value {
             .unwrap_or_default()
     };
     let (elements, regions, strokes) = (list("elements"), list("regions"), list("strokes"));
+    let style_changes = list("styleChanges");
+    let change_text = |change: &Value, key: &str| change.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
     let targets: Vec<(Value, Value)> = elements
         .iter()
         .filter_map(|target| {
@@ -565,8 +736,16 @@ pub fn context_record(annotation: &Value) -> Value {
         "pageTitle": annotation.get("pageTitle").cloned().unwrap_or(Value::Null),
         "comment": clamp_text(text("comment").trim(), COMMENT_MAX),
         "targetSummary": target_summary(elements.len(), regions.len(), strokes.len()),
-        "styleChanges": [],
-        "styleChangeDetails": [],
+        "styleChanges": style_changes.iter().map(|change| {
+            let previous = change_text(change, "previousValue");
+            format!(
+                "{}: {} → {}",
+                change_text(change, "property"),
+                if previous.is_empty() { "(unset)" } else { &previous },
+                change_text(change, "value")
+            )
+        }).collect::<Vec<_>>(),
+        "styleChangeDetails": style_changes,
     });
     if !targets.is_empty() {
         record["elements"] = targets.iter().map(|(_, e)| e.clone()).collect();
@@ -587,6 +766,33 @@ mod tests {
 
     fn rect(x: f64, y: f64, width: f64, height: f64) -> Rect {
         Rect { x, y, width, height }
+    }
+
+
+    #[test]
+    fn the_style_editor_reads_the_computed_style_as_the_overlay_does() {
+        assert_eq!(parse_float("16.5px"), Some(16.5));
+        assert_eq!(parse_float(" -2em"), Some(-2.));
+        assert_eq!(parse_float("normal"), None);
+        assert_eq!(parse_float(".5"), Some(0.5));
+        let fields = style_fields(&json!({
+            "width": 120.4, "height": 40.0, "fontSize": "15.6px", "fontWeight": "bold", "lineHeight": "normal",
+            "fontFamily": "Inter, sans-serif", "color": "rgb(0, 0, 0)", "backgroundColor": "rgba(0, 0, 0, 0)",
+            "borderColor": "rgb(1, 2, 3)", "opacity": "0.5", "borderRadius": "6px 6px", "borderWidth": "0px",
+            "padding": "4px 8px", "margin": "0px", "gap": "normal",
+        }))
+        .unwrap();
+        assert_eq!((fields.width.as_str(), fields.height.as_str()), ("120", "40"));
+        assert!((fields.aspect_ratio - 3.01).abs() < 1e-9);
+        assert_eq!(fields.font_size, "16");
+        assert_eq!(fields.font_weight, "400");
+        assert_eq!(fields.font_family, "inherit");
+        assert_eq!(fields.radius, "6");
+        assert_eq!(fields.gap, "0px");
+        assert_eq!(fields.opacity, 0.5);
+        assert_eq!(locked_side(300., 3., true), Some(100));
+        assert_eq!(locked_side(0.2, 3., true), Some(1));
+        assert_eq!(locked_side(10., 0., false), None);
     }
 
     #[test]
@@ -709,8 +915,16 @@ mod tests {
             rect: rect(1., 2., 3., 4.),
         });
         marks.regions.push(Region { id: "r1".into(), rect: rect(0., 0., 10., 10.) });
+        let mut changes = Vec::new();
+        record_style_change(&mut changes, "el_1", "color", " rgb(0, 0, 0) ", "#ff0000");
+        record_style_change(&mut changes, "el_1", "color", "#ff0000", "#00ff00");
+        record_style_change(&mut changes, "el_1", "gap", "", "8px");
+        assert_eq!(changes.len(), 2);
+        assert_eq!(changes[0].previous_value, "rgb(0, 0, 0)");
         let element = picked_element(
-            &json!({"tagName": "BUTTON", "selector": "#pay", "htmlPreview": "<button>Pay</button>", "styles": "color: red;"}),
+            &json!({"tagName": "BUTTON", "selector": "#pay", "htmlPreview": "<button>Pay</button>", "styles": "color: red;",
+                "stack": [{"functionName": " PayButton ", "fileName": "src/Pay.tsx", "lineNumber": 12, "columnNumber": 4},
+                    {"functionName": 3, "fileName": null, "lineNumber": "x"}]}),
             "http://localhost:5173/",
             "Shop",
             "2026-01-01T00:00:00.000Z",
@@ -721,6 +935,7 @@ mod tests {
             &"c".repeat(8_001),
             &marks,
             &[element],
+            &changes,
             None,
             "2026-01-01T00:00:00.000Z",
         );
@@ -736,5 +951,10 @@ mod tests {
         assert!(comment.ends_with("… truncated …"));
         assert_eq!(comment.encode_utf16().count(), 8_000);
         assert_eq!(annotation["elements"][0]["rect"], json!({"x": 1.0, "y": 2.0, "width": 3.0, "height": 4.0}));
+        assert_eq!(annotation["elements"][0]["element"]["stack"][1], json!({"functionName": null, "fileName": null, "lineNumber": null, "columnNumber": null}));
+        assert_eq!(record["elements"][0]["source"], json!({"functionName": "PayButton", "fileName": "src/Pay.tsx", "lineNumber": 12, "columnNumber": 4}));
+        assert_eq!(annotation["styleChanges"][0]["selector"], "#pay");
+        assert_eq!(record["styleChanges"], json!(["color: rgb(0, 0, 0) → #00ff00", "gap: (unset) → 8px"]));
+        assert_eq!(record["styleChangeDetails"][1]["property"], "gap");
     }
 }

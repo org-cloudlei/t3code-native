@@ -1,51 +1,13 @@
 //! An HTML file shown as a page (`WorkspaceBrowserPreview` → `BrowserDocumentFrame`'s
 //! `FileDocument`): the file's signed asset URL in a platform web view of its own, with no stored
-//! data. WebKitGTK runs on one thread per process and the Browser surface owns it, so on Linux
-//! the page can't show here.
+//! data, made by the Browser surface's store, which owns the window's web views (WebKitGTK runs
+//! on one thread per process).
 
 use super::{Target, fetch, loading};
 use crate::ui::right_panel::webview::{Page, PageEvent, PageOptions, WebViews};
 use crate::ui::widgets::Typography;
 use gpui_kit::component::{ActiveTheme, v_flex};
 use gpui_kit::*;
-
-struct Pages(WebViews);
-
-impl Global for Pages {}
-
-fn unavailable() -> Option<&'static str> {
-    if cfg!(target_os = "linux") {
-        return Some("This build of T3 Code can't show web pages in file previews.");
-    }
-    WebViews::unavailable()
-}
-
-fn create(url: String, window: &mut Window, cx: &mut App) -> Result<Page, String> {
-    if !cx.has_global::<Pages>() {
-        let (webviews, events) = WebViews::new();
-        cx.set_global(Pages(webviews));
-        cx.spawn(async move |cx| {
-            while let Ok((_, event)) = events.recv().await {
-                if let PageEvent::OpenTab(url) = event {
-                    cx.update(|cx| cx.open_url(&url));
-                }
-            }
-        })
-        .detach();
-    }
-    let options = PageOptions {
-        url: Some(url),
-        data_dir: None,
-        incognito: true,
-        zoom: 1.,
-    };
-    cx.update_global::<Pages, _>(|pages, cx| {
-        pages
-            .0
-            .create(options, window, cx)
-            .ok_or_else(|| pages.0.error().unwrap_or("The page could not be shown.").to_owned())
-    })
-}
 
 enum State {
     Minting,
@@ -57,14 +19,16 @@ enum State {
 pub struct HtmlPreview {
     state: State,
     _mint: Option<Task<()>>,
+    _events: Option<Task<()>>,
 }
 
 impl HtmlPreview {
     pub fn new(target: Target, cx: &mut Context<Self>) -> Self {
-        if let Some(reason) = unavailable() {
+        if let Some(reason) = WebViews::unavailable() {
             return Self {
                 state: State::Failed(reason.into()),
                 _mint: None,
+                _events: None,
             };
         }
         let client = crate::state::Stores::get(cx).client.clone();
@@ -82,6 +46,7 @@ impl HtmlPreview {
         Self {
             state: State::Minting,
             _mint: Some(mint),
+            _events: None,
         }
     }
 }
@@ -98,8 +63,29 @@ impl HtmlPreview {
 impl Render for HtmlPreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let State::Url(url) = &self.state {
-            self.state = match create(url.clone(), window, cx) {
-                Ok(page) => State::Shown(page),
+            let options = PageOptions {
+                url: Some(url.clone()),
+                data_dir: None,
+                incognito: true,
+                zoom: 1.,
+            };
+            self.state = match crate::ui::right_panel::browser::create_page(options, window, cx) {
+                Ok((page, events)) => {
+                    self._events = Some(cx.spawn(async move |this, cx| {
+                        while let Ok(event) = events.recv().await {
+                            let open = this.update(cx, |_, cx| match event {
+                                PageEvent::OpenTab(url) => cx.open_url(&url),
+                                // The page's window left GPUI content uncovered.
+                                PageEvent::Exposed => cx.notify(),
+                                _ => {}
+                            });
+                            if open.is_err() {
+                                break;
+                            }
+                        }
+                    }));
+                    State::Shown(page)
+                }
                 Err(error) => State::Failed(error),
             };
         }

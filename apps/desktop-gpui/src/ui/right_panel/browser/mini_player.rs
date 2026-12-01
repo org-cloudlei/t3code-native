@@ -1,16 +1,19 @@
-//! `ThreadPreviewMiniPlayer`'s browser player: the tab's page floating over the chat, dragged by
-//! its handle, resized from its edges, with the pill that opens it in the panel, pops it into a
-//! separate window, or closes it. A page in a child window (Linux, Windows) can't have GPUI drawn
-//! over it, so there the page starts under a strip that holds the handle.
+//! `ThreadPreviewMiniPlayer`: a browser tab's page or a device floating over the chat, dragged
+//! by its handle, resized from its edges, with the pill that opens it in the panel, pops a page
+//! into a separate window, or closes it. A page in a child window (Linux, Windows) can't have
+//! GPUI drawn over it, so there the page starts under a strip that holds the handle. The chat
+//! lane narrows beside the player (`resolveChatCanvasLayout`).
 
 use crate::i18n::t_jsx;
 use super::super::icon_xs;
 use super::super::webview::DRAWS_OVER_PAGE;
-use super::{BrowserStore, TabKey};
-use crate::model::browser::mini_player::{self as model, Frame, Gesture, Interaction, Point as FramePoint, Step};
+use super::{BrowserStore, FloatSource};
+use crate::model::browser::mini_player::{self as model, Frame, Gesture, Interaction, Placement, Point as FramePoint, Step};
 use crate::model::browser::viewport::{Direction, Size, size};
+use crate::model::right_panel::{DeviceTarget, Surface};
 use crate::state::Stores;
 use crate::ui::popup;
+use crate::ui::right_panel::device::DeviceView;
 use crate::ui::widgets::{Typography, tip};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{ActiveTheme, h_flex};
@@ -37,10 +40,15 @@ pub struct MiniPlayer {
     stores: Stores,
     store: Entity<BrowserStore>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
-    gesture: Option<(TabKey, Gesture)>,
+    /// The thread and source key a press started on, and the gesture.
+    gesture: Option<(String, String, Gesture)>,
     /// The pointer is over the handle or its pill (`group-hover`), which shows the pill.
     pill: bool,
     composer_height: f32,
+    /// The floating device's view, as its panel tab shows it.
+    device: Option<(DeviceTarget, Entity<DeviceView>)>,
+    /// The chat lane's end inset the chat was last told of.
+    inset: Cell<Option<f32>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -57,18 +65,40 @@ pub fn notify_host(cx: &mut App) {
     }
 }
 
-/// The player over the chat canvas `host` draws, while the route's thread floats a tab its
-/// panel isn't showing.
+/// What floats over the route's thread and isn't in its open panel.
+fn shown(stores: &Stores, cx: &App) -> Option<(String, FloatSource)> {
+    let thread = super::route_thread(stores, cx)?;
+    let store = cx.try_global::<super::Global_>()?.0.read(cx);
+    let source = match store.floating.get(&thread)?.source.clone() {
+        FloatSource::Browser(_) => FloatSource::Browser(store.floating_tab(&thread)?.1),
+        device => device,
+    };
+    (!shown_in_panel(stores, &thread, &source, cx)).then_some((thread, source))
+}
+
+/// The player over the chat canvas `host` draws, while the route's thread floats a tab or a
+/// device its panel isn't showing.
 pub fn render_mini_player(stores: &Stores, composer_height: Pixels, host: EntityId, cx: &mut App) -> Option<AnyElement> {
     cx.set_global(Host(host));
     let thread = super::route_thread(stores, cx)?;
-    // No browser store yet: nothing can float.
-    cx.try_global::<super::Global_>()?;
-    let store = super::store(cx);
-    let key = store.read(cx).floating_tab(&thread)?;
-    if shown_in_panel(stores, &key, cx) {
-        return None;
+    let store = cx.try_global::<super::Global_>()?.0.clone();
+    if let Some(device) = store.read(cx).floating_device(&thread).cloned() {
+        let devices = super::super::device::store(cx);
+        let ended = {
+            let devices = devices.read(cx);
+            devices.loaded
+                && devices
+                    .state
+                    .session_device(&thread, &device.host_id, &device.device_id)
+                    .is_none()
+        };
+        // `dockFloatingPreviewInPanel`: the open panel shows the device again; and a device
+        // whose session ended has nothing left to show.
+        if ended || shown_in_panel(stores, &thread, &FloatSource::Device(device), cx) {
+            store.update(cx, |store, cx| store.unfloat(&thread, cx));
+        }
     }
+    shown(stores, cx)?;
     let player = match cx.try_global::<Global_>() {
         Some(global) => global.0.clone(),
         None => {
@@ -79,6 +109,8 @@ pub fn render_mini_player(stores: &Stores, composer_height: Pixels, host: Entity
                 gesture: None,
                 pill: false,
                 composer_height: 0.,
+                device: None,
+                inset: Cell::new(None),
                 _subscriptions: vec![cx.observe(&store, |_, _, cx| cx.notify())],
             });
             cx.set_global(Global_(player.clone()));
@@ -89,15 +121,28 @@ pub fn render_mini_player(stores: &Stores, composer_height: Pixels, host: Entity
     Some(div().absolute().inset_0().child(player).into_any_element())
 }
 
-fn shown_in_panel(stores: &Stores, key: &TabKey, cx: &App) -> bool {
-    let Some(panel) = stores.layout.read(cx).panel(&key.0).cloned() else {
+/// `--chat-lane-inset-end` beside the floating player, while one shows over the route's chat.
+pub fn chat_inset(stores: &Stores, window: &Window, cx: &App) -> Option<f32> {
+    let (thread, source) = shown(stores, cx)?;
+    let player = cx.try_global::<Global_>()?.0.read(cx);
+    let inset = player.layout(&thread, &source, window, cx)?.chat.inset_end as f32;
+    player.inset.set(Some(inset));
+    Some(inset)
+}
+
+fn shown_in_panel(stores: &Stores, thread: &str, source: &FloatSource, cx: &App) -> bool {
+    let Some(panel) = stores.layout.read(cx).panel(thread).cloned() else {
         return false;
     };
-    panel.is_open
-        && panel.active()
-            == Some(&crate::model::right_panel::Surface::Browser {
-                tab_id: Some(key.1.clone()),
-            })
+    let surface = match source {
+        FloatSource::Browser(tab_id) => Surface::Browser {
+            tab_id: Some(tab_id.clone()),
+        },
+        FloatSource::Device(target) => Surface::Device {
+            target: Some(target.clone()),
+        },
+    };
+    panel.is_open && panel.active() == Some(&surface)
 }
 
 impl MiniPlayer {
@@ -106,28 +151,43 @@ impl MiniPlayer {
         size(f64::from(f32::from(bounds.size.width)), f64::from(f32::from(bounds.size.height)))
     }
 
-    fn source(&self, key: &TabKey, cx: &App) -> Size {
+    fn source(&self, thread: &str, source: &FloatSource, cx: &App) -> Size {
         let store = self.store.read(cx);
-        let zoom = store.page(key).map_or(1., |p| p.zoom);
-        let floating = store.floating.get(&key.0);
-        model::browser_source(store.viewport(key).size(), floating.and_then(|f| f.source), zoom)
+        match source {
+            FloatSource::Browser(tab_id) => {
+                let key = (thread.to_owned(), tab_id.clone());
+                let zoom = store.page(&key).map_or(1., |p| p.zoom);
+                let fitted = store.floating.get(thread).and_then(|f| f.fitted);
+                model::browser_source(store.viewport(&key).size(), fitted, zoom)
+            }
+            FloatSource::Device(target) => model::device_source(&target.platform, None),
+        }
     }
 
-    fn frame(&self, key: &TabKey, cx: &App) -> Option<Frame> {
-        let placement = self.store.read(cx).floating.get(&key.0)?.placement;
-        model::canvas_frame(
-            self.container(),
-            &placement,
-            self.source(key, cx),
-            f64::from(self.composer_height),
-        )
+    fn layout(&self, thread: &str, source: &FloatSource, window: &Window, cx: &App) -> Option<model::CanvasLayout> {
+        let placement = self.store.read(cx).floating.get(thread)?.placement;
+        let container = self.container();
+        if container.width <= 0. || container.height <= 0. {
+            return None;
+        }
+        let canvas = model::Canvas {
+            padding: f64::from(f32::from(crate::ui::chat::lane_gutter(window))),
+            max_chat_width: f64::from(crate::ui::chat::lane_max(cx)),
+            ..model::Canvas::new(container, f64::from(self.composer_height))
+        };
+        Some(model::chat_canvas_layout(&canvas, Some((&placement, self.source(thread, source, cx)))))
     }
 
-    fn begin(&mut self, key: TabKey, direction: Option<Direction>, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(frame) = self.frame(&key, cx) else { return };
-        let source = self.source(&key, cx);
+    fn frame(&self, thread: &str, source: &FloatSource, window: &Window, cx: &App) -> Option<Frame> {
+        self.layout(thread, source, window, cx)?.frame
+    }
+
+    fn begin(&mut self, thread: String, source: FloatSource, direction: Option<Direction>, position: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        let Some(frame) = self.frame(&thread, &source, window, cx) else { return };
+        let size = self.source(&thread, &source, cx);
         self.gesture = Some((
-            key,
+            thread,
+            source.key(),
             Gesture {
                 pointer: FramePoint {
                     x: f64::from(f32::from(position.x)),
@@ -135,71 +195,106 @@ impl MiniPlayer {
                 },
                 frame,
                 direction,
-                source,
+                source: size,
                 moved: false,
             },
         ));
         cx.notify();
     }
 
-    fn moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+    fn place(&mut self, thread: &str, placement: impl FnOnce(&mut Placement), window: &Window, cx: &mut Context<Self>) {
+        self.store.update(cx, |store, cx| {
+            if let Some(floating) = store.floating.get_mut(thread) {
+                placement(&mut floating.placement);
+                cx.notify();
+            }
+        });
+        // The chat lane follows the player while it narrows beside it.
+        let inset = shown(&self.stores, cx)
+            .and_then(|(thread, source)| self.layout(&thread, &source, window, cx))
+            .map(|layout| layout.chat.inset_end as f32);
+        if inset != self.inset.get() {
+            self.inset.set(inset);
+            notify_host(cx);
+        }
+    }
+
+    fn moved(&mut self, event: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) {
         let container = self.container();
-        let Some((key, gesture)) = &mut self.gesture else { return };
+        let Some((thread, key, gesture)) = &mut self.gesture else { return };
+        if self.store.read(cx).floating.get(thread.as_str()).map(|f| f.source.key()).as_ref() != Some(key) {
+            self.gesture = None;
+            cx.notify();
+            return;
+        }
         let pointer = FramePoint {
             x: f64::from(f32::from(event.position.x)),
             y: f64::from(f32::from(event.position.y)),
         };
         let step = model::step(gesture, pointer, event.pressed_button == Some(MouseButton::Left), container);
-        let key = key.clone();
+        let thread = thread.clone();
         match step {
             Step::Ignore => {}
-            Step::End => self.end(cx),
+            Step::End => self.end(window, cx),
             Step::Move(position) => {
                 gesture.moved = true;
-                self.store.update(cx, |store, cx| {
-                    if let Some(floating) = store.floating.get_mut(&key.0) {
-                        floating.placement.position = Some(position);
-                        floating.placement.last = Interaction::Drag;
-                        cx.notify();
-                    }
-                });
+                self.place(&thread, |placement| {
+                    placement.position = Some(position);
+                    placement.last = Interaction::Drag;
+                }, window, cx);
             }
             Step::Resize(frame) => {
                 gesture.moved = true;
-                self.store.update(cx, |store, cx| {
-                    if let Some(floating) = store.floating.get_mut(&key.0) {
-                        floating.placement.width = Some(frame.width);
-                        floating.placement.position = Some(FramePoint { x: frame.x, y: frame.y });
-                        floating.placement.last = Interaction::Resize;
-                        cx.notify();
-                    }
-                });
+                self.place(&thread, |placement| {
+                    placement.width = Some(frame.width);
+                    placement.position = Some(FramePoint { x: frame.x, y: frame.y });
+                    placement.last = Interaction::Resize;
+                }, window, cx);
             }
         }
     }
 
     /// `finishGesture`: a resize whose source changed shape under it settles to the new one.
-    fn end(&mut self, cx: &mut Context<Self>) {
-        let Some((key, gesture)) = self.gesture.take() else { return };
-        if let (Some(direction), Some(frame)) = (gesture.direction, self.frame(&key, cx)) {
-            let source = self.source(&key, cx);
-            if let Some(settled) = model::settle(frame, direction, gesture.source, source, self.container()) {
-                self.store.update(cx, |store, cx| {
-                    if let Some(floating) = store.floating.get_mut(&key.0) {
-                        floating.placement.width = Some(settled.width);
-                        floating.placement.position = Some(FramePoint { x: settled.x, y: settled.y });
-                        cx.notify();
-                    }
-                });
+    fn end(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some((thread, _, gesture)) = self.gesture.take() else { return };
+        let source = self.store.read(cx).floating.get(&thread).map(|f| f.source.clone());
+        if let (Some(direction), Some(source)) = (gesture.direction, source)
+            && let Some(frame) = self.frame(&thread, &source, window, cx)
+        {
+            let size = self.source(&thread, &source, cx);
+            if let Some(settled) = model::settle(frame, direction, gesture.source, size, self.container()) {
+                self.place(&thread, |placement| {
+                    placement.width = Some(settled.width);
+                    placement.position = Some(FramePoint { x: settled.x, y: settled.y });
+                }, window, cx);
             }
         }
         cx.notify();
     }
 
-    fn open_in_panel(&mut self, key: &TabKey, cx: &mut Context<Self>) {
-        self.store.update(cx, |store, cx| store.unfloat(&key.0, cx));
-        let tab = key.1.clone();
-        super::super::update(&self.stores, &key.0, cx, |panel| panel.open_browser(&tab));
+    fn open_in_panel(&mut self, thread: &str, source: &FloatSource, cx: &mut Context<Self>) {
+        self.store.update(cx, |store, cx| store.unfloat(thread, cx));
+        let source = source.clone();
+        super::super::update(&self.stores, thread, cx, move |panel| match source {
+            FloatSource::Browser(tab_id) => panel.open_browser(&tab_id),
+            FloatSource::Device(target) => {
+                panel.open_device(target);
+                panel.is_open = true;
+            }
+        });
+    }
+
+    fn device_view(&mut self, thread: &str, target: &DeviceTarget, cx: &mut Context<Self>) -> Entity<DeviceView> {
+        if let Some((shown, view)) = &self.device
+            && shown == target
+        {
+            return view.clone();
+        }
+        let (thread, target) = (thread.to_owned(), target.clone());
+        let panel_key = thread.clone();
+        let view = cx.new(|cx| DeviceView::new(Some(thread), panel_key, Some(target.clone()), cx));
+        self.device = Some((target, view.clone()));
+        view
     }
 }
 
@@ -210,10 +305,8 @@ impl Render for MiniPlayer {
             .absolute()
             .inset_0();
         let root = div().id("preview-mini-canvas").absolute().inset_0().child(measure);
-        let Some(thread) = super::route_thread(&self.stores, cx) else {
-            return root.into_any_element();
-        };
-        let Some(key) = self.store.read(cx).floating_tab(&thread) else {
+        let Some((thread, source)) = shown(&self.stores, cx) else {
+            self.device = None;
             return root.into_any_element();
         };
         // The canvas isn't measured until its first frame.
@@ -221,57 +314,83 @@ impl Render for MiniPlayer {
             window.request_animation_frame();
             return root.into_any_element();
         }
-        let Some(frame) = self.frame(&key, cx) else {
+        let Some(layout) = self.layout(&thread, &source, window, cx) else {
             return root.into_any_element();
         };
-        let theme = cx.theme().clone();
-        let store = self.store.read(cx);
-        let page = store.page(&key).and_then(|p| p.page.clone());
-        let zoom = store.page(&key).map_or(1., |p| p.zoom);
-        let failed = matches!(
-            store.page(&key).map(|p| p.nav_status(store.snapshot(&key))),
-            Some(crate::model::browser::NavStatus::LoadFailed { .. })
-        );
-        let separate = store.separate_open(&key);
-        let source = self.source(&key, cx);
-        let strip = if DRAWS_OVER_PAGE { 0. } else { STRIP };
-        // The page lays out at its source size, scaled into the player (`fitSourceContent`).
-        let fit = (frame.width / source.width).min(1.);
-        let key_for_zoom = key.clone();
-        self.store.update(cx, |store, _| {
-            store.apply_zoom(&key_for_zoom, zoom * fit);
-            store.show_only(Some(key_for_zoom.clone()));
-        });
-        let radius = model::CORNER_RADIUS as f32;
-        let (x, y, width, height) = (frame.x as f32, frame.y as f32, frame.width as f32, frame.height as f32);
-        let body = match page {
-            Some(page) if !failed => div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .top(px(strip))
-                .child(page.element())
-                .into_any_element(),
-            _ => div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(radius))
-                .bg(theme.muted)
-                .tw_xs()
-                .text_color(theme.muted_foreground)
-                .child(t_jsx("Reconnecting preview…"))
-                .into_any_element(),
+        let Some(frame) = layout.frame else {
+            return root.into_any_element();
         };
-        let pill_key = key.clone();
-        let close_key = key.clone();
-        let separate_key = key.clone();
-        let pill_open = self.pill || self.gesture.as_ref().is_some_and(|(_, g)| g.direction.is_none());
+        // The chat lane narrows beside the player; a newly measured canvas moves it too.
+        let inset = Some(layout.chat.inset_end as f32);
+        if inset != self.inset.get() {
+            self.inset.set(inset);
+            notify_host(cx);
+        }
+        let theme = cx.theme().clone();
+        let player = size(frame.width, frame.height);
+        let (radius, body, separate) = match &source {
+            FloatSource::Browser(tab_id) => {
+                let key = (thread.clone(), tab_id.clone());
+                let store = self.store.read(cx);
+                let page = store.page(&key).and_then(|p| p.page.clone());
+                let zoom = store.page(&key).map_or(1., |p| p.zoom);
+                let failed = matches!(
+                    store.page(&key).map(|p| p.nav_status(store.snapshot(&key))),
+                    Some(crate::model::browser::NavStatus::LoadFailed { .. })
+                );
+                let separate = store.separate_open(&key);
+                let size = self.source(&thread, &source, cx);
+                let strip = if DRAWS_OVER_PAGE { 0. } else { STRIP };
+                // The page lays out at its source size, scaled into the player (`fitSourceContent`).
+                let fit = (frame.width / size.width).min(1.);
+                self.store.update(cx, |store, _| {
+                    store.apply_zoom(&key, zoom * fit);
+                    store.show_only(Some(key.clone()));
+                });
+                let radius = model::CORNER_RADIUS as f32;
+                let body = match page {
+                    Some(page) if !failed => div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .top(px(strip))
+                        .child(page.element())
+                        .into_any_element(),
+                    _ => div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(radius))
+                        .bg(theme.muted)
+                        .tw_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(t_jsx("Reconnecting preview…"))
+                        .into_any_element(),
+                };
+                (radius, body, Some((key, separate)))
+            }
+            FloatSource::Device(target) => {
+                self.store.update(cx, |store, _| store.show_only(None));
+                let radius = model::device_corner_radius(&target.platform, player) as f32;
+                let view = self.device_view(&thread, target, cx);
+                let body = div()
+                    .absolute()
+                    .inset_0()
+                    .overflow_hidden()
+                    .rounded(px(radius))
+                    .child(view)
+                    .into_any_element();
+                (radius, body, None)
+            }
+        };
+        let pill_open = self.pill || self.gesture.as_ref().is_some_and(|(_, _, g)| g.direction.is_none());
         let inset = (radius * 0.55).round().max(8.);
-        let handle_key = key.clone();
+        let open_source = source.clone();
+        let open_thread = thread.clone();
+        let close_thread = thread.clone();
         let buttons = pill_open.then(|| {
             h_flex()
                 .gap(px(2.))
@@ -286,27 +405,29 @@ impl Render for MiniPlayer {
                     icon_xs("mini-open-panel", Lucide::PanelRight, false, false, cx)
                         .tooltip(tip(t_jsx("Open in right panel")))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _, _, cx| this.open_in_panel(&pill_key, cx))),
+                        .on_click(cx.listener(move |this, _, _, cx| this.open_in_panel(&open_thread, &open_source, cx))),
                 )
-                .child(
+                .children(separate.clone().map(|(key, separate)| {
                     icon_xs("mini-separate", Lucide::PictureInPicture2, false, separate, cx)
                         .tooltip(tip(crate::i18n::t(if separate { "Close separate window" } else { "Pop into separate window" })))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            let key = separate_key.clone();
+                            let key = key.clone();
                             this.store.update(cx, |store, cx| super::separate::toggle(store, &key, cx));
-                        })),
-                )
+                        }))
+                }))
                 .child(
                     icon_xs("mini-close", Lucide::X, false, false, cx)
                         .tooltip(tip(t_jsx("Close floating preview")))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            let thread = close_key.0.clone();
+                            let thread = close_thread.clone();
                             this.store.update(cx, |store, cx| store.unfloat(&thread, cx));
                         })),
                 )
         });
+        let handle_source = source.clone();
+        let handle_thread = thread.clone();
         let handle = div()
             .id("mini-handle")
             .absolute()
@@ -323,9 +444,9 @@ impl Render for MiniPlayer {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    this.begin(handle_key.clone(), None, event.position, cx)
+                    this.begin(handle_thread.clone(), handle_source.clone(), None, event.position, window, cx)
                 }),
             )
             .map(|d| match buttons {
@@ -343,7 +464,7 @@ impl Render for MiniPlayer {
                 ),
             });
         let rails = RAILS.map(|(direction, id)| {
-            let key = key.clone();
+            let (thread, source) = (thread.clone(), source.clone());
             let rail = div().id(id).absolute().occlude();
             let rail = match direction {
                 Direction::North => rail.left_0().right_0().top(px(-4.)).h(px(8.)).cursor(CursorStyle::ResizeUpDown),
@@ -357,9 +478,9 @@ impl Render for MiniPlayer {
             };
             rail.on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    this.begin(key.clone(), Some(direction), event.position, cx)
+                    this.begin(thread.clone(), source.clone(), Some(direction), event.position, window, cx)
                 }),
             )
             .into_any_element()
@@ -370,10 +491,11 @@ impl Render for MiniPlayer {
                 .absolute()
                 .inset_0()
                 .occlude()
-                .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| this.moved(event, cx)))
-                .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end(cx)))
-                .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.end(cx)))
+                .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| this.moved(event, window, cx)))
+                .on_mouse_up(MouseButton::Left, cx.listener(|this, _, window, cx| this.end(window, cx)))
+                .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, window, cx| this.end(window, cx)))
         });
+        let (x, y, width, height) = (frame.x as f32, frame.y as f32, frame.width as f32, frame.height as f32);
         let section = div()
             .id("preview-mini-player")
             .absolute()

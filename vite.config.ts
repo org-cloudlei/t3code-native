@@ -211,6 +211,8 @@ export default defineConfig({
       "apps/mobile/modules/t3-highlights/Vendor/**",
       "apps/mobile/modules/t3-highlights/cpp/generated/**",
       "apps/mobile/modules/t3-highlights/nitrogen/generated/**",
+      // Bundled third-party page script, written by apps/desktop-gpui/scripts/sync-react-grab.mjs.
+      "apps/desktop-gpui/assets/page/**",
       "*.icon/**",
     ],
     sortPackageJson: {},
@@ -240,6 +242,7 @@ export default defineConfig({
       "apps/mobile/android/**",
       "apps/mobile/ios/**",
       "apps/mobile/uniwind-types.d.ts",
+      "apps/desktop-gpui/assets/page/**",
     ],
     plugins: ["eslint", "oxc", "react", "unicorn", "typescript"],
     jsPlugins: ["./oxlint-plugin-t3code/index.ts", "@shadcn/lint"],

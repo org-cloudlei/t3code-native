@@ -124,6 +124,7 @@ pub fn toggle(stores: &Stores, cx: &mut App) {
     let Some(key) = panel_key(stores, cx) else {
         return;
     };
+    browser::float_on_close(stores, &key, cx);
     update(stores, &key, cx, |panel| panel.is_open = !panel.is_open);
 }
 
@@ -172,6 +173,7 @@ pub fn toggle_preview(stores: &Stores, cx: &mut App) {
     let panel = state(stores, &key, cx);
     let is_browser = |surface: &Surface| matches!(surface, Surface::Browser { .. });
     if panel.is_open && panel.active().is_some_and(is_browser) {
+        browser::float_on_close(stores, &key, cx);
         update(stores, &key, cx, |panel| panel.is_open = false);
     } else if let Some(browser) = panel.surfaces.iter().find(|s| is_browser(s)).cloned() {
         update(stores, &key, cx, |panel| panel.upsert(browser));

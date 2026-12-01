@@ -6,7 +6,8 @@
 //! app's channel. Neither side polls.
 
 use super::{
-    PAGE_SCRIPT, Page, PageCommand, PageEvent, PageId, PageOptions, parse_message, script_for,
+    ELEMENT_CONTEXT_SCRIPT, PAGE_SCRIPT, Page, PageCommand, PageEvent, PageId, PageOptions, parse_message,
+    script_for,
 };
 use gpui_kit::*;
 use gtk::gio;
@@ -197,6 +198,10 @@ impl Host {
             }
             Message::Place(id, bounds) => {
                 if let Some(page) = self.pages.get_mut(&id) {
+                    // A page that moves leaves GPUI content uncovered where it was.
+                    if page.visible && page.bounds.origin != bounds.origin {
+                        let _ = self.events.try_send((id, PageEvent::Exposed));
+                    }
                     page.bounds = bounds;
                     if let Some(xid) = page.xid() {
                         self.x.move_resize(xid, bounds);
@@ -259,6 +264,7 @@ impl Host {
         let titles = self.events.clone();
         let tabs = self.events.clone();
         let webview = WebViewBuilder::new_with_web_context(context)
+            .with_initialization_script_for_main_only(ELEMENT_CONTEXT_SCRIPT, true)
             .with_initialization_script_for_main_only(PAGE_SCRIPT, true)
             .with_incognito(options.incognito)
             .with_devtools(true)

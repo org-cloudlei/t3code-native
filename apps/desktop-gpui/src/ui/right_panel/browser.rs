@@ -10,7 +10,7 @@ mod mini_player;
 mod separate;
 mod view;
 
-pub use mini_player::render_mini_player;
+pub use mini_player::{chat_inset, render_mini_player};
 pub use view::{BrowserView, Project};
 
 use super::webview::{Page, PageCommand, PageEvent, PageId, PageOptions, WebViews};
@@ -88,13 +88,30 @@ pub enum BrowserEvent {
     Painted(TabKey),
 }
 
-/// The floating preview of a thread (`PreviewMiniPlayerState` for a browser source).
+/// What floats over a thread's chat (`PreviewMiniPlayerSource`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum FloatSource {
+    Browser(String),
+    Device(crate::model::right_panel::DeviceTarget),
+}
+
+impl FloatSource {
+    /// `previewMiniPlayerSourceKey`.
+    fn key(&self) -> String {
+        match self {
+            FloatSource::Browser(tab_id) => format!("browser:{tab_id}"),
+            FloatSource::Device(target) => format!("device:{}:{}", target.host_id, target.device_id),
+        }
+    }
+}
+
+/// The floating preview of a thread (`PreviewMiniPlayerState`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Floating {
-    pub tab_id: String,
+    pub source: FloatSource,
     pub placement: model::mini_player::Placement,
-    /// The page's size in the panel when it was floated (`fittedSourceContent`).
-    pub source: Option<model::viewport::Size>,
+    /// A page's size in the panel when it was floated (`fittedSourceContent`).
+    pub fitted: Option<model::viewport::Size>,
 }
 
 pub struct BrowserStore {
@@ -119,6 +136,8 @@ pub struct BrowserStore {
     separate: HashMap<TabKey, AnyWindowHandle>,
     /// Tabs whose pages report paints, and how many watchers each has.
     watched: HashMap<TabKey, usize>,
+    /// Pages other surfaces made ([`create_page`]), whose events go to their own channels.
+    foreign: HashMap<PageId, async_channel::Sender<PageEvent>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -197,8 +216,27 @@ impl BrowserStore {
             floating: HashMap::new(),
             separate: HashMap::new(),
             watched: HashMap::new(),
+            foreign: HashMap::new(),
             _subscriptions: subscriptions,
         }
+    }
+
+    /// A page for another surface, from the window's one web view backend (WebKitGTK runs once
+    /// per process), with its events on a channel of its own.
+    pub fn create_page(
+        &mut self,
+        options: PageOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(Page, async_channel::Receiver<PageEvent>), String> {
+        let page = self.webviews.create(options, window, cx).ok_or_else(|| {
+            self.page_error()
+                .unwrap_or("The page could not be shown.")
+                .to_owned()
+        })?;
+        let (events, receiver) = async_channel::unbounded();
+        self.foreign.insert(page.id(), events);
+        Ok((page, receiver))
     }
 
     fn request_id(&mut self) -> u64 {
@@ -306,30 +344,44 @@ impl BrowserStore {
         })
     }
 
-    /// The floating preview of the route's thread, when its tab still has a session.
+    /// The floating preview of the route's thread, when it is a tab that still has a session.
     pub fn floating_tab(&self, thread_id: &str) -> Option<TabKey> {
-        let floating = self.floating.get(thread_id)?;
-        let key = (thread_id.to_owned(), floating.tab_id.clone());
+        let FloatSource::Browser(tab_id) = &self.floating.get(thread_id)?.source else {
+            return None;
+        };
+        let key = (thread_id.to_owned(), tab_id.clone());
         self.snapshot(&key).is_some().then_some(key)
     }
 
-    /// `usePreviewMiniPlayerStore.open` for a browser tab.
-    pub fn float(&mut self, key: &TabKey, source: Option<model::viewport::Size>, cx: &mut Context<Self>) {
-        let placement = self
-            .floating
-            .get(&key.0)
-            .map(|f| f.placement)
-            .unwrap_or_default();
+    pub fn floating_device(&self, thread_id: &str) -> Option<&crate::model::right_panel::DeviceTarget> {
+        match &self.floating.get(thread_id)?.source {
+            FloatSource::Device(target) => Some(target),
+            FloatSource::Browser(_) => None,
+        }
+    }
+
+    /// `usePreviewMiniPlayerStore.open`: a new source keeps the player's place and size.
+    pub fn float_source(&mut self, thread_id: &str, source: FloatSource, fitted: Option<model::viewport::Size>, cx: &mut Context<Self>) {
+        let current = self.floating.get(thread_id);
+        if current.is_some_and(|f| f.source.key() == source.key()) {
+            return;
+        }
+        let placement = current.map(|f| f.placement).unwrap_or_default();
         self.floating.insert(
-            key.0.clone(),
+            thread_id.to_owned(),
             Floating {
-                tab_id: key.1.clone(),
-                placement,
                 source,
+                placement,
+                fitted,
             },
         );
         mini_player::notify_host(cx);
         cx.notify();
+    }
+
+    /// `usePreviewMiniPlayerStore.open` for a browser tab.
+    pub fn float(&mut self, key: &TabKey, fitted: Option<model::viewport::Size>, cx: &mut Context<Self>) {
+        self.float_source(&key.0, FloatSource::Browser(key.1.clone()), fitted, cx);
     }
 
     pub fn unfloat(&mut self, thread_id: &str, cx: &mut Context<Self>) {
@@ -600,7 +652,20 @@ impl BrowserStore {
                 cx.notify();
                 return;
             }
-            PageCommand::Reload | PageCommand::HardReload => state.failed = None,
+            PageCommand::Reload | PageCommand::HardReload => {
+                // A failed load can leave the platform's view on the page before it; reloading
+                // tries the address that failed, as Chromium's error page does.
+                if let Some(NavStatus::LoadFailed { url, .. }) = state.failed.take()
+                    && !url.is_empty()
+                    && let Some(page) = &state.page
+                {
+                    state.url = url.clone();
+                    state.loading = true;
+                    page.send(PageCommand::Navigate(url));
+                    cx.notify();
+                    return;
+                }
+            }
             PageCommand::StopFind => state.find = None,
             PageCommand::ColorScheme(dark) => {
                 state.color_scheme = match dark {
@@ -656,7 +721,10 @@ impl BrowserStore {
         let floating: Vec<TabKey> = self
             .floating
             .iter()
-            .map(|(thread, f)| (thread.clone(), f.tab_id.clone()))
+            .filter_map(|(thread, f)| match &f.source {
+                FloatSource::Browser(tab_id) => Some((thread.clone(), tab_id.clone())),
+                FloatSource::Device(_) => None,
+            })
             .collect();
         for (key, state) in &self.pages {
             if Some(key) != shown.as_ref()
@@ -677,7 +745,11 @@ impl BrowserStore {
             page.hide();
         }
         self.watched.remove(key);
-        if self.floating.get(&key.0).is_some_and(|f| f.tab_id == key.1) {
+        if self
+            .floating
+            .get(&key.0)
+            .is_some_and(|f| f.source == FloatSource::Browser(key.1.clone()))
+        {
             self.floating.remove(&key.0);
         }
     }
@@ -718,6 +790,11 @@ impl BrowserStore {
     }
 
     fn page_event(&mut self, id: PageId, event: PageEvent, cx: &mut Context<Self>) {
+        if let Some(events) = self.foreign.get(&id)
+            && events.try_send(event.clone()).is_err()
+        {
+            self.foreign.remove(&id);
+        }
         if event == PageEvent::Exposed {
             cx.emit(BrowserEvent::Exposed);
             return;
@@ -922,6 +999,63 @@ pub fn add(stores: &Stores, profile: Option<String>, cx: &mut App) {
     };
     let store = store(cx);
     store.update(cx, |store, cx| store.open_tab(&thread_id, None, profile, cx));
+}
+
+/// [`BrowserStore::create_page`] on the app's browser store.
+pub fn create_page(
+    options: PageOptions,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<(Page, async_channel::Receiver<PageEvent>), String> {
+    store(cx).update(cx, |store, cx| store.create_page(options, window, cx))
+}
+
+/// `floatPanelSurfaceOnClose`: with Auto-show floating preview on, the panel's browser tab (one
+/// that navigated) or device (one still in session) floats over the chat as the panel closes.
+pub fn float_on_close(stores: &Stores, panel_key: &str, cx: &mut App) {
+    let auto_show = crate::ui::settings::client_value(&stores.prefs.read(cx).prefs, "browserAutoShowFloatingPreview");
+    if auto_show.as_bool() == Some(false) {
+        return;
+    }
+    let Some(thread_id) = route_thread(stores, cx).filter(|thread| thread == panel_key) else {
+        return;
+    };
+    let Some(panel) = stores.layout.read(cx).panel(panel_key).cloned().filter(|p| p.is_open) else {
+        return;
+    };
+    let source = match panel.active() {
+        Some(Surface::Browser { tab_id: Some(tab_id) }) => {
+            let key = (thread_id.clone(), tab_id.clone());
+            let store = store(cx);
+            let status = {
+                let store = store.read(cx);
+                store
+                    .page(&key)
+                    .map(|page| page.nav_status(store.snapshot(&key)))
+                    .or_else(|| store.snapshot(&key).map(|s| s.nav_status.clone()))
+                    .unwrap_or_default()
+            };
+            if status == NavStatus::Idle {
+                return;
+            }
+            FloatSource::Browser(tab_id.clone())
+        }
+        Some(Surface::Device { target: Some(target) }) => {
+            let devices = super::device::store(cx);
+            let devices = devices.read(cx);
+            if devices.loaded
+                && devices
+                    .state
+                    .session_device(&thread_id, &target.host_id, &target.device_id)
+                    .is_none()
+            {
+                return;
+            }
+            FloatSource::Device(target.clone())
+        }
+        _ => return,
+    };
+    store(cx).update(cx, |store, cx| store.float_source(&thread_id, source, None, cx));
 }
 
 /// Takes every page off screen, while no browser tab shows.

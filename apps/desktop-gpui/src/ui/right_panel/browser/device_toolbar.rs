@@ -29,7 +29,20 @@ struct Drag {
     to: Size,
     /// The viewport's key the drag started on; a newer viewport ends it.
     source: u64,
+    /// Arrow keys on a focused rail, committed once they pause.
+    keyboard: bool,
 }
+
+/// `KEYBOARD_RESIZE_COMMIT_DELAY_MS`.
+const KEYBOARD_COMMIT: std::time::Duration = std::time::Duration::from_millis(150);
+
+const RAILS: [Direction; 5] = [
+    Direction::West,
+    Direction::East,
+    Direction::South,
+    Direction::SouthWest,
+    Direction::SouthEast,
+];
 
 pub struct DeviceToolbar {
     store: Entity<BrowserStore>,
@@ -47,6 +60,10 @@ pub struct DeviceToolbar {
     shown: String,
     /// The panel's width, which the toolbar spans (`width` in the web).
     toolbar_width: f32,
+    /// The rails, which take arrow keys while focused.
+    rail_focus: [FocusHandle; 5],
+    /// Counts key presses, so only the last one's pause commits.
+    key_presses: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -87,6 +104,8 @@ impl DeviceToolbar {
             drag: None,
             shown: String::new(),
             toolbar_width: 0.,
+            rail_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            key_presses: 0,
             _subscriptions: subscriptions,
         }
     }
@@ -272,8 +291,56 @@ impl DeviceToolbar {
             from,
             to: from,
             source: key_hash(&self.stored(cx)),
+            keyboard: false,
         });
         cx.notify();
+    }
+
+    /// `handleResizeKeyDown`: 10px per arrow (50 with Shift) at the tab's zoom, shown at once and
+    /// committed when the keys pause.
+    fn resize_key(&mut self, direction: Direction, event: &KeyDownEvent, zoom: f64, cx: &mut Context<Self>) -> bool {
+        let Some(current) = self.effective(cx).size() else { return false };
+        let Some(stored) = self.stored(cx).size() else { return false };
+        let step = if event.keystroke.modifiers.shift { 50. } else { 10. } * zoom;
+        let width = direction.east() || direction.west();
+        let height = direction.north() || direction.south();
+        let delta = match event.keystroke.key.as_str() {
+            "left" if width => (-step, 0.),
+            "right" if width => (step, 0.),
+            "up" if height => (0., -step),
+            "down" if height => (0., step),
+            _ => return false,
+        };
+        let source = key_hash(&self.stored(cx));
+        let base = self
+            .drag
+            .filter(|drag| drag.keyboard && drag.source == source)
+            .map_or(current, |drag| drag.to);
+        let next = model::resize_freeform(base, delta, zoom, direction, self.ratio(cx));
+        if next == base {
+            return true;
+        }
+        self.drag = Some(Drag {
+            direction,
+            start: point(px(0.), px(0.)),
+            from: stored,
+            to: next,
+            source,
+            keyboard: true,
+        });
+        self.key_presses += 1;
+        let press = self.key_presses;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(KEYBOARD_COMMIT).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.key_presses == press && this.drag.is_some_and(|drag| drag.keyboard) {
+                    this.end_drag(cx);
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+        true
     }
 
     fn move_drag(&mut self, position: Point<Pixels>, available: Size, zoom: f64, cx: &mut Context<Self>) {
@@ -305,6 +372,11 @@ impl DeviceToolbar {
     /// The rails around the page and, while one is held, the size badge and the press layer
     /// that follows the pointer anywhere in the window.
     pub fn render_rails(&self, layout: &Layout, container: Size, zoom: f64, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let focus = |direction: Direction| {
+            let index = RAILS.iter().position(|d| *d == direction).unwrap_or(0);
+            self.rail_focus[index].clone()
+        };
+        let focused_fill = theme_fill(cx);
         let theme = cx.theme().clone();
         let rail = model::RAIL as f32;
         let (left, top) = (layout.x as f32, layout.y as f32);
@@ -326,8 +398,10 @@ impl DeviceToolbar {
                       cursor: CursorStyle,
                       grip: AnyElement,
                       cx: &mut Context<Self>| {
+            let focus = focus(direction);
             div()
                 .id(id)
+                .track_focus(&focus)
                 .absolute()
                 .left(px(bounds.0))
                 .top(px(bounds.1))
@@ -339,14 +413,22 @@ impl DeviceToolbar {
                 .cursor(cursor)
                 .text_color(grip_color(direction))
                 .hover(move |s| s.text_color(hover))
+                .focus_visible(move |s| s.bg(focused_fill))
                 .tooltip(tip(t_with("{label}. Use arrow keys to resize.", &[("label", &t(label))])))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
+                        // Pressed, the rail keeps the keyboard for its arrow keys.
+                        window.focus(&focus, cx);
                         this.begin_drag(direction, event.position, cx)
                     }),
                 )
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                    if this.resize_key(direction, event, zoom, cx) {
+                        cx.stop_propagation();
+                    }
+                }))
                 .child(grip)
                 .into_any_element()
         };
@@ -413,6 +495,9 @@ impl DeviceToolbar {
             );
             let available = model::device_area(container);
             let fit = zoom * layout.scale;
+            if drag.keyboard {
+                return rails;
+            }
             rails.push(
                 div()
                     .id("viewport-drag-layer")
@@ -618,6 +703,11 @@ impl Render for DeviceToolbar {
             .child(div().flex_1())
             .child(close)
     }
+}
+
+/// `focus-visible:bg-foreground/[0.04]`.
+fn theme_fill(cx: &App) -> Hsla {
+    cx.theme().foreground.opacity(0.04)
 }
 
 impl DeviceToolbar {

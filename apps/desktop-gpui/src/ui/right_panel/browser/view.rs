@@ -737,7 +737,13 @@ impl BrowserView {
         let Some(viewport) = viewport.filter(|_| container.width > 0. && container.height > 0.) else {
             self.store.update(cx, |store, _| store.apply_zoom(&key, zoom));
             if let Some(annotation) = annotation {
-                return (div().absolute().inset_0().child(annotation).into_any_element(), false);
+                let body = div()
+                    .absolute()
+                    .inset_0()
+                    .child(page.parked_element())
+                    .child(annotation)
+                    .into_any_element();
+                return (body, !covered);
             }
             // Under a menu that the page's child window would cover.
             if covered {
@@ -770,9 +776,12 @@ impl BrowserView {
             .unwrap_or_default();
         let (x, y, width, height) = (layout.x as f32, layout.y as f32, layout.width as f32, layout.height as f32);
         let boxed = || div().absolute().left(px(x)).top(px(y)).w(px(width)).h(px(height));
-        let shown = annotation.is_none() && !covered;
+        let shown = !covered;
         let content = match annotation {
-            Some(annotation) => boxed().child(annotation).into_any_element(),
+            Some(annotation) => boxed()
+                .child(page.parked_element())
+                .child(annotation)
+                .into_any_element(),
             None if covered => div().into_any_element(),
             None => boxed().child(page.element()).into_any_element(),
         };

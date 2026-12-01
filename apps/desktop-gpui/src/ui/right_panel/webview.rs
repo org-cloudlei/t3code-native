@@ -58,8 +58,6 @@ pub enum PageEvent {
         forward: bool,
     },
     /// A main-frame load that failed, as Chromium names its errors where the platform says why.
-    /// Only WebKitGTK reports these: wry gives WKWebView and WebView2 no failed-load callback.
-    #[cfg_attr(any(target_os = "macos", target_os = "windows"), allow(dead_code))]
     LoadFailed {
         url: String,
         code: i32,
@@ -245,6 +243,24 @@ impl Page {
         }
     }
 
+    /// The page while an overlay draws a capture of it in its place: still laid out at its size and
+    /// drawing, so it can scroll, restyle and be captured again, but out of sight. A native view
+    /// (macOS) sits under the overlay; a child window moves past the window's left edge.
+    pub fn parked_element(&self) -> AnyElement {
+        if DRAWS_OVER_PAGE {
+            return self.element();
+        }
+        let page = self.clone();
+        canvas(move |bounds, window, _| page.park(bounds, window), |_, _, _, _| {})
+            .size_full()
+            .into_any_element()
+    }
+
+    fn park(&self, bounds: Bounds<Pixels>, window: &mut Window) {
+        let origin = point(-bounds.size.width - px(64.), bounds.origin.y);
+        self.place(Bounds { origin, size: bounds.size }, window);
+    }
+
     /// Where the page shows: it fills its parent while painted. A press on the window's own
     /// content takes the keyboard back from the page.
     pub fn element(&self) -> AnyElement {
@@ -271,6 +287,11 @@ impl Page {
     }
 }
 
+
+/// react-grab's `getElementContext` (`scripts/sync-react-grab.mjs`), which Electron's preload
+/// puts in every page's world at document start, before React loads, so its hook sees React's
+/// renderers. Injected before [`PAGE_SCRIPT`].
+pub const ELEMENT_CONTEXT_SCRIPT: &str = include_str!("../../../assets/page/element-context.js");
 
 /// Injected into every page at document start. It reports what the platform views don't report
 /// alike: the URL after history changes, the icon, find matches, and the app's chords.
@@ -423,88 +444,79 @@ pub const PAGE_SCRIPT: &str = r#"(() => {
   };
   const report = (element) => element && element.isConnected
     ? { handle: handleOf(element), label: describe(element), visible: visibleRect(element), rect: rectOf(element) } : null;
-  // react-grab's selector: a unique id or test attribute, else the nth-child path.
-  const escape = (value) => (window.CSS && CSS.escape ? CSS.escape(value) : value.replace(/[^a-zA-Z0-9_-]/g, (c) => `\\${c}`));
-  const unique = (element, selector) => {
-    try { const found = element.ownerDocument.querySelectorAll(selector); return found.length === 1 && found[0] === element; } catch { return false; }
-  };
-  const selectorOf = (element) => {
-    if (element.id && unique(element, `#${escape(element.id)}`)) return `#${escape(element.id)}`;
-    for (const name of ["data-testid", "data-test-id", "data-test", "data-cy", "data-qa", "aria-label", "role", "name", "title", "alt"]) {
-      const value = element.getAttribute(name);
-      if (!value || value.length > 120) continue;
-      const attribute = `[${name}=${JSON.stringify(value)}]`;
-      if (unique(element, attribute)) return attribute;
-      if (unique(element, `${element.tagName.toLowerCase()}${attribute}`)) return `${element.tagName.toLowerCase()}${attribute}`;
-    }
-    const parts = [];
-    const body = element.ownerDocument.body || element.ownerDocument.documentElement;
-    for (let node = element; node; ) {
-      if (node.id) { parts.unshift(`#${escape(node.id)}`); break; }
-      const parent = node.parentElement;
-      if (!parent) { parts.unshift(node.tagName.toLowerCase()); break; }
-      parts.unshift(`${node.tagName.toLowerCase()}:nth-child(${Array.from(parent.children).indexOf(node) + 1})`);
-      if (parent === body) { parts.unshift(body.tagName.toLowerCase()); break; }
-      node = parent;
-    }
-    return parts.join(" > ");
-  };
-  const componentOf = (element) => {
-    const key = Object.keys(element).find((name) => name.startsWith("__reactFiber$") || name.startsWith("__reactInternalInstance$"));
-    for (let fiber = key ? element[key] : null; fiber; fiber = fiber.return) {
-      const type = fiber.type;
-      if (typeof type === "function" || (type && typeof type === "object")) {
-        const name = type.displayName || type.name || (type.render && (type.render.displayName || type.render.name));
-        if (name) return name;
-      }
-    }
-    return null;
-  };
-  // react-grab's styles: what the element's computed style changes from its tag's defaults.
-  const styleProperties = ["display", "position", "top", "right", "bottom", "left", "z-index", "width", "height",
-    "min-width", "min-height", "max-width", "max-height", "margin", "padding", "gap", "flex-direction", "flex-wrap",
-    "justify-content", "align-items", "grid-template-columns", "grid-template-rows", "overflow", "color",
-    "background-color", "background-image", "border-width", "border-style", "border-color", "border-radius",
-    "box-shadow", "opacity", "font-family", "font-size", "font-weight", "line-height", "letter-spacing",
-    "text-align", "text-decoration-line", "text-transform", "white-space", "cursor", "transform", "transition"];
-  let defaultsFrame = null;
-  const defaults = new Map();
-  const defaultsFor = (tag) => {
-    if (defaults.has(tag)) return defaults.get(tag);
-    if (!defaultsFrame) {
-      defaultsFrame = document.createElement("iframe");
-      defaultsFrame.style.cssText = "position:fixed;left:-9999px;width:0;height:0;border:none;visibility:hidden;";
-      document.documentElement.appendChild(defaultsFrame);
-    }
-    const doc = defaultsFrame.contentDocument;
-    const probe = doc.createElement(tag);
-    doc.body.appendChild(probe);
-    const style = defaultsFrame.contentWindow.getComputedStyle(probe);
-    const values = new Map(styleProperties.map((name) => [name, style.getPropertyValue(name)]));
-    probe.remove();
-    defaults.set(tag, values);
-    return values;
-  };
-  const stylesOf = (element) => {
-    const base = defaultsFor(element.tagName.toLowerCase());
-    const style = getComputedStyle(element);
-    const lines = [];
-    for (const name of styleProperties) {
-      const value = style.getPropertyValue(name);
-      if (value && value !== base.get(name)) lines.push(`${name}: ${value};`);
-    }
-    const className = element.getAttribute("class")?.trim();
-    const text = lines.join("\n");
-    return className ? (text ? `className: ${className}\n\n${text}` : `className: ${className}`) : text;
-  };
-  const details = (element) => {
+  // `captureElement`: react-grab's context (`ELEMENT_CONTEXT_SCRIPT`), bounded so a stalled
+  // lookup can't hold the submit, else what the element says of itself.
+  const settle = (promise, millis) => new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), millis);
+    Promise.resolve(promise).then((value) => { clearTimeout(timer); resolve(value); }, () => { clearTimeout(timer); resolve(null); });
+  });
+  const pageString = (source, key) => (source && typeof source[key] === "string" ? source[key] : null);
+  const pageNumber = (source, key) => (source && typeof source[key] === "number" && Number.isFinite(source[key]) ? source[key] : null);
+  const stackFrame = (frame) => ({ functionName: pageString(frame, "functionName"), fileName: pageString(frame, "fileName"),
+    lineNumber: pageNumber(frame, "lineNumber"), columnNumber: pageNumber(frame, "columnNumber") });
+  const details = async (element) => {
     const base = { pageUrl: location.href, tagName: element.tagName.toLowerCase() };
     try {
-      return { ...base, selector: selectorOf(element), htmlPreview: element.outerHTML.slice(0, 500),
-        componentName: componentOf(element), styles: stylesOf(element) };
-    } catch {
-      return { ...base, selector: null, htmlPreview: element.outerHTML.slice(0, 500), componentName: null, styles: "" };
+      const context = window.__t3ElementContext ? await settle(window.__t3ElementContext(element), 5000) : null;
+      if (context && typeof context === "object") {
+        const stack = Array.isArray(context.stack) ? context.stack.map(stackFrame) : [];
+        return { ...base, selector: pageString(context, "selector"), htmlPreview: pageString(context, "htmlPreview") ?? "",
+          componentName: pageString(context, "componentName"), stack, styles: pageString(context, "styles") ?? "" };
+      }
+    } catch {}
+    const html = element.outerHTML;
+    const before = html.charCodeAt(499), after = html.charCodeAt(500);
+    const splitPair = before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff;
+    return { ...base, selector: null, htmlPreview: html.slice(0, splitPair ? 499 : 500), componentName: null, stack: [], styles: "" };
+  };
+  // `setStyleForSelected`: inline `!important` values over each element's own, put back as
+  // they were when the session ends or the element is dropped.
+  const baselines = new Map();
+  const restore = (element) => {
+    const saved = baselines.get(element);
+    if (!saved) return;
+    for (const [property, baseline] of saved) {
+      if (baseline) element.style.setProperty(property, baseline); else element.style.removeProperty(property);
     }
+    baselines.delete(element);
+  };
+  const restoreAll = () => { for (const element of Array.from(baselines.keys())) restore(element); };
+  const styled = (element) => element instanceof HTMLElement || element instanceof SVGElement;
+  const style = (handles, property, value) => handles.map((handle) => {
+    const element = picked[handle];
+    if (!element || !styled(element)) return null;
+    let saved = baselines.get(element);
+    if (!saved) { saved = new Map(); baselines.set(element, saved); }
+    if (!saved.has(property)) saved.set(property, element.style.getPropertyValue(property));
+    const previous = getComputedStyle(element).getPropertyValue(property).trim();
+    element.style.setProperty(property, value, "important");
+    return previous;
+  });
+  // `syncStyleControls`: what the style editor's fields start from.
+  const computed = (handle) => {
+    const element = picked[handle];
+    if (!element || !element.isConnected) return null;
+    const style = getComputedStyle(element);
+    const rect = element.getBoundingClientRect();
+    return { width: rect.width, height: rect.height, fontSize: style.fontSize, fontWeight: style.fontWeight,
+      lineHeight: style.lineHeight, fontFamily: style.fontFamily, color: style.color, backgroundColor: style.backgroundColor,
+      borderColor: style.borderColor, opacity: style.opacity, borderRadius: style.borderRadius, borderWidth: style.borderWidth,
+      padding: style.padding, margin: style.margin, gap: style.gap };
+  };
+  // The wheel over the overlay scrolls what is under the pointer, as it would the page itself.
+  const scrollAt = (x, y, dx, dy) => {
+    const canScroll = (element, horizontal) => {
+      const style = getComputedStyle(element);
+      const overflow = horizontal ? style.overflowX : style.overflowY;
+      const room = horizontal ? element.scrollWidth > element.clientWidth : element.scrollHeight > element.clientHeight;
+      return room && (overflow === "auto" || overflow === "scroll" || overflow === "overlay");
+    };
+    let target = null;
+    for (let element = pickAt(document, x, y); element && element !== document.body && element !== document.documentElement; element = element.parentElement) {
+      if ((dx && canScroll(element, true)) || (dy && canScroll(element, false))) { target = element; break; }
+    }
+    (target || document.scrollingElement || document.documentElement).scrollBy({ left: dx, top: dy, behavior: "instant" });
+    return true;
   };
   const within = (x, y, width, height) => Array.from(document.querySelectorAll("body *"))
     .map((element) => ({ element, rect: element.getBoundingClientRect() }))
@@ -521,19 +533,25 @@ pub const PAGE_SCRIPT: &str = r#"(() => {
     .map(({ element }) => report(element));
   window.__t3Pick = {
     begin: () => {
+      restoreAll();
       picked.length = 0;
       return { width: document.documentElement.clientWidth, height: document.documentElement.clientHeight,
         innerWidth, innerHeight, url: location.href, title: document.title || "" };
     },
     at: (x, y) => report(pickAt(document, x, y)),
     within,
-    details: (handles) => handles.map((handle) => (picked[handle] ? details(picked[handle]) : null)),
-    end: () => { picked.length = 0; defaultsFrame?.remove(); defaultsFrame = null; defaults.clear(); },
+    rects: (handles) => handles.map((handle) => report(picked[handle])),
+    details: (handles) => Promise.all(handles.map((handle) => (picked[handle] ? details(picked[handle]) : null))),
+    style,
+    computed,
+    restore: (handle) => { if (picked[handle]) restore(picked[handle]); return true; },
+    scroll: scrollAt,
+    end: () => { restoreAll(); picked.length = 0; },
   };
   window.__t3Call = (id, name, args) => {
     let value = null;
-    try { value = window.__t3Pick[name](...args) ?? null; } catch {}
-    post({ type: "result", id, value });
+    try { value = window.__t3Pick[name](...args); } catch {}
+    Promise.resolve(value).then((value) => post({ type: "result", id, value: value ?? null }), () => post({ type: "result", id, value: null }));
   };
 
   // What the separate preview window mirrors: a frame after anything that can change the page.
@@ -559,6 +577,77 @@ pub const PAGE_SCRIPT: &str = r#"(() => {
     }
   };
 })();"#;
+
+/// A failed WKWebView main-frame load (its `NSError` domain and code) by Chromium's code and
+/// name; `None` for a load that only stopped (`ERR_ABORTED`), such as a newer navigation or a
+/// download.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn webkit_error(domain: &str, code: i64) -> Option<(i32, &'static str)> {
+    if domain == "WebKitErrorDomain" {
+        return match code {
+            // Frame load interrupted by a policy change, and a plug-in taking the load.
+            102 | 204 => None,
+            101 => Some((-302, "ERR_UNKNOWN_URL_SCHEME")),
+            _ => Some((-2, "ERR_FAILED")),
+        };
+    }
+    if domain != "NSURLErrorDomain" && domain != "kCFErrorDomainCFNetwork" {
+        return Some((-2, "ERR_FAILED"));
+    }
+    Some(match code {
+        -999 => return None,
+        -1000 => (-300, "ERR_INVALID_URL"),
+        -1001 => (-118, "ERR_CONNECTION_TIMED_OUT"),
+        -1002 => (-302, "ERR_UNKNOWN_URL_SCHEME"),
+        -1003 | -1006 => (-105, "ERR_NAME_NOT_RESOLVED"),
+        -1004 => (-102, "ERR_CONNECTION_REFUSED"),
+        -1005 => (-100, "ERR_CONNECTION_CLOSED"),
+        -1007 => (-310, "ERR_TOO_MANY_REDIRECTS"),
+        -1009 | -1018 | -1019 | -1020 => (-106, "ERR_INTERNET_DISCONNECTED"),
+        -1010 => (-303, "ERR_INVALID_REDIRECT"),
+        -1011 | -1017 => (-320, "ERR_INVALID_RESPONSE"),
+        -1014 => (-324, "ERR_EMPTY_RESPONSE"),
+        -1015 | -1016 => (-330, "ERR_CONTENT_DECODING_FAILED"),
+        -1100 => (-6, "ERR_FILE_NOT_FOUND"),
+        -1200 => (-107, "ERR_SSL_PROTOCOL_ERROR"),
+        -1201 | -1204 => (-201, "ERR_CERT_DATE_INVALID"),
+        -1202 | -1203 => (-202, "ERR_CERT_AUTHORITY_INVALID"),
+        -1205 => (-117, "ERR_BAD_SSL_CLIENT_AUTH_CERT"),
+        -1206 => (-110, "ERR_SSL_CLIENT_AUTH_CERT_NEEDED"),
+        _ => (-2, "ERR_FAILED"),
+    })
+}
+
+/// A WebView2 navigation that completed unsuccessfully (`COREWEBVIEW2_WEB_ERROR_STATUS`) by
+/// Chromium's code and name. WebView2 also calls an HTTP error page (a 404) unsuccessful; any
+/// response from the server is a page, as Chromium shows it, so `http_status` above 0 is `None`.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn webview2_error(status: i32, http_status: i32) -> Option<(i32, &'static str)> {
+    if http_status > 0 {
+        return None;
+    }
+    Some(match status {
+        1 => (-200, "ERR_CERT_COMMON_NAME_INVALID"),
+        2 => (-201, "ERR_CERT_DATE_INVALID"),
+        3 => (-117, "ERR_BAD_SSL_CLIENT_AUTH_CERT"),
+        4 => (-206, "ERR_CERT_REVOKED"),
+        5 => (-207, "ERR_CERT_INVALID"),
+        6 => (-109, "ERR_ADDRESS_UNREACHABLE"),
+        7 => (-118, "ERR_CONNECTION_TIMED_OUT"),
+        8 => (-320, "ERR_INVALID_RESPONSE"),
+        9 => (-103, "ERR_CONNECTION_ABORTED"),
+        10 => (-101, "ERR_CONNECTION_RESET"),
+        11 => (-106, "ERR_INTERNET_DISCONNECTED"),
+        12 => (-102, "ERR_CONNECTION_REFUSED"),
+        13 => (-105, "ERR_NAME_NOT_RESOLVED"),
+        // Cancelled (`window.stop()`, a newer navigation, a download), and an auth prompt the
+        // user dismissed, which leaves the server's 401 page.
+        14 | 17 | 18 => return None,
+        15 => (-310, "ERR_TOO_MANY_REDIRECTS"),
+        16 => (-9, "ERR_UNEXPECTED"),
+        _ => (-2, "ERR_FAILED"),
+    })
+}
 
 /// RGBA pixels as a PNG.
 pub fn encode_png(rgba: Vec<u8>, width: u32, height: u32) -> Result<Vec<u8>, String> {
@@ -630,7 +719,7 @@ pub fn script_for(command: &PageCommand) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{PageCommand, PageEvent, parse_message, script_for};
+    use super::{PageCommand, PageEvent, parse_message, script_for, webkit_error, webview2_error};
 
     #[test]
     fn page_messages_become_events() {
@@ -663,6 +752,24 @@ mod tests {
                 value: serde_json::json!({"handle": 1})
             })
         );
+    }
+
+    #[test]
+    fn platform_load_failures_take_chromium_names() {
+        assert_eq!(webkit_error("NSURLErrorDomain", -1004), Some((-102, "ERR_CONNECTION_REFUSED")));
+        assert_eq!(webkit_error("NSURLErrorDomain", -1003), Some((-105, "ERR_NAME_NOT_RESOLVED")));
+        assert_eq!(webkit_error("NSURLErrorDomain", -1202), Some((-202, "ERR_CERT_AUTHORITY_INVALID")));
+        assert_eq!(webkit_error("NSURLErrorDomain", -999), None);
+        assert_eq!(webkit_error("WebKitErrorDomain", 102), None);
+        assert_eq!(webkit_error("NSPOSIXErrorDomain", 61), Some((-2, "ERR_FAILED")));
+        assert_eq!(webview2_error(12, 0), Some((-102, "ERR_CONNECTION_REFUSED")));
+        assert_eq!(webview2_error(13, 0), Some((-105, "ERR_NAME_NOT_RESOLVED")));
+        assert_eq!(webview2_error(0, 0), Some((-2, "ERR_FAILED")));
+        assert_eq!(webview2_error(0, 404), None);
+        assert_eq!(webview2_error(14, 0), None);
+        for (_, name) in [webkit_error("NSURLErrorDomain", -1001), webview2_error(7, 0)].into_iter().flatten() {
+            assert_eq!(name, "ERR_CONNECTION_TIMED_OUT");
+        }
     }
 
     #[test]

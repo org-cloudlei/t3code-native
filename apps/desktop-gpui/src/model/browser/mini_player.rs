@@ -18,6 +18,7 @@ const TAP_SLOP: f64 = 6.;
 const CANVAS_GAP: f64 = 12.;
 const CANVAS_PADDING: f64 = 48.;
 const MIN_CHAT_WIDTH: f64 = 640.;
+const DETAILS_CARD_CLEARANCE: f64 = 32.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Frame {
@@ -398,80 +399,221 @@ pub fn browser_source(viewport: Option<Size>, panel: Option<Size>, zoom: f64) ->
     }
 }
 
-/// The frame `resolveChatCanvasLayout` gives the player, with no details card or find bar.
-pub fn canvas_frame(container: Size, placement: &Placement, source: Size, composer_height: f64) -> Option<Frame> {
-    if container.width <= 0. || container.height <= 0. {
-        return None;
-    }
-    let padding = CANVAS_PADDING;
-    let normal_width = (container.width - padding * 2.).clamp(0., 768.);
-    let normal_left = padding.max((container.width - normal_width) / 2.);
-    let mut frame = resolve_frame(
-        placement.width,
-        placement.position,
-        source,
-        container,
-        &Obstacles::default(),
-    );
-    let minimum_x = if placement.last == Interaction::Resize
-        || container.width <= padding + MIN_CHAT_WIDTH + frame.width + CANVAS_GAP * 2.
-    {
-        CANVAS_GAP
-    } else {
-        padding + MIN_CHAT_WIDTH + CANVAS_GAP
+/// `resolveDeviceMiniPlayerSourceSize`: the stream's screen in its orientation, or a phone's
+/// shape until the stream reports one.
+pub fn device_source(platform: &str, screen: Option<(Size, bool)>) -> Size {
+    let Some((screen, landscape)) = screen else {
+        let width = 1000.;
+        return size(width, width / if platform == "ios" { 9. / 19.5 } else { 9. / 20. });
     };
-    if placement.position.is_none() {
-        frame.y = container.height - frame.height - CANVAS_GAP;
+    let (long, short) = (screen.width.max(screen.height), screen.width.min(screen.height));
+    if landscape { size(long, short) } else { size(short, long) }
+}
+
+/// `resolveDeviceMiniPlayerCornerRadius`: Android frames have black corner wedges, clipped at a
+/// matching radius.
+pub fn device_corner_radius(platform: &str, player: Size) -> f64 {
+    if platform != "android" {
+        return CORNER_RADIUS;
     }
-    if placement.last == Interaction::Resize && composer_height > 0. {
-        let lane = normal_width.min(MIN_CHAT_WIDTH);
-        let transition = CANVAS_GAP.max(normal_width - lane);
-        let lift = ((padding + normal_width + CANVAS_GAP - frame.x) / transition).clamp(0., 1.);
-        if lift > 0. {
-            frame = resolve_frame(
-                Some(frame.width),
-                Some(Point { x: frame.x, y: frame.y }),
-                source,
-                size(
-                    container.width,
-                    (CANVAS_GAP * 2. + 1.).max(container.height - composer_height * lift),
-                ),
-                &Obstacles::default(),
-            );
+    CORNER_RADIUS.max((player.width.min(player.height) * 0.14).round())
+}
+
+/// The chat lane: its start and width, and `--chat-lane-inset-end`, the end padding that keeps
+/// it there while it is centered in what is left.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lane {
+    pub left: f64,
+    pub width: f64,
+    pub inset_end: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CanvasLayout {
+    pub chat: Lane,
+    pub frame: Option<Frame>,
+    pub overlaps_chat: bool,
+    pub overlaps_details_card: bool,
+}
+
+/// What `resolveChatCanvasLayout` lays out around.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Canvas {
+    pub container: Size,
+    pub padding: f64,
+    pub max_chat_width: f64,
+    pub composer_height: f64,
+    /// The inline details card's span and bottom edge.
+    pub details_card: Option<(Span, f64)>,
+    pub find_bar: Option<(Span, f64)>,
+}
+
+impl Canvas {
+    pub fn new(container: Size, composer_height: f64) -> Self {
+        Self {
+            container,
+            padding: CANVAS_PADDING,
+            max_chat_width: 768.,
+            composer_height,
+            details_card: None,
+            find_bar: None,
         }
     }
-    let position = clamp_position(
-        Point { x: frame.x, y: frame.y },
-        container,
-        frame_size(&frame),
-        &Obstacles::default(),
-        minimum_x,
-    );
-    frame.x = position.x;
-    frame.y = position.y;
-    let beside = frame.x >= normal_left + normal_width + CANVAS_GAP
-        || (frame.x - CANVAS_GAP - padding).min(768.) >= MIN_CHAT_WIDTH;
-    if !beside && placement.last != Interaction::Resize {
-        let chat = (normal_left, normal_left + normal_width);
-        let obstacles = Obstacles {
-            composer: Some((
+}
+
+fn lane(container: Size, left: f64, width: f64) -> Lane {
+    Lane {
+        left,
+        width,
+        inset_end: (container.width - left * 2. - width).max(0.),
+    }
+}
+
+fn with_position(frame: Frame, position: Point) -> Frame {
+    Frame {
+        x: position.x,
+        y: position.y,
+        ..frame
+    }
+}
+
+/// `resolveChatCanvasLayout`: the floating player's frame, and the chat lane beside it when a
+/// readable one fits there, else under it with the player kept clear of the composer.
+pub fn chat_canvas_layout(canvas: &Canvas, preview: Option<(&Placement, Size)>) -> CanvasLayout {
+    let container = canvas.container;
+    let padding = canvas.padding;
+    let max_chat = canvas.max_chat_width;
+    let composer_height = canvas.composer_height;
+    let centered = (container.width - padding * 2.).min(max_chat).max(0.);
+    let lane_right = canvas
+        .details_card
+        .map_or(container.width - padding, |(card, _)| card.left - DETAILS_CARD_CLEARANCE);
+    let normal_width = centered.min(lane_right - padding).max(0.);
+    let normal_left = padding.max(((container.width - normal_width) / 2.).min(lane_right - normal_width));
+    let mut chat = lane(container, normal_left, normal_width);
+    let mut frame = None;
+    let mut overlaps_chat = false;
+    if let Some((placement, source)) = preview.filter(|_| container.width > 0. && container.height > 0.) {
+        let resize = placement.last == Interaction::Resize;
+        let mut player = resolve_frame(placement.width, placement.position, source, container, &Obstacles::default());
+        let minimum_x = if resize || container.width <= padding + MIN_CHAT_WIDTH + player.width + CANVAS_GAP * 2. {
+            CANVAS_GAP
+        } else {
+            padding + MIN_CHAT_WIDTH + CANVAS_GAP
+        };
+        if placement.position.is_none() {
+            player.y = container.height - player.height - CANVAS_GAP;
+        }
+        if resize && composer_height > 0. {
+            let lane_width = normal_width.min(MIN_CHAT_WIDTH);
+            let transition = CANVAS_GAP.max(normal_width - lane_width);
+            let lift = ((padding + normal_width + CANVAS_GAP - player.x) / transition).clamp(0., 1.);
+            if lift > 0. {
+                player = resolve_frame(
+                    Some(player.width),
+                    Some(Point { x: player.x, y: player.y }),
+                    source,
+                    size(container.width, (CANVAS_GAP * 2. + 1.).max(container.height - composer_height * lift)),
+                    &Obstacles::default(),
+                );
+            }
+        }
+        let clamp = |frame: Frame, at: Point, obstacles: &Obstacles| {
+            with_position(frame, clamp_position(at, container, frame_size(&frame), obstacles, minimum_x))
+        };
+        let find_bar = Obstacles {
+            composer: None,
+            details_card: canvas.find_bar,
+        };
+        let preferred = clamp(player, Point { x: player.x, y: player.y }, &find_bar);
+        let drag_obstacle = match (canvas.details_card, canvas.find_bar) {
+            (Some((card, card_bottom)), Some((bar, bar_bottom))) => Some((
                 Span {
-                    left: chat.0,
-                    right: chat.1,
+                    left: card.left.min(bar.left),
+                    right: card.right.max(bar.right),
+                },
+                card_bottom.max(bar_bottom),
+            )),
+            (card, bar) => card.or(bar),
+        };
+        let card_obstacle = if resize { canvas.find_bar } else { drag_obstacle };
+        player = clamp(
+            player,
+            Point { x: player.x, y: player.y },
+            &Obstacles {
+                composer: None,
+                details_card: card_obstacle,
+            },
+        );
+        let beside = |player: &Frame| {
+            if player.x >= normal_left + normal_width + CANVAS_GAP {
+                return Some(chat);
+            }
+            let width = max_chat.min(player.x - CANVAS_GAP - padding);
+            if width < MIN_CHAT_WIDTH {
+                return None;
+            }
+            Some(lane(container, normal_left.min(player.x - CANVAS_GAP - width), width))
+        };
+        let mut next = beside(&player);
+        if next.is_none() && canvas.details_card.is_some() {
+            next = beside(&preferred);
+            if next.is_some() {
+                player = preferred;
+            }
+        }
+        match next {
+            Some(next) => chat = next,
+            None => overlaps_chat = true,
+        }
+        if overlaps_chat && resize {
+            chat = lane(container, padding, normal_width.min(MIN_CHAT_WIDTH));
+        } else if overlaps_chat {
+            let composer = (
+                Span {
+                    left: chat.left,
+                    right: chat.left + chat.width,
                 },
                 composer_height,
-            )),
-            details_card: None,
-        };
-        let resolved = resolve_frame(placement.width, placement.position, source, container, &obstacles);
-        let start = placement.position.unwrap_or(Point {
-            x: resolved.x,
-            y: container.height - resolved.height - CANVAS_GAP,
-        });
-        let position = clamp_position(start, container, frame_size(&resolved), &obstacles, minimum_x);
-        frame = frame_at(position, frame_size(&resolved));
+            );
+            let obstacles = Obstacles {
+                composer: Some(composer),
+                details_card: card_obstacle,
+            };
+            player = resolve_frame(placement.width, placement.position, source, container, &obstacles);
+            let start = placement.position.unwrap_or(Point {
+                x: player.x,
+                y: container.height - player.height - CANVAS_GAP,
+            });
+            player = clamp(player, start, &obstacles);
+            if player.x < composer.0.right
+                && player.x + player.width > composer.0.left
+                && player.y + player.height > container.height - composer_height
+            {
+                player = clamp(
+                    player,
+                    Point { x: player.x, y: player.y },
+                    &Obstacles {
+                        composer: Some(composer),
+                        details_card: canvas.find_bar,
+                    },
+                );
+            }
+        }
+        frame = Some(player);
     }
-    Some(frame)
+    let overlaps_details_card = match (frame, canvas.details_card) {
+        (Some(frame), Some((card, bottom))) => {
+            frame.x < card.right && frame.x + frame.width > card.left && frame.y < bottom
+        }
+        _ => false,
+    };
+    CanvasLayout {
+        chat,
+        frame,
+        overlaps_chat,
+        overlaps_details_card,
+    }
 }
 
 #[cfg(test)]
@@ -617,15 +759,187 @@ mod tests {
         assert!(settle(start, Direction::NorthWest, SOURCE, size(800., 500.), container).is_none());
     }
 
+
+    fn span(left: f64, right: f64) -> Span {
+        Span { left, right }
+    }
+
+    fn player(width: Option<f64>, position: Option<Point>, last: Interaction) -> Placement {
+        Placement { position, width, last }
+    }
+
+    fn canvas_layout(width: f64, preview: Option<Placement>, height: f64) -> CanvasLayout {
+        let canvas = Canvas::new(size(width, height), 180.);
+        chat_canvas_layout(&canvas, preview.as_ref().map(|p| (p, SOURCE)))
+    }
+
+    fn assert_clear(layout: &CanvasLayout) {
+        let (frame, chat) = (layout.frame.unwrap(), layout.chat);
+        assert!(frame.x + frame.width <= chat.left - 12. || frame.x >= chat.left + chat.width + 12., "{layout:?}");
+    }
+
+    #[test]
+    fn an_inward_resize_never_enlarges_the_player() {
+        for height in [300., 400., 600., 900.] {
+            for x in [12., 200., 500., 700.] {
+                let start = canvas_layout(1000., Some(player(Some(320.), Some(Point { x, y: 500. }), Interaction::Drag)), height)
+                    .frame
+                    .unwrap();
+                let resized = resize(start, Direction::East, Point { x: -30., y: 0. }, SOURCE, size(1000., height), &Obstacles::default());
+                assert!(resized.width <= start.width);
+                let rendered = canvas_layout(
+                    1000.,
+                    Some(player(Some(resized.width), Some(Point { x: resized.x, y: resized.y }), Interaction::Resize)),
+                    height,
+                )
+                .frame
+                .unwrap();
+                assert!(rendered.width <= start.width);
+                assert_eq!((rendered.x, rendered.y), (start.x, start.y), "{height} {x}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_growing_player_lifts_above_the_composer_without_snapping() {
+        let mut previous: Option<CanvasLayout> = None;
+        for width in 480..=1100 {
+            let width = f64::from(width);
+            let layout = canvas_layout(
+                1344.,
+                Some(player(
+                    Some(width),
+                    Some(Point { x: 1332. - width, y: 888. - (width / 1.6).round() }),
+                    Interaction::Resize,
+                )),
+                900.,
+            );
+            let frame = layout.frame.unwrap();
+            if frame.x < layout.chat.left + layout.chat.width + 12. {
+                assert!(frame.y + frame.height <= 708.);
+            }
+            assert!(layout.chat.left <= 288.);
+            assert!(layout.chat.width >= 640.);
+            if let Some(previous) = previous {
+                let before = previous.frame.unwrap();
+                assert!((frame.y - before.y).abs() <= 3.);
+                assert!((frame.width - before.width).abs() <= 2.);
+                assert!((layout.chat.width - previous.chat.width).abs() <= 1.);
+            }
+            previous = Some(layout);
+        }
+        let last = previous.unwrap();
+        assert!(last.overlaps_chat);
+        assert_eq!(last.frame.unwrap().width, 1100.);
+    }
+
+    #[test]
+    fn a_player_drags_across_the_canvas_and_back() {
+        for width in [900., 1000., 1004.] {
+            let start = canvas_layout(width, Some(player(Some(320.), Some(Point { x: width - 332., y: 200. }), Interaction::Drag)), 900.)
+                .frame
+                .unwrap();
+            let moved = canvas_layout(width, Some(player(Some(320.), Some(Point { x: start.x - 300., y: start.y }), Interaction::Drag)), 900.);
+            assert_eq!(moved.frame, Some(Frame { x: start.x - 300., ..start }));
+            let back = canvas_layout(width, Some(player(Some(320.), Some(Point { x: start.x, y: start.y }), Interaction::Drag)), 900.);
+            assert_eq!(back.frame, Some(start));
+        }
+    }
+
+    #[test]
+    fn dragging_left_stops_before_the_player_pushes_the_chat() {
+        let centered = canvas_layout(1344., None, 900.).chat;
+        for x in [1100., 800., 700., 600., 400., 12., -100.] {
+            let layout = canvas_layout(1344., Some(player(Some(320.), Some(Point { x, y: 500. }), Interaction::Drag)), 900.);
+            assert!(layout.frame.unwrap().x >= 700.);
+            assert!(layout.chat.left <= centered.left);
+            assert!(layout.chat.width >= 640.);
+            assert_clear(&layout);
+        }
+        let parked = canvas_layout(1344., Some(player(Some(320.), Some(Point { x: 12., y: 500. }), Interaction::Drag)), 900.);
+        assert_eq!(parked.frame.unwrap().x, 700.);
+    }
+
+    #[test]
+    fn without_a_lane_beside_it_the_player_stays_above_the_composer() {
+        let layout = canvas_layout(1000., Some(player(Some(320.), Some(Point { x: 12., y: 700. }), Interaction::Drag)), 900.);
+        assert_eq!(layout.chat, canvas_layout(1000., None, 900.).chat);
+        let frame = layout.frame.unwrap();
+        assert_eq!(frame.x, 12.);
+        assert!(frame.y + frame.height <= 708.);
+        let wide = Some(player(Some(480.), None, Interaction::Drag));
+        assert!(canvas_layout(1200., wide, 900.).chat.width < 768.);
+        assert_eq!(canvas_layout(1800., wide, 900.).chat.width, 768.);
+    }
+
+    fn card_canvas(width: f64, card: Option<(Span, f64)>, find_bar: Option<(Span, f64)>) -> Canvas {
+        Canvas {
+            max_chat_width: 736.,
+            details_card: card,
+            find_bar,
+            ..Canvas::new(size(width, 988.), 180.)
+        }
+    }
+
+    #[test]
+    fn the_details_card_moves_and_bounds_the_chat_and_the_player() {
+        let card = Some((span(1260., 1572.), 339.));
+        let tall = size(240., 365.);
+        let below = chat_canvas_layout(
+            &card_canvas(1584., card, None),
+            Some((&player(Some(240.), Some(Point { x: 1260., y: 240. }), Interaction::Drag), tall)),
+        );
+        assert_eq!(below.frame, Some(frame(1260., 351., 240., 365.)));
+        assert!(!below.overlaps_details_card);
+        assert_eq!(below.chat, Lane { left: 424., width: 736., inset_end: 0. });
+        let crowded = chat_canvas_layout(&card_canvas(1344., Some((span(1052., 1332.), 339.)), None), None);
+        assert_eq!((crowded.chat.left, crowded.chat.width), (1052. - 32. - 736., 736.));
+        let clear = chat_canvas_layout(&card_canvas(2200., Some((span(1876., 2188.), 339.)), None), None);
+        assert_eq!(clear.chat.left, (2200. - 736.) / 2.);
+        let beside = chat_canvas_layout(
+            &card_canvas(1584., card, None),
+            Some((&player(Some(240.), Some(Point { x: 1260., y: 100. }), Interaction::Drag), size(240., 700.))),
+        );
+        assert_eq!(beside.frame, Some(frame(1008., 100., 240., 700.)));
+        assert!(!beside.overlaps_details_card);
+        assert_clear(&beside);
+        let folding = chat_canvas_layout(
+            &card_canvas(1584., Some((span(1260., 1572.), 600.)), None),
+            Some((&player(Some(1300.), Some(Point { x: 12., y: 12. }), Interaction::Drag), size(1300., 400.))),
+        );
+        assert!(folding.overlaps_details_card && folding.overlaps_chat);
+        assert_eq!(folding.frame, Some(frame(12., 396., 1300., 400.)));
+    }
+
+    #[test]
+    fn the_player_stays_below_the_find_bar() {
+        let bar = Some((span(1292., 1572.), 48.));
+        for last in [Interaction::Drag, Interaction::Resize] {
+            let layout = chat_canvas_layout(
+                &card_canvas(1584., None, bar),
+                Some((&player(Some(240.), Some(Point { x: 1332., y: 12. }), last), size(240., 365.))),
+            );
+            assert_eq!(layout.frame, Some(frame(1332., 60., 240., 365.)));
+            assert!(!layout.overlaps_details_card);
+            assert_eq!(layout.chat, Lane { left: 424., width: 736., inset_end: 0. });
+        }
+    }
+
     #[test]
     fn a_new_player_starts_at_the_canvas_bottom_right() {
         let placement = Placement::default();
-        let frame = canvas_frame(size(1600., 900.), &placement, SOURCE, 120.).unwrap();
+        let frame = chat_canvas_layout(&Canvas::new(size(1600., 900.), 120.), Some((&placement, SOURCE)))
+            .frame
+            .unwrap();
         assert_eq!(frame.width, 320.);
         assert_eq!(frame.height, 200.);
         assert_eq!(frame.x, 1600. - EDGE_GAP - 320.);
         assert_eq!(frame.y, 900. - 200. - CANVAS_GAP);
         assert_eq!(browser_source(None, Some(size(640., 400.)), 2.), size(640., 400.));
+        assert_eq!(device_source("ios", None), size(1000., 1000. / (9. / 19.5)));
+        assert_eq!(device_source("android", Some((size(1080., 2400.), true))), size(2400., 1080.));
+        assert_eq!(device_corner_radius("ios", size(240., 500.)), CORNER_RADIUS);
+        assert_eq!(device_corner_radius("android", size(240., 500.)), 34.);
         assert_eq!(browser_source(Some(size(375., 667.)), None, 2.), size(750., 1334.));
     }
 }
