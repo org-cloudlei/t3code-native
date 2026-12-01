@@ -13,8 +13,15 @@ pub const MAX_DOWNLOAD: u64 = u64::MAX;
 
 pub type Reply = async_channel::Receiver<Result<Vec<u8>, String>>;
 
+enum Location {
+    /// An `AssetResource`, through a minted asset URL.
+    Asset(Value),
+    /// An `http(s)` URL, fetched as the browser would.
+    Web(String),
+}
+
 struct Request {
-    resource: Value,
+    location: Location,
     limit: u64,
     reply: async_channel::Sender<Result<Vec<u8>, String>>,
 }
@@ -38,9 +45,18 @@ fn sender(cx: &mut App) -> async_channel::Sender<Request> {
 
 /// The file's bytes, refused past `limit` (`Font previews are limited to 10 MB.`).
 pub fn bytes(resource: Value, limit: u64, cx: &mut App) -> Reply {
+    request(Location::Asset(resource), limit, cx)
+}
+
+/// A web URL's bytes, refused past `limit`.
+pub fn web_bytes(url: String, limit: u64, cx: &mut App) -> Reply {
+    request(Location::Web(url), limit, cx)
+}
+
+fn request(location: Location, limit: u64, cx: &mut App) -> Reply {
     let (reply, result) = async_channel::bounded(1);
     let _ = sender(cx).try_send(Request {
-        resource,
+        location,
         limit,
         reply,
     });
@@ -81,12 +97,19 @@ fn run(client: ClientHandle, inbox: async_channel::Receiver<Request>) {
         .timeout(std::time::Duration::from_secs(120))
         .build()
         .unwrap_or_default();
+    let web = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(120))
+        .build()
+        .unwrap_or_default();
     runtime.block_on(async move {
         while let Ok(request) = inbox.recv().await {
-            let (http, client) = (http.clone(), client.clone());
+            let (http, web, client) = (http.clone(), web.clone(), client.clone());
             tokio::spawn(async move {
                 let result = async {
-                    let url = url(&client, &request.resource).await?;
+                    let (url, http) = match &request.location {
+                        Location::Asset(resource) => (url(&client, resource).await?, http),
+                        Location::Web(url) => (url.clone(), web),
+                    };
                     let mut response = http
                         .get(&url)
                         .send()

@@ -15,6 +15,22 @@ gpui-kit = { version = "0.11.0", features = ["tree-sitter-languages"] }
 flate2 = "1"
 # PDF previews: a pure-Rust PDF rasterizer, so no PDFium library ships per platform.
 hayro = "0.9"
+# WOFF2 fonts' Brotli stream; the decoder hayro already builds.
+brotli-decompressor = "5"
+# Word, PowerPoint and Excel previews: BetterOffice, the engine the web runs as WebAssembly, here
+# natively with its tiny-skia raster backends and its Latin font pack (Apache-2.0, fonts OFL).
+betteroffice-docx = { version = "0.6", default-features = false, features = [
+  "raster",
+  "fonts-latin",
+] }
+betteroffice-pptx = { version = "0.6", default-features = false, features = [
+  "raster",
+  "fonts-latin",
+] }
+betteroffice-xlsx = { version = "0.6", default-features = false, features = [
+  "raster",
+  "fonts-latin",
+] }
 # The file editor hands its edits to gpui-kit's tree-sitter highlighter; the version it builds.
 tree-sitter = "0.26"
 tokio = { version = "1", features = [
@@ -51,6 +67,22 @@ jiff = { version = "1", default-features = false, features = [
   "tzdb-bundle-platform",
 ] }
 markdown = "1.0.0"
+# Document previews' HTML (`DocumentPages`): the parser and tree gpui-kit already builds.
+html5ever = "0.27"
+markup5ever_rcdom = "0.3"
+# Rich text's code pages (`TextDecoder` in the web's converter), and UTF-16 document parts.
+encoding_rs = "0.8"
+# OpenDocument and EPUB XML: the parser usvg already builds.
+roxmltree = "0.21"
+# Password-protected Office and OpenDocument files (`officeEncryption`, `unlockOpenDocument`):
+# the RustCrypto ciphers and key derivation already in the dependency tree.
+aes = "0.8"
+cbc = "0.1"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+sha1 = "0.10"
+# SQLite previews: SQLite itself (the web runs it as sql.js), compiled in, opened from memory
+# read-only.
+rusqlite = { version = "0.43", default-features = false, features = ["bundled", "serialize"] }
 unicode-linebreak = "0.1.5"
 unicode-segmentation = "1.13"
 # Tool call diffs from recorded before and after text; gpui-component already builds it.
@@ -59,10 +91,17 @@ similar = "2.7"
 unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
 # The decoders GPUI already builds, for small composer thumbnails.
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
-# Thread notification sounds: the web's mp3 alerts, decoded by symphonia and played through
-# CoreAudio, WASAPI or ALSA. Linux builds need ALSA's pkg-config file (libasound2-dev,
-# alsa-lib-devel), as Zed's do.
-rodio = { version = "0.23", default-features = false, features = ["playback", "mp3"] }
+# Thread notification sounds and audio files in file tabs, decoded by symphonia (MP3, WAV,
+# FLAC, Ogg Vorbis, AAC in MP4) and played through CoreAudio, WASAPI or ALSA. Linux builds need
+# ALSA's pkg-config file (libasound2-dev, alsa-lib-devel), as Zed's do.
+rodio = { version = "0.23", default-features = false, features = [
+  "playback",
+  "mp3",
+  "wav",
+  "flac",
+  "vorbis",
+  "mp4",
+] }
 # The Browser surface: URL parsing as the web's `new URL`, page icons, and its web view's parent.
 url = "2"
 base64 = "0.22"

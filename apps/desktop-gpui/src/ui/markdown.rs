@@ -18,8 +18,9 @@ pub use flow::Painted;
 pub use links::Citation;
 pub use media::Place;
 pub use mermaid::{
-    Layout as DiagramLayout, Palette as DiagramPalette, raster as diagram_raster,
-    rasterize_svg_image,
+    Layout as DiagramLayout, Palette as DiagramPalette,
+    SlotRef as DiagramSlot, hash_source as diagram_key, layout as diagram_layout,
+    raster as diagram_raster, rasterize_svg_image, retry as retry_diagram,
 };
 pub use parse::{UserChips, rendered_text};
 pub use syntax::ICONS;

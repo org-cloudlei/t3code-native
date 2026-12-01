@@ -2,10 +2,11 @@
 //! `media/AttachmentImage.tsx`), the image viewer they open (`chat/ExpandedImageDialog.tsx`) and
 //! agent-rendered HTML pages (`chat/HtmlRenderFrame.tsx`).
 //!
-//! GPUI has no video or audio element, so videos show their frame with "Open original" (or "Open
-//! in browser") instead of playing in place.
+//! GPUI has no video element, so videos show their frame with "Open original" (or "Open in
+//! browser") instead of playing in place; audio plays in place through rodio (`audio_chip`).
 
 pub mod attachments;
+pub mod audio_chip;
 pub mod html_render;
 pub mod store;
 pub mod viewer;

@@ -1,6 +1,6 @@
 //! `FontViewer`: a specimen of a font file, the alphabet, digits and the pangram at five sizes.
 //! The font joins the app's text system under a family name of its own, so a preview can never
-//! stand in for a font the app uses; WOFF tables are unpacked to the plain sfnt first.
+//! stand in for a font the app uses; WOFF and WOFF2 tables are unpacked to the plain sfnt first.
 
 use super::{Target, fetch, loading};
 use crate::ui::widgets::Typography;
@@ -33,9 +33,12 @@ fn checksum(data: &[u8]) -> u32 {
 
 type Tables = Vec<([u8; 4], Vec<u8>)>;
 
-/// The sfnt version and tables of a TrueType or OpenType font, or of a WOFF 1.0 one unpacked.
+/// The sfnt version and tables of a TrueType or OpenType font, or of a WOFF one unpacked.
 pub fn tables(bytes: &[u8]) -> Option<(u32, Tables)> {
     let signature = u32_at(bytes, 0)?;
+    if signature == u32::from_be_bytes(*b"wOF2") {
+        return super::woff2::tables(bytes);
+    }
     if signature == u32::from_be_bytes(*b"wOFF") {
         let flavor = u32_at(bytes, 4)?;
         let count = usize::from(u16_at(bytes, 12)?);

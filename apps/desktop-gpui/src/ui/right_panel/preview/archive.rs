@@ -796,21 +796,25 @@ impl Render for ArchivePreview {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{Archive, OpenError, ZipCrypto, rows};
     use std::io::Write;
 
-    fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    /// A deflated ZIP of `entries`, with their CRCs.
+    pub(crate) fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut out = Vec::new();
         let mut central = Vec::new();
         for (name, data) in entries {
+            let mut crc = flate2::Crc::new();
+            crc.update(data);
+            let crc = crc.sum();
             let mut deflated = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
             deflated.write_all(data).unwrap();
             let packed = deflated.finish().unwrap();
             let header = out.len() as u32;
             out.extend(0x0403_4b50u32.to_le_bytes());
             out.extend([20, 0, 0, 0, 8, 0, 0, 0, 0x21, 0x5b]);
-            out.extend(0u32.to_le_bytes());
+            out.extend(crc.to_le_bytes());
             out.extend((packed.len() as u32).to_le_bytes());
             out.extend((data.len() as u32).to_le_bytes());
             out.extend((name.len() as u16).to_le_bytes());
@@ -819,7 +823,7 @@ mod tests {
             out.extend(&packed);
             central.extend(0x0201_4b50u32.to_le_bytes());
             central.extend([20, 0, 20, 0, 0, 0, 8, 0, 0, 0, 0x21, 0x5b]);
-            central.extend(0u32.to_le_bytes());
+            central.extend(crc.to_le_bytes());
             central.extend((packed.len() as u32).to_le_bytes());
             central.extend((data.len() as u32).to_le_bytes());
             central.extend((name.len() as u16).to_le_bytes());

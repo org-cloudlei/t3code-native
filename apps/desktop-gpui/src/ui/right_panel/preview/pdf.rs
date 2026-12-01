@@ -1,8 +1,10 @@
 //! `PdfViewer`: the document's pages stacked down a scrolling pane, fitted to its width or
 //! zoomed in 25% steps, with page navigation and the file's Save. Pages are drawn by hayro, a
 //! pure-Rust PDF rasterizer, on a thread of the document's own, each once at the width it shows,
-//! and only those near the visible part of the pane.
+//! and only those near the visible part of the pane. Find reads each page's text on the same
+//! thread, a page at a time between drawing jobs, and marks the runs that match.
 
+use super::pdf_text::{self, MAX_FIND_TEXT};
 use super::{Target, action, failure, fetch, loading, toolbar};
 use crate::ui::widgets::Typography;
 use gpui_kit::assets::IconName as Lucide;
@@ -22,6 +24,8 @@ const MAX_ZOOM: f32 = 3.;
 const ZOOM_STEP: f32 = 0.25;
 /// Pages kept decoded around the visible ones.
 const KEPT_PAGES: usize = 12;
+/// The pause after typing before a search starts.
+const FIND_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// `pdfPageWidth`: the fitted width, or the first page's width at the zoom.
 pub fn page_width(viewport: f32, first_page: f32, zoom: Option<f32>) -> (f32, f32) {
@@ -70,7 +74,12 @@ pub fn visible_pages(offsets: &[f32], count: usize, scroll_top: f32, height: f32
 enum Job {
     Open(String),
     Render { page: usize, width: u32 },
+    /// An empty query only stops the search under way.
+    Find { query: String, generation: u64 },
 }
+
+/// The runs that match on each matching page, as fractions of the page.
+type Hits = Vec<(usize, Vec<[f32; 4]>)>;
 
 enum Event {
     Opened(Vec<(f32, f32)>),
@@ -81,6 +90,28 @@ enum Event {
         width: u32,
         image: Arc<RenderImage>,
     },
+    Found {
+        generation: u64,
+        hits: Hits,
+        done: bool,
+    },
+    FindFailed {
+        generation: u64,
+        message: String,
+    },
+}
+
+/// `PdfViewer`'s find state.
+#[derive(Default)]
+struct Find {
+    input: Option<(Entity<InputState>, Subscription)>,
+    query: String,
+    generation: u64,
+    hits: Hits,
+    current: usize,
+    searching: bool,
+    error: Option<String>,
+    debounce: Option<Task<()>>,
 }
 
 enum Status {
@@ -99,11 +130,15 @@ pub struct PdfPreview {
     rendered: HashMap<usize, (u32, Arc<RenderImage>)>,
     in_flight: Option<(usize, u32)>,
     zoom: Option<f32>,
+    /// A page to bring into view once the layout knows the pages.
+    jump: Option<usize>,
     scroll: ScrollHandle,
     viewport: Rc<Cell<Size<Pixels>>>,
     seen_offset: Rc<Cell<Pixels>>,
     /// Made with the first prompt, which needs the window.
     password: Option<(Entity<InputState>, Subscription)>,
+    find: Find,
+    focus: FocusHandle,
     _events: Option<Task<()>>,
 }
 
@@ -117,10 +152,13 @@ impl PdfPreview {
             rendered: HashMap::new(),
             in_flight: None,
             zoom: None,
+            jump: None,
             scroll: ScrollHandle::new(),
             viewport: Rc::default(),
             seen_offset: Rc::default(),
             password: None,
+            find: Find::default(),
+            focus: cx.focus_handle(),
             _events: None,
         };
         this.load(cx);
@@ -134,6 +172,10 @@ impl PdfPreview {
         self.in_flight = None;
         // `WorkspaceBrowserPreview`: a PDF reads through the host `media-file` route.
         let reply = fetch::bytes(self.target.resource(false, false), fetch::MAX_DOCUMENT, cx);
+        self.open(reply, cx);
+    }
+
+    fn open(&mut self, reply: fetch::Reply, cx: &mut Context<Self>) {
         let (jobs, inbox) = async_channel::unbounded::<Job>();
         let (events, results) = async_channel::unbounded::<Event>();
         self.jobs = Some(jobs);
@@ -181,7 +223,75 @@ impl PdfPreview {
                 }
                 self.rendered.insert(page, (width, image));
             }
+            Event::Found {
+                generation,
+                hits,
+                done,
+            } if generation == self.find.generation => {
+                let first = self.find.hits.is_empty().then(|| hits.first().map(|(page, _)| *page));
+                self.find.hits = hits;
+                self.find.searching = !done;
+                if let Some(Some(page)) = first {
+                    self.jump = Some(page);
+                }
+            }
+            Event::FindFailed { generation, message } if generation == self.find.generation => {
+                self.find.searching = false;
+                self.find.error = Some(message);
+            }
+            Event::Found { .. } | Event::FindFailed { .. } => {}
         }
+    }
+
+    fn find_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        if let Some((input, _)) = &self.find.input {
+            return input.clone();
+        }
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in PDF"));
+        let subscription = cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
+            if let InputEvent::Change = event {
+                let query = input.read(cx).value().to_string();
+                this.set_query(query, cx);
+            }
+        });
+        self.find.input = Some((input.clone(), subscription));
+        input
+    }
+
+    /// A new query: the matches clear, and the search starts once typing pauses.
+    fn set_query(&mut self, query: String, cx: &mut Context<Self>) {
+        if query == self.find.query {
+            return;
+        }
+        self.find.query = query.clone();
+        self.find.generation += 1;
+        self.find.hits.clear();
+        self.find.current = 0;
+        self.find.error = None;
+        let generation = self.find.generation;
+        if query.trim().is_empty() {
+            self.find.searching = false;
+            self.find.debounce = None;
+            if let Some(jobs) = &self.jobs {
+                let _ = jobs.try_send(Job::Find {
+                    query: String::new(),
+                    generation,
+                });
+            }
+            cx.notify();
+            return;
+        }
+        self.find.debounce = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(FIND_DEBOUNCE).await;
+            let _ = this.update(cx, |this, cx| {
+                this.find.searching = true;
+                if let Some(jobs) = &this.jobs {
+                    let _ = jobs.try_send(Job::Find { query, generation });
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     fn password_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
@@ -283,7 +393,14 @@ impl PdfPreview {
         }
     }
 
-    fn render_toolbar(&self, current: usize, scale: f32, cx: &mut Context<Self>) -> Div {
+    fn render_toolbar(
+        &mut self,
+        current: usize,
+        scale: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let input = self.find_input(window, cx);
         let ready = matches!(self.status, Status::Ready);
         let count = self.pages.len();
         let label = if ready {
@@ -350,10 +467,75 @@ impl PdfPreview {
                 action("pdf-fit", Lucide::Scan, "Fit width", None, true, cx)
                     .on_click(cx.listener(|this, _, _, cx| this.set_zoom(None, cx))),
             )
+            .child(self.render_find(&input, cx))
+            .when(!self.find.query.is_empty(), |d| {
+                let count = self.find.hits.len();
+                let status = if self.find.searching {
+                    "Searching…".to_owned()
+                } else if let Some(error) = &self.find.error {
+                    error.clone()
+                } else {
+                    format!("{}/{count}", if count > 0 { self.find.current + 1 } else { 0 })
+                };
+                d.child(div().child(status)).child(
+                    action("pdf-find-next", Lucide::ChevronDown, "Next matching page", None, count > 0, cx)
+                        .when(count > 0, |d| {
+                            d.on_click(cx.listener(move |this, _, _, cx| {
+                                let next = (this.find.current + 1) % count;
+                                this.find.current = next;
+                                if let Some((page, _)) = this.find.hits.get(next) {
+                                    let page = *page;
+                                    this.show_page(page, cx);
+                                }
+                            }))
+                        }),
+                )
+            })
             .child(
                 action("pdf-save", Lucide::Download, "Save file", None, true, cx)
                     .on_click(move |_, _, cx| super::download(&target, cx)),
             )
+    }
+}
+
+impl PdfPreview {
+    /// The compact `Find in PDF` field; Escape clears a query before anything else sees it.
+    fn render_find(&self, input: &Entity<InputState>, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let focus = input.read(cx).focus_handle(cx);
+        let field = crate::ui::widgets::input_focus_ring(
+            div()
+                .w(px(112.))
+                .h(px(28.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(theme.input)
+                .bg(crate::ui::dialog::control_fill(cx))
+                .flex()
+                .items_center()
+                .debug_selector(|| "Find in PDF".into())
+                .child(
+                    gpui_kit::component::input::Input::new(input)
+                        .appearance(false)
+                        .px(px(8.))
+                        .h(px(26.))
+                        .tw_xs(),
+                ),
+            &focus,
+            cx,
+        );
+        let cleared = input.clone();
+        div()
+            .capture_action(cx.listener(move |this, _: &gpui_kit::component::input::Escape, window, cx| {
+                if this.find.query.is_empty() {
+                    return;
+                }
+                cx.stop_propagation();
+                cleared.update(cx, |state, cx| state.set_value("", window, cx));
+                this.set_query(String::new(), cx);
+            }))
+            .child(field)
+            .into_any_element()
     }
 }
 
@@ -403,9 +585,75 @@ fn serve(bytes: Vec<u8>, jobs: async_channel::Receiver<Job>, events: async_chann
     let cache = hayro::RenderCache::new();
     let interpreter = hayro::hayro_interpret::InterpreterSettings::default();
     let settings = hayro::RenderSettings::default();
-    while let Ok(job) = jobs.recv_blocking() {
-        let Job::Render { page, width } = job else {
-            continue;
+    let mut texts: Vec<Option<Vec<pdf_text::Run>>> = vec![None; pages.len()];
+    // The search under way: its query, generation, next page, hits and text read so far.
+    let mut search: Option<(String, u64, usize, Hits, usize)> = None;
+    loop {
+        let job = if search.is_some() {
+            match jobs.try_recv() {
+                Ok(job) => Some(job),
+                Err(async_channel::TryRecvError::Empty) => None,
+                Err(async_channel::TryRecvError::Closed) => return,
+            }
+        } else {
+            match jobs.recv_blocking() {
+                Ok(job) => Some(job),
+                Err(_) => return,
+            }
+        };
+        let (page, width) = match job {
+            Some(Job::Render { page, width }) => (page, width),
+            Some(Job::Find { query, generation }) => {
+                search = (!query.trim().is_empty()).then(|| (query, generation, 0, Vec::new(), 0));
+                continue;
+            }
+            Some(Job::Open(_)) => continue,
+            None => {
+                let Some((query, generation, next, hits, size)) = search.as_mut() else {
+                    continue;
+                };
+                let generation = *generation;
+                let (Some(source), Some(slot)) = (pages.get(*next), texts.get_mut(*next)) else {
+                    let _ = events.send_blocking(Event::Found {
+                        generation,
+                        hits: std::mem::take(hits),
+                        done: true,
+                    });
+                    search = None;
+                    continue;
+                };
+                let runs = slot.get_or_insert_with(|| pdf_text::page_runs(source));
+                let text: String = runs.iter().map(|run| run.text.as_str()).collect();
+                *size += text.len();
+                if *size > MAX_FIND_TEXT {
+                    let _ = events.send_blocking(Event::FindFailed {
+                        generation,
+                        message: "This PDF has too much text to search. Save it to search in another app."
+                            .into(),
+                    });
+                    search = None;
+                    continue;
+                }
+                if pdf_text::includes(&text, query) {
+                    let strings: Vec<&str> = runs.iter().map(|run| run.text.as_str()).collect();
+                    let marked = pdf_text::match_runs(&strings, query);
+                    let boxes = runs
+                        .iter()
+                        .zip(marked)
+                        .filter_map(|(run, hit)| hit.then_some(run.bounds))
+                        .collect();
+                    hits.push((*next, boxes));
+                    if hits.len() == 1 {
+                        let _ = events.send_blocking(Event::Found {
+                            generation,
+                            hits: hits.clone(),
+                            done: false,
+                        });
+                    }
+                }
+                *next += 1;
+                continue;
+            }
         };
         let (Some(source), Some((points, _))) = (pages.get(page), sizes.get(page)) else {
             continue;
@@ -452,7 +700,12 @@ impl Render for PdfPreview {
         } else {
             0
         };
-        let bar = self.render_toolbar(current, scale, cx);
+        if f32::from(viewport.width) > 0.
+            && let Some(page) = self.jump.take()
+        {
+            self.show_page(page, cx);
+        }
+        let bar = self.render_toolbar(current, scale, window, cx);
         let password = matches!(self.status, Status::Password { .. })
             .then(|| self.password_input(window, cx));
         let watch = {
@@ -500,6 +753,27 @@ impl Render for PdfPreview {
                     .map(|&index| {
                         let (w, h) = self.pages[index];
                         let height = width * h / w.max(1.);
+                        let marks: Vec<AnyElement> = self
+                            .find
+                            .hits
+                            .iter()
+                            .find(|(page, _)| *page == index)
+                            .map(|(_, boxes)| {
+                                boxes
+                                    .iter()
+                                    .map(|[x0, y0, x1, y1]| {
+                                        div()
+                                            .absolute()
+                                            .left(px(x0 * width))
+                                            .top(px(y0 * height))
+                                            .w(px((x1 - x0) * width))
+                                            .h(px((y1 - y0) * height))
+                                            .bg(rgba(0xffc80066))
+                                            .into_any_element()
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
                         div()
                             .absolute()
                             .top(px(offsets[index]))
@@ -515,6 +789,7 @@ impl Render for PdfPreview {
                                         .object_fit(ObjectFit::Fill),
                                 )
                             })
+                            .children(marks)
                             .into_any_element()
                     })
                     .collect();
@@ -522,6 +797,7 @@ impl Render for PdfPreview {
                 div()
                     .id("pdf-pages")
                     .debug_selector(|| "PDF pages".into())
+                    .track_focus(&self.focus)
                     .size_full()
                     .overflow_scroll()
                     .track_scroll(&self.scroll)
@@ -536,11 +812,21 @@ impl Render for PdfPreview {
                     .into_any_element()
             }
         };
+        let find = self.find.input.as_ref().map(|(input, _)| input.clone());
         v_flex()
             .size_full()
             .min_h_0()
             .min_w_0()
             .tw_xs()
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                let keys = &event.keystroke;
+                if keys.modifiers.secondary(cx) && keys.key == "f"
+                    && let Some(input) = &find
+                {
+                    cx.stop_propagation();
+                    input.update(cx, |state, cx| state.focus(window, cx));
+                }
+            })
             .child(bar)
             .child(
                 div()

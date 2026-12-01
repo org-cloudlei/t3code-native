@@ -27,6 +27,9 @@ pub struct Place {
     pub thread_id: Option<String>,
     /// The thread's workspace (`cwd`).
     pub cwd: Option<String>,
+    /// Where relative pictures resolve (`imageBaseDir`), when not the workspace: a Markdown
+    /// file's own folder.
+    pub image_base: Option<String>,
 }
 
 impl Place {
@@ -44,6 +47,7 @@ impl Place {
         Self {
             thread_id: Some(thread_id.to_owned()),
             cwd: cwd.filter(|cwd| !cwd.is_empty()),
+            image_base: None,
         }
     }
 
@@ -99,7 +103,14 @@ pub fn image_source(src: &str, place: &Place) -> Option<Source> {
         return None;
     }
     let relative = !target.starts_with('/') && !windows_absolute(&target);
-    let path = place.absolute(&target)?;
+    let path = match &place.image_base {
+        Some(base) if relative => Place {
+            cwd: Some(base.clone()),
+            ..place.clone()
+        }
+        .absolute(&target)?,
+        _ => place.absolute(&target)?,
+    };
     let mut resource = json!({"_tag": "media-file", "threadId": thread_id, "path": path});
     if relative {
         resource["hostOnly"] = json!(true);
@@ -239,7 +250,7 @@ pub(super) fn render(
         return fallback(kind, &alt, None, pal);
     };
     match kind {
-        MediaKind::Audio => audio(&alt, &media.src, &source, pal, cx),
+        MediaKind::Audio => audio(&alt, &media.src, &source, place, window, cx),
         MediaKind::Video => video(media, &source, pal, cx),
         MediaKind::Image => image(media, doc, place, source, pal, window, cx),
     }
@@ -380,8 +391,9 @@ fn video(media: &Media, source: &Source, pal: &Pal, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// An audio file, which this client offers to open rather than play.
-fn audio(alt: &str, src: &str, source: &Source, pal: &Pal, cx: &App) -> AnyElement {
+/// An audio file (`InlineAudioPreview`): a chip that plays it in place, and previews a workspace
+/// file in the panel.
+fn audio(alt: &str, src: &str, source: &Source, place: &Place, window: &mut Window, cx: &mut App) -> AnyElement {
     let name = src
         .split(['?', '#'])
         .next()
@@ -391,31 +403,21 @@ fn audio(alt: &str, src: &str, source: &Source, pal: &Pal, cx: &App) -> AnyEleme
         .filter(|n| !n.is_empty())
         .unwrap_or(if alt.is_empty() { "Audio" } else { alt })
         .to_owned();
-    let item = Item {
-        name: name.clone().into(),
-        kind: media::Kind::Video(Some(source.clone())),
-        vector: false,
-        snapshot: None,
-        original_url: match source {
-            Source::Url(url) if media::web_url(url) => Some(url.clone()),
-            _ => None,
-        },
+    let open: Option<media::audio_chip::OpenFile> = match source {
+        Source::Asset(_) => place.relative(src).map(|path| {
+            Rc::new(move |cx: &mut App| {
+                let stores = Stores::get(cx);
+                crate::ui::right_panel::open_file(&stores, &path, cx);
+            }) as media::audio_chip::OpenFile
+        }),
+        Source::Url(_) => None,
     };
-    h_flex()
-        .flex_none()
-        .max_w(px(MEDIA_MAX))
-        .rounded(px(8.))
-        .border_1()
-        .border_color(pal.border.opacity(0.4))
-        .bg(pal.muted_bg.opacity(0.4))
-        .px_2()
-        .py_1p5()
-        .gap_2()
-        .tw_xs()
-        .text_color(pal.muted)
-        .child(lucide(Lucide::AudioLines).size(px(14.)).flex_none())
-        .child(div().min_w_0().truncate().child(name))
-        .children(media::viewer::open_media_link(&item, cx))
+    div()
+        .min_w_0()
+        .max_w_full()
+        .flex()
+        .tw_sm()
+        .child(media::audio_chip::chip(&name, source.clone(), open, window, cx))
         .into_any_element()
 }
 
@@ -626,6 +628,7 @@ pub fn show_file_menu(url: &str, place: &Place, position: Point<Pixels>, window:
             let place = Place {
                 thread_id: action.thread_id.clone(),
                 cwd: action.cwd.clone(),
+                image_base: None,
             };
             run_file_choice(&action.choice, &target, &place, cx);
         });
@@ -707,6 +710,7 @@ mod tests {
         Place {
             thread_id: Some("t1".into()),
             cwd: Some("/work/app".into()),
+            image_base: None,
         }
     }
 

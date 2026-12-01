@@ -1,13 +1,15 @@
 //! The Files surface (`files/FileBrowserPanel.tsx`) and a file tab (`files/FilePreviewPanel.tsx`):
 //! the project's tree from `projects.listEntries`, path search through `projects.searchEntries`,
 //! and the file: an editor for a workspace text file (`EditableFileSurface`, saved as it is
-//! typed), a read-only view of a linked, read-only or larger-than-1 MB one, or the preview its
-//! kind has (`preview`). One view per workspace serves the explorer tab and every file tab, so
+//! typed), a read-only view of a linked, read-only or larger-than-1 MB one, the rendered view a
+//! Markdown, Mermaid, CSV, TSV or HTML file can toggle to, or the preview its kind has
+//! (`preview`). One view per workspace serves the explorer tab and every file tab, so
 //! the tree keeps its folders open and an unsaved edit outlives its tab.
 
 mod comments;
 
 use super::editor::{self, Next, Save};
+use super::preview::mode::{self as modes, Rendered};
 use super::preview::{self, Target};
 use crate::model::file_preview::{self as kinds, Kind};
 use crate::model::right_panel::Surface;
@@ -145,6 +147,9 @@ fn search_tree(matches: &[Entry]) -> (HashMap<String, Vec<Entry>>, HashSet<Strin
     (children, expanded)
 }
 
+/// `FULL_TEXT_MAX_BYTES`: larger Markdown shows only as source.
+const FULL_TEXT_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
 /// `LARGE_TEXT_MAX_BYTES`: a file past its first megabyte reads in full up to this.
 const LARGE_TEXT_MAX_BYTES: u64 = 256 * 1024 * 1024;
 
@@ -257,8 +262,18 @@ enum PreviewView {
     Image(Entity<preview::image::ImagePreview>),
     Pdf(Entity<preview::pdf::PdfPreview>),
     Document(Entity<preview::document::DocumentPreview>),
-    /// Video and audio, which this client opens outside the app.
-    Media(Kind),
+    Audio(Entity<preview::audio::AudioPreview>),
+    /// Video, which this client opens outside the app.
+    Video,
+}
+
+/// A text file shown rendered, for the text it was made from.
+#[derive(Clone)]
+enum RenderedView {
+    Markdown(Entity<preview::markdown::MarkdownPreview>),
+    Mermaid(Entity<preview::mermaid::MermaidPreview>),
+    Table(Entity<preview::table::TablePreview>),
+    Html(Entity<preview::html::HtmlPreview>),
 }
 
 /// A file's edits started or finished being written; the tab strip shows the dot.
@@ -303,6 +318,12 @@ pub struct FilesView {
     saves: HashMap<String, Save>,
     large: HashMap<String, (Large, Option<Task<()>>)>,
     previews: HashMap<String, PreviewView>,
+    /// Rendered views, with the mode and the text (by address) each was made for.
+    rendered: HashMap<String, (Rendered, usize, SharedString, RenderedView)>,
+    /// The active file tab's `revealLine` request, and the one a press on the rendered toggle
+    /// set aside (`handledReveal`): a pending reveal shows the source.
+    active_reveal: Option<(String, u32)>,
+    handled_reveal: Option<(String, u32)>,
     /// The file tab's `revealLine` request still to bring into view, and the last one handled.
     reveal: Option<(String, u32, u32)>,
     revealed: HashMap<String, u32>,
@@ -381,6 +402,9 @@ impl FilesView {
             saves: HashMap::new(),
             large: HashMap::new(),
             previews: HashMap::new(),
+            rendered: HashMap::new(),
+            active_reveal: None,
+            handled_reveal: None,
             reveal: None,
             revealed: HashMap::new(),
             outdated: HashSet::new(),
@@ -408,6 +432,14 @@ impl FilesView {
         });
         let selected = match &active {
             Some(Surface::File { relative_path, .. }) => Some(relative_path.clone()),
+            _ => None,
+        };
+        self.active_reveal = match &active {
+            Some(Surface::File {
+                relative_path,
+                reveal_line: Some(_),
+                reveal_request,
+            }) => Some((relative_path.clone(), *reveal_request)),
             _ => None,
         };
         // `revealLine`: a new request for the shown file brings its line into view.
@@ -448,6 +480,14 @@ impl FilesView {
             }
             cx.notify();
         }
+        let visible = self.visible();
+        for (path, (_, _, _, view)) in &self.rendered {
+            if let RenderedView::Html(page) = view
+                && (!visible || self.selected.as_ref() != Some(path))
+            {
+                page.read(cx).hide();
+            }
+        }
     }
 
     /// A Files or file tab is the open panel's active tab.
@@ -477,6 +517,7 @@ impl FilesView {
             .editors
             .keys()
             .chain(self.previews.keys())
+            .chain(self.rendered.keys())
             .chain(self.large.keys())
             .filter(|path| !open.contains(*path))
             .cloned()
@@ -485,6 +526,7 @@ impl FilesView {
             self.flush(&path, cx);
             self.editors.remove(&path);
             self.previews.remove(&path);
+            self.rendered.remove(&path);
             self.large.remove(&path);
             self.contents.remove(&path);
         }
@@ -720,6 +762,140 @@ impl FilesView {
         if self.selected.as_deref() == Some(path) {
             self.code_path = None;
             self.sync_code(cx);
+        }
+        cx.notify();
+    }
+
+    /// The file's rendered mode, and whether it shows rendered now (`rendered`): the preference,
+    /// unless a line still waits to be revealed in the source.
+    fn rendered_mode(&self, path: &str, cx: &App) -> Option<(Rendered, bool)> {
+        let mode = modes::rendered_mode(path).filter(|_| kinds::kind(path).reads_text())?;
+        let file = match self.contents.get(path) {
+            Some(Contents::Ready(file)) => Some(file.clone()),
+            _ => None,
+        };
+        // `markdownRenderable`.
+        if mode == Rendered::Markdown && file.as_ref().is_some_and(|f| f.byte_length > FULL_TEXT_MAX_BYTES) {
+            return None;
+        }
+        let reveal_handled = match &self.active_reveal {
+            Some((reveal_path, request)) if reveal_path == path => {
+                self.handled_reveal.as_ref() == Some(&(path.to_owned(), *request))
+            }
+            _ => true,
+        };
+        Some((mode, mode.preferred(cx) && reveal_handled))
+    }
+
+    fn toggle_rendered(&mut self, path: &str, cx: &mut Context<Self>) {
+        let Some((mode, rendered)) = self.rendered_mode(path, cx) else {
+            return;
+        };
+        let pressed = !rendered;
+        mode.set_preferred(pressed, cx);
+        self.handled_reveal = self
+            .active_reveal
+            .clone()
+            .filter(|(reveal_path, _)| pressed && reveal_path == path);
+        self.rendered.remove(path);
+        self.code_path = None;
+        self.sync_code(cx);
+        cx.notify();
+    }
+
+    /// The rendered view for the text the file shows, made again when that text changes.
+    fn rendered_view(
+        &mut self,
+        path: &str,
+        mode: Rendered,
+        file: &Rc<FileText>,
+        cx: &mut Context<Self>,
+    ) -> RenderedView {
+        let address = Rc::as_ptr(file) as usize;
+        if let Some((shown, at, text, view)) = self.rendered.get_mut(path)
+            && *shown == mode
+        {
+            if *at != address && *text != file.text {
+                // An edited Markdown file keeps its place; other views start again.
+                let RenderedView::Markdown(markdown) = view else {
+                    self.rendered.remove(path);
+                    return self.rendered_view(path, mode, file, cx);
+                };
+                let next = file.text.clone();
+                markdown.update(cx, |markdown, cx| markdown.set_text(next, cx));
+                *text = file.text.clone();
+            }
+            *at = address;
+            return view.clone();
+        }
+        let target = self.target(path, cx);
+        let view = match mode {
+            Rendered::Markdown => {
+                let parent = path.rfind(['/', '\\']).map(|at| &path[..at]);
+                let mut place = crate::ui::markdown::Place::of_thread(target.thread_id.as_deref(), cx);
+                place.cwd = Some(self.cwd.clone());
+                place.image_base = Some(match parent {
+                    Some(parent) if is_host_path(path) => parent.to_owned(),
+                    Some(parent) => std::path::Path::new(&self.cwd)
+                        .join(parent)
+                        .to_string_lossy()
+                        .into_owned(),
+                    None => self.cwd.clone(),
+                });
+                let id = format!("file-md:{}:{}", self.cwd, path);
+                let text = file.text.clone();
+                // `onTaskListChange`: only a file this tab may write takes the toggle.
+                let on_task: Option<preview::markdown::OnTask> = self.editable(path, file).then(|| {
+                    let view = cx.entity().downgrade();
+                    let path = path.to_owned();
+                    Rc::new(move |marker: usize, checked: bool, cx: &mut App| {
+                        let _ = view.update(cx, |this, cx| this.toggle_task(&path, marker, checked, cx));
+                    }) as preview::markdown::OnTask
+                });
+                RenderedView::Markdown(cx.new(|cx| {
+                    preview::markdown::MarkdownPreview::new(id, text, place, on_task, cx)
+                }))
+            }
+            Rendered::Mermaid => RenderedView::Mermaid(
+                cx.new(|_| preview::mermaid::MermaidPreview::new(file.text.to_string())),
+            ),
+            Rendered::Table(delimiter) => {
+                let text = file.text.clone();
+                RenderedView::Table(cx.new(|cx| {
+                    preview::table::TablePreview::new(path.to_owned(), text, delimiter, cx)
+                }))
+            }
+            Rendered::Html => {
+                RenderedView::Html(cx.new(|cx| preview::html::HtmlPreview::new(target, cx)))
+            }
+        };
+        self.rendered
+            .insert(path.to_owned(), (mode, address, file.text.clone(), view.clone()));
+        view
+    }
+
+    /// `RenderedMarkdownSurface`'s task toggle: the newest contents with the marker set,
+    /// shown at once and written through the file's save session.
+    fn toggle_task(&mut self, path: &str, marker: usize, checked: bool, cx: &mut Context<Self>) {
+        let current = match self.saves.get(path) {
+            Some(save) if save.pending() => save.latest.clone(),
+            _ => match self.contents.get(path) {
+                Some(Contents::Ready(file)) => file.text.to_string(),
+                _ => return,
+            },
+        };
+        let next = crate::ui::markdown::tasks::set_checked(&current, marker, checked);
+        if next == current {
+            return;
+        }
+        self.edited(path, next.clone(), cx);
+        let read_only = matches!(self.contents.get(path), Some(Contents::Ready(file)) if file.read_only);
+        let mut file = FileText::new(path, next, false, cx.theme().is_dark());
+        file.read_only = read_only;
+        self.contents.insert(path.to_owned(), Contents::Ready(Rc::new(file)));
+        // The source editor, made earlier, takes the toggled text when it next shows.
+        if self.editors.contains_key(path) {
+            self.outdated.insert(path.to_owned());
         }
         cx.notify();
     }
@@ -1425,8 +1601,9 @@ impl FilesView {
         let binary =
             matches!(self.contents.get(path), Some(Contents::Failed(f)) if f.binary);
         let truncated = ready.as_ref().is_some_and(|file| file.truncated);
+        let rendered = self.rendered_mode(path, cx).filter(|_| ready.is_some());
         // `showsRawText`, `copyableContents`, `showsLargeText`.
-        let raw = ready.is_some();
+        let raw = ready.is_some() && !rendered.is_some_and(|(_, shown)| shown);
         let copyable = ready
             .as_ref()
             .is_some_and(|file| !file.truncated && (!file.text.is_empty() || self.editors.contains_key(path)));
@@ -1459,6 +1636,16 @@ impl FilesView {
             .gap_2()
             .child(self.render_breadcrumbs(path, cx))
             .child(self.render_open_in(cx))
+            .when_some(rendered, |d, (mode, shown)| {
+                let toggled = path.to_owned();
+                d.child(
+                    action("file-rendered", mode.toggle_icon(shown), Some(shown), cx)
+                        .tooltip(tip(mode.toggle_label(shown)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_rendered(&toggled, cx);
+                        })),
+                )
+            })
             .when(raw, |d| {
                 d.child(
                     action("file-wrap", Lucide::TextWrap, Some(self.wrap), cx)
@@ -1646,16 +1833,12 @@ impl FilesView {
             .into_any_element()
     }
 
-    /// Video and audio, which this client opens in the system's player.
-    fn render_media(&self, path: &str, kind: Kind, cx: &mut Context<Self>) -> AnyElement {
+    /// Video, which this client opens in the system's player.
+    fn render_media(&self, path: &str, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let target = self.target(path, cx);
         let client = self.stores.client.clone();
-        let label = if kind == Kind::Video {
-            "Videos play outside this app."
-        } else {
-            "Audio plays outside this app."
-        };
+        let label = "Videos play outside this app.";
         v_flex()
             .size_full()
             .items_center()
@@ -1664,7 +1847,7 @@ impl FilesView {
             .px_6()
             .text_center()
             .child(
-                lucide(if kind == Kind::Video { Lucide::Video } else { Lucide::Music })
+                lucide(Lucide::Video)
                     .size(px(24.))
                     .text_color(theme.muted_foreground),
             )
@@ -1710,7 +1893,10 @@ impl FilesView {
                         )
                     })),
                     Kind::Pdf => PreviewView::Pdf(cx.new(|cx| preview::pdf::PdfPreview::new(target, cx))),
-                    Kind::Video | Kind::Audio => PreviewView::Media(kind),
+                    Kind::Audio => PreviewView::Audio(
+                        cx.new(|cx| preview::audio::AudioPreview::new(target, cx)),
+                    ),
+                    Kind::Video => PreviewView::Video,
                     _ => PreviewView::Document(cx.new(|cx| {
                         preview::document::DocumentPreview::new(target, kind, binary, cx)
                     })),
@@ -1720,7 +1906,8 @@ impl FilesView {
                 PreviewView::Image(view) => view.into_any_element(),
                 PreviewView::Pdf(view) => view.into_any_element(),
                 PreviewView::Document(view) => view.into_any_element(),
-                PreviewView::Media(kind) => self.render_media(path, kind, cx),
+                PreviewView::Audio(view) => view.into_any_element(),
+                PreviewView::Video => self.render_media(path, cx),
             };
         }
         let file = match self.contents.get(path) {
@@ -1731,6 +1918,32 @@ impl FilesView {
             }
             Some(Contents::Ready(file)) => file.clone(),
         };
+        if let Some((mode, true)) = self.rendered_mode(path, cx) {
+            let shown = match mode {
+                Rendered::Mermaid => file.clone(),
+                _ => self.shown_text(path).unwrap_or_else(|| file.clone()),
+            };
+            return match self.rendered_view(path, mode, &shown, cx) {
+                RenderedView::Markdown(view) => view.into_any_element(),
+                RenderedView::Table(view) => view.into_any_element(),
+                RenderedView::Html(view) => view.into_any_element(),
+                RenderedView::Mermaid(view) => v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .size_full()
+                    .when(file.truncated, |d| {
+                        d.child(preview::notice(
+                            format!(
+                                "Preview limited to the first 1 MB of a {} byte file.",
+                                kinds::group_digits(file.byte_length)
+                            ),
+                            cx,
+                        ))
+                    })
+                    .child(view)
+                    .into_any_element(),
+            };
+        }
         let reveal = self
             .reveal
             .clone()

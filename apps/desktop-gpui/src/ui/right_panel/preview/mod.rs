@@ -3,12 +3,29 @@
 //! kind has its viewer. `fileSurfaceChrome.tsx`'s loading, failure and notice states live here.
 
 pub mod archive;
+pub mod audio;
 pub mod document;
+pub mod epub;
 pub mod fetch;
 pub mod font;
+pub mod html;
 pub mod image;
+pub mod markdown;
+pub mod mermaid;
+pub mod mode;
 pub mod notebook;
+pub mod odf;
+pub mod odf_crypto;
+pub mod office;
+pub mod office_crypto;
+pub mod pages;
 pub mod pdf;
+pub mod pdf_text;
+pub mod rtf;
+pub mod sqlite;
+pub mod table;
+pub mod woff2;
+pub mod xml;
 
 use crate::theme;
 use crate::ui::widgets::{Typography, lucide, tip};
@@ -243,6 +260,46 @@ pub fn toolbar(cx: &App) -> Div {
         .border_color(cx.theme().border.opacity(0.6))
         .tw_xs()
         .text_color(cx.theme().muted_foreground)
+}
+
+/// A password prompt's field and its Enter subscription, made with the first prompt.
+pub type PasswordField = Option<(Entity<gpui_kit::component::input::InputState>, Subscription)>;
+
+/// The prompt's password field, made with the first prompt (it needs the window); Enter runs
+/// `unlock`.
+pub fn password_input<V: 'static>(
+    slot: &mut PasswordField,
+    unlock: fn(&mut V, &mut Window, &mut Context<V>),
+    window: &mut Window,
+    cx: &mut Context<V>,
+) -> Entity<gpui_kit::component::input::InputState> {
+    use gpui_kit::component::input::{InputEvent, InputState};
+    if let Some((input, _)) = slot {
+        return input.clone();
+    }
+    let input = cx.new(|cx| InputState::new(window, cx).masked(true));
+    let subscription = cx.subscribe_in(&input, window, move |this, _, event: &InputEvent, window, cx| {
+        if let InputEvent::PressEnter { .. } = event {
+            unlock(this, window, cx);
+        }
+    });
+    *slot = Some((input.clone(), subscription));
+    input
+}
+
+/// The typed password, taken out of the field.
+pub fn take_password(
+    slot: &PasswordField,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<String> {
+    let (input, _) = slot.as_ref()?;
+    let password = input.read(cx).value().to_string();
+    if password.is_empty() {
+        return None;
+    }
+    input.update(cx, |state, cx| state.set_value("", window, cx));
+    Some(password)
 }
 
 /// `FilePasswordPrompt`: what the file needs, a password field and Unlock.

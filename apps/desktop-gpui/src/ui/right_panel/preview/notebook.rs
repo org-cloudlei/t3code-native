@@ -1,6 +1,6 @@
 //! `NotebookPreview` and `openNotebook`: a Jupyter notebook's cells, markdown rendered, code
 //! highlighted in the notebook's language, and their saved outputs. Code is never run; HTML
-//! outputs show their plain-text form, as this client draws no HTML.
+//! outputs draw through the document pages' sanitized subset.
 
 use crate::model::file_preview::format_size;
 use crate::ui::markdown::syntax;
@@ -27,11 +27,23 @@ pub enum CellKind {
     Raw,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub enum Output {
     Text(String),
     /// A `data:` URL of a PNG, JPEG, GIF or WebP.
     Image(String),
+    /// `text/html`, parsed off the UI thread.
+    Html(std::sync::Arc<super::pages::Document>),
+}
+
+impl PartialEq for Output {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Output::Text(a), Output::Text(b)) | (Output::Image(a), Output::Image(b)) => a == b,
+            (Output::Html(a), Output::Html(b)) => a.text() == b.text(),
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -166,6 +178,15 @@ pub fn parse(bytes: &[u8]) -> Result<Notebook, &'static str> {
                 outputs.push(Output::Image(image));
                 continue;
             }
+            let html = text(data.and_then(|d| d.get("text/html")))?;
+            if !html.trim().is_empty() {
+                outputs.push(Output::Html(std::sync::Arc::new(super::pages::parse(&html))));
+                continue;
+            }
+            // Jupyter writes an empty or control-only `text/plain` beside the Markdown it renders.
+            let plain_blank = plain(&text(data.and_then(|d| d.get("text/plain")))?)
+                .trim()
+                .is_empty();
             let traceback = output.get("traceback").and_then(Value::as_array).map(|frames| {
                 let frames: Vec<String> = frames.iter().filter_map(Value::as_str).map(plain).collect();
                 let mut joined = String::new();
@@ -180,7 +201,7 @@ pub fn parse(bytes: &[u8]) -> Result<Notebook, &'static str> {
             let raw = text(
                 output
                     .get("text")
-                    .or_else(|| data.and_then(|d| d.get("text/plain")))
+                    .or_else(|| data.and_then(|d| d.get("text/plain")).filter(|_| !plain_blank))
                     .or_else(|| data.and_then(|d| d.get("text/markdown")))
                     .or(traceback.as_ref()),
             )?;
@@ -204,7 +225,7 @@ pub fn parse(bytes: &[u8]) -> Result<Notebook, &'static str> {
         }
         outputs.retain(|output| match output {
             Output::Text(text) => !text.trim().is_empty(),
-            Output::Image(_) => true,
+            Output::Image(_) | Output::Html(_) => true,
         });
         if outputs.len() > MAX_OUTPUTS {
             return Err("A notebook cell has too many outputs to preview.");
@@ -399,6 +420,9 @@ impl Render for NotebookPreview {
                                 }
                                 _ => div().h(px(80.)).into_any_element(),
                             }
+                        }
+                        Output::Html(document) => {
+                            super::pages::output(document, &super::pages::Look::new(1., cx))
                         }
                     };
                     div()
