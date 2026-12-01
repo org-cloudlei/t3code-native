@@ -428,11 +428,11 @@ impl SidebarView {
                 }
             }
             let empty = if self.searching {
-                Some("Searching thread messages…")
+                Some(t("Searching thread messages…"))
             } else if self.search_failed {
-                Some("Couldn't search thread messages")
+                Some(t("Couldn't search thread messages"))
             } else if threads.is_empty() {
-                Some("No threads found")
+                Some(t("No threads found"))
             } else {
                 None
             };
@@ -549,9 +549,9 @@ impl SidebarView {
                             ids.push(None);
                             let id = folder.project.id.clone();
                             let label = if show_more {
-                                format!("Show {} more", folder.hidden.len())
+                                show_count_more(folder.hidden.len())
                             } else {
-                                "Show less".to_owned()
+                                t("Show less")
                             };
                             let more = format!("{folder_row}:more");
                             self.tree.declare(
@@ -614,11 +614,11 @@ impl SidebarView {
         {
             let remaining = model.hidden_settled;
             let label = if self.loading_older {
-                "Loading".to_owned()
+                t("Loading")
             } else if remaining > 0 {
-                format!("Show {} more", remaining.min(SETTLED_PAGE))
+                show_count_more(remaining.min(SETTLED_PAGE))
             } else {
-                "Show more".to_owned()
+                t("Show more")
             };
             ids.push(None);
             self.tree.declare(
@@ -829,11 +829,12 @@ impl SidebarView {
         let dragging = from.is_some();
         match marker {
             Marker::PinnedHeader | Marker::PinnedDivider => {
-                let (label, section) = if marker == Marker::PinnedHeader {
-                    ("Pinned", Section::Pinned)
+                let section = if marker == Marker::PinnedHeader {
+                    Section::Pinned
                 } else {
-                    ("Active", Section::Active)
+                    Section::Active
                 };
+                let label = section.title();
                 let drop_target = target == Some(section);
                 let slot = div()
                     .relative()
@@ -887,7 +888,8 @@ impl SidebarView {
                             && target.is_some_and(|t| t != section))
                 });
                 let drop_target = target == Some(section);
-                let label = if section == Section::Active { "Active" } else { "Settled" };
+                let label = section.title();
+
                 div()
                     .relative()
                     .mx_0p5()
@@ -1034,7 +1036,8 @@ impl SidebarView {
                     14.,
                     cx,
                 )
-                .tooltip(tip(format!("New thread in {}", project.title)))
+                .tooltip(tip(t_text("New thread in {1}", &[&project.title], None)))
+
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.new_thread_in(&new_id, cx);
@@ -1174,3 +1177,11 @@ pub(super) struct DragLayout {
 }
 
 pub(super) type FrameCell = std::rc::Rc<RefCell<Frame>>;
+
+/// The reveal row under a folder or the settled shelf.
+fn show_count_more(count: usize) -> String {
+    t_with(
+        "{count, plural, one {Show {count} more} other {Show {count} more}}",
+        &[("count", &crate::i18n::number(count))],
+    )
+}

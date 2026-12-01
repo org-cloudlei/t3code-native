@@ -108,7 +108,7 @@ impl Toast {
     pub fn error_description(self, error: impl Into<String>) -> Self {
         let error = error.into();
         if error.trim().is_empty() {
-            self.description("An error occurred.")
+            self.description(crate::i18n::t("An error occurred."))
         } else {
             self.description(error)
         }

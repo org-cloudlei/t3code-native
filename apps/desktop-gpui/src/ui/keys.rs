@@ -3,6 +3,7 @@
 //! flags as key contexts, and labels read from the same rules so a custom binding changes them
 //! all. The rules and their GPUI translation live in [`crate::model::keybindings`].
 
+use crate::i18n::{t, t_text};
 use crate::model::keybindings::{self as kb, Gate, Rule, WhenContext};
 use crate::state::{Page, Route, Stores};
 use gpui_kit::*;
@@ -245,9 +246,9 @@ fn warn_invalid_config(message: String, cx: &mut App) {
     let stores = Stores::get(cx);
     let mut toast = crate::state::Toast::new(
         Some(crate::state::ToastKind::Warning),
-        "Invalid keybindings configuration",
+        t("Invalid keybindings configuration"),
     )
-    .action("Open keybindings.json", move |_, _, cx| {
+    .action(t_text("Open {1}", &["keybindings.json"], None), move |_, _, cx| {
         open_keybindings_file(&stores, cx)
     });
     toast.description = Some(message.into());
@@ -277,8 +278,8 @@ pub fn open_keybindings_file(stores: &Stores, cx: &mut App) {
     let last = stores.prefs.read(cx).prefs.last_editor.clone();
     let editor = super::details::preferred_editor(last.as_deref(), &available);
     let (Some(path), Some(editor)) = (path, editor) else {
-        let toast = crate::state::Toast::error("Unable to open keybindings file")
-            .error_description("The keybindings file was not opened.");
+        let toast = crate::state::Toast::error(t("Unable to open keybindings file"))
+            .error_description(t("The keybindings file was not opened."));
         stores.show_toast(toast, cx);
         return;
     };
@@ -291,10 +292,11 @@ pub fn open_keybindings_file(stores: &Stores, cx: &mut App) {
         let error = match reply.recv().await {
             Ok(Ok(_)) => return,
             Ok(Err(error)) => error,
-            Err(_) => "The keybindings file was not opened.".to_owned(),
+            Err(_) => t("The keybindings file was not opened."),
         };
         cx.update(|cx| {
-            let toast = crate::state::Toast::error("Unable to open keybindings file")
+            let toast = crate::state::Toast::error(t("Unable to open keybindings file"))
+
                 .error_description(error);
             stores.show_toast(toast, cx);
         });

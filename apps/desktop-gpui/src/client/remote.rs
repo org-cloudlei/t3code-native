@@ -37,13 +37,13 @@ struct Prepared {
 fn credential_missing(connection_id: &str) -> Failure {
     Failure::blocked(
         Reason::Authentication,
-        format!("Connection credential {connection_id} is unavailable."),
+        crate::i18n::t_with("Connection credential {connectionId} is unavailable.", &[("connectionId", connection_id)]),
     )
     .at(Hop::Device)
 }
 
 fn missing_key() -> Failure {
-    Failure::blocked(Reason::Configuration, "Could not load the environment authorization key.")
+    Failure::blocked(Reason::Configuration, crate::i18n::t("Could not load the environment authorization key."))
 }
 
 /// `checkRoute`: whether a direct address answers as this environment. The descriptor is

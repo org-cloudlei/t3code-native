@@ -9,6 +9,8 @@ use super::shell::Project;
 use super::keybindings::{self, Rule, WhenContext};
 use super::snooze::Preset;
 use super::{Section, Shell, ThreadShell, timestamp_ms};
+use crate::i18n::{number, t, t_ctx, t_with};
+use crate::i18n::{t_jsx, t_jsx_ctx};
 use crate::prefs::ThemePreference;
 use crate::theme::{Appearance, Card, Preview};
 use gpui_kit::assets::IconName as Lucide;
@@ -129,16 +131,16 @@ pub enum Pill {
 }
 
 impl Pill {
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            Pill::Approval => "Pending Approval",
-            Pill::Input => "Awaiting Input",
-            Pill::Guest => "Guest Request",
-            Pill::Working => "Working",
-            Pill::Connecting => "Connecting",
-            Pill::Waiting => "Waiting",
-            Pill::Failed => "Failed",
-            Pill::Completed => "Completed",
+            Pill::Approval => t("Pending Approval"),
+            Pill::Input => t("Awaiting Input"),
+            Pill::Guest => t("Guest Request"),
+            Pill::Working => t("Working"),
+            Pill::Connecting => t("Connecting"),
+            Pill::Waiting => t("Waiting"),
+            Pill::Failed => t("Failed"),
+            Pill::Completed => t("Completed"),
         }
     }
 
@@ -259,7 +261,7 @@ pub struct Item {
     pub secondary: bool,
     pub status: Option<Pill>,
     /// Muted text at the end of the title line, such as "Current".
-    pub trailing: Option<&'static str>,
+    pub trailing: Option<String>,
     /// A theme row's preview circles, after `trailing`.
     pub swatches: Vec<(Appearance, Preview)>,
     pub timestamp: Option<String>,
@@ -444,7 +446,9 @@ pub struct Catalog {
     pub new_thread_in: Option<Submenu>,
 }
 
-const LOCAL: &str = "Local";
+fn local() -> String {
+    t_ctx("Local", "machine location")
+}
 
 fn same_path(a: &str, b: &str) -> bool {
     let trim = |p: &str| p.trim_end_matches(['/', '\\']).to_owned();
@@ -461,11 +465,12 @@ pub fn relative_label(iso: &str, now: chrono::DateTime<chrono::Utc>) -> String {
         return String::new();
     };
     let seconds = (now.timestamp_millis() - at).max(0) / 1000;
+    let count = |n: i64| number(n);
     match seconds {
-        0..60 => "just now".into(),
-        60..3600 => format!("{}m ago", seconds / 60),
-        3600..86400 => format!("{}h ago", seconds / 3600),
-        _ => format!("{}d ago", seconds / 86400),
+        0..60 => t("just now"),
+        60..3600 => t_with("{count}m ago", &[("count", &count(seconds / 60))]),
+        3600..86400 => t_with("{count}h ago", &[("count", &count(seconds / 3600))]),
+        _ => t_with("{count}d ago", &[("count", &count(seconds / 86400))]),
     }
 }
 
@@ -694,7 +699,7 @@ fn reference_item(thread: &ThreadShell, environment_id: &str) -> Item {
     let item = match pull_request_url(thread) {
         Some(url) => Item::action(
             "action:copy-thread-reference",
-            "Copy PR link",
+            &t("Copy PR link"),
             Lucide::Link,
             action,
         )
@@ -702,7 +707,7 @@ fn reference_item(thread: &ThreadShell, environment_id: &str) -> Item {
         .describe(url),
         None => Item::action(
             "action:copy-thread-reference",
-            "Copy thread",
+            &t("Copy thread"),
             Lucide::Link,
             action,
         )
@@ -738,7 +743,7 @@ fn thread_item(thread: &ThreadShell, input: &Input, projects: &HashMap<&str, &Pr
     );
     item.description = Some(Description::Thread(ThreadLine {
         project: project_title,
-        environment: LOCAL.into(),
+        environment: local(),
         branch: thread.branch.clone().filter(|b| !b.trim().is_empty()),
         worktree: thread
             .worktree_path
@@ -866,7 +871,7 @@ fn snooze_items(thread_id: &str, presets: &[Preset], disabled: bool) -> Vec<Item
     items.push(
         Item::new(
             "thread-action:snooze:custom",
-            "Custom…",
+            t("Custom…"),
             Icon::None,
             Target::Run(unavailable("Custom snooze times are")),
         )
@@ -888,7 +893,7 @@ fn thread_actions(thread: &ThreadShell, project: Option<&Project>, input: &Input
     if let Some(branch) = thread.branch.as_deref().filter(|b| !b.is_empty()) {
         items.push(Item::action(
             &value("new-thread-on-branch"),
-            &format!("New thread on {branch}"),
+            &t_with("New thread on {branch}", &[("branch", branch)]),
             Lucide::MessageSquarePlus,
             unavailable("New threads on a chosen branch are"),
         ));
@@ -898,7 +903,7 @@ fn thread_actions(thread: &ThreadShell, project: Option<&Project>, input: &Input
         items.push(
             Item::action(
                 &value(if pinned { "unpin" } else { "pin" }),
-                if pinned { "Unpin thread" } else { "Pin thread" },
+                &if pinned { t("Unpin thread") } else { t("Pin thread") },
                 if pinned { Lucide::PinOff } else { Lucide::Pin },
                 op(if pinned {
                     ThreadOp::Unpin
@@ -912,10 +917,10 @@ fn thread_actions(thread: &ThreadShell, project: Option<&Project>, input: &Input
         items.push(
             Item::action(
                 &value(if settled { "unsettle" } else { "settle" }),
-                if settled {
-                    "Un-settle thread"
+                &if settled {
+                    t("Un-settle thread")
                 } else {
-                    "Settle thread"
+                    t("Settle thread")
                 },
                 Lucide::CircleCheck,
                 op(if settled {
@@ -929,7 +934,7 @@ fn thread_actions(thread: &ThreadShell, project: Option<&Project>, input: &Input
         if thread.section(now) == Section::Snoozed {
             items.push(Item::action(
                 &value("unsnooze"),
-                "Wake thread",
+                &t("Wake thread"),
                 Lucide::Clock,
                 op(ThreadOp::Unsnooze),
             ));
@@ -942,9 +947,9 @@ fn thread_actions(thread: &ThreadShell, project: Option<&Project>, input: &Input
             items.push(
                 Item::submenu(
                     &value("snooze"),
-                    "Snooze",
+                    &t_ctx("Snooze", "verb, snooze the thread"),
                     Lucide::Clock,
-                    "Snooze",
+                    &t_ctx("Snooze", "verb, snooze the thread"),
                     snooze_items(id, input.snooze_presets, blocked),
                 )
                 .disabled(blocked),
@@ -957,10 +962,10 @@ fn thread_actions(thread: &ThreadShell, project: Option<&Project>, input: &Input
         items.push(
             Item::action(
                 &value("regenerate-title"),
-                if regenerating {
-                    "Regenerating…"
+                &if regenerating {
+                    t("Regenerating…")
                 } else {
-                    "Regenerate title"
+                    t("Regenerate title")
                 },
                 Lucide::RefreshCw,
                 op(ThreadOp::RegenerateTitle),
@@ -971,7 +976,7 @@ fn thread_actions(thread: &ThreadShell, project: Option<&Project>, input: &Input
     if thread.latest_run_completed_at.is_some() && !running {
         items.push(Item::action(
             &value("mark-unread"),
-            "Mark unread",
+            &t("Mark unread"),
             Lucide::MailOpen,
             op(ThreadOp::MarkUnread),
         ));
@@ -980,19 +985,19 @@ fn thread_actions(thread: &ThreadShell, project: Option<&Project>, input: &Input
         let enabled = thread.auto_settle_disabled_at.is_none();
         items.push(Item::submenu(
             &value("auto-settle"),
-            "Auto-settle behavior",
+            &t("Auto-settle behavior"),
             Lucide::Timer,
-            "Auto-settle behavior",
+            &t("Auto-settle behavior"),
             vec![
                 Item::new(
                     value("auto-settle:enabled"),
-                    "Follow settings",
+                    t("Follow settings"),
                     Icon::None,
                     Target::Run(op(ThreadOp::AutoSettle(true))),
                 ),
                 Item::new(
                     value("auto-settle:disabled"),
-                    "Never",
+                    t_ctx("Never", "auto-settle never"),
                     Icon::None,
                     Target::Run(op(ThreadOp::AutoSettle(false))),
                 ),
@@ -1000,7 +1005,7 @@ fn thread_actions(thread: &ThreadShell, project: Option<&Project>, input: &Input
             .into_iter()
             .zip([enabled, !enabled])
             .map(|(item, checked)| Item {
-                trailing: checked.then_some("Current"),
+                trailing: checked.then(|| t_jsx("Current")),
                 ..item
             })
             .collect(),
@@ -1013,7 +1018,7 @@ fn thread_actions(thread: &ThreadShell, project: Option<&Project>, input: &Input
         .filter(|p| !p.is_empty());
     let mut copies = vec![Item::action(
         &value("copy-path"),
-        "Path",
+        &t_ctx("Path", "copy the file path"),
         Lucide::Folder,
         match path {
             Some(text) => Action::Copy { text, notice: None },
@@ -1023,7 +1028,7 @@ fn thread_actions(thread: &ThreadShell, project: Option<&Project>, input: &Input
     if let Some(branch) = thread.branch.clone().filter(|b| !b.is_empty()) {
         copies.push(Item::action(
             &value("copy-branch"),
-            "Branch",
+            &t_ctx("Branch", "copy the git branch name"),
             Lucide::GitBranch,
             Action::Copy {
                 text: branch,
@@ -1033,7 +1038,7 @@ fn thread_actions(thread: &ThreadShell, project: Option<&Project>, input: &Input
     }
     copies.push(Item::action(
         &value("copy-thread"),
-        "Thread",
+        &t_ctx("Thread", "copy the thread contents"),
         Lucide::MessageSquare,
         Action::Copy {
             text: hosted_thread_link(&env.id, id),
@@ -1042,7 +1047,7 @@ fn thread_actions(thread: &ThreadShell, project: Option<&Project>, input: &Input
     ));
     copies.push(Item::action(
         &value("copy-thread-id"),
-        "Thread ID",
+        &t("Thread ID"),
         Lucide::Hash,
         Action::Copy {
             text: id.to_owned(),
@@ -1051,15 +1056,15 @@ fn thread_actions(thread: &ThreadShell, project: Option<&Project>, input: &Input
     ));
     items.push(Item::submenu(
         &value("copy"),
-        "Copy",
+        &t_ctx("Copy", "submenu of things to copy"),
         Lucide::Copy,
-        "Copy",
+        &t_ctx("Copy", "submenu of things to copy"),
         copies,
     ));
     items.push(
         Item::action(
             &value("archive"),
-            "Archive thread",
+            &t("Archive thread"),
             Lucide::Archive,
             op(ThreadOp::Archive),
         )
@@ -1067,7 +1072,7 @@ fn thread_actions(thread: &ThreadShell, project: Option<&Project>, input: &Input
     );
     items.push(Item::action(
         &value("delete"),
-        "Delete",
+        &t_ctx("Delete", "verb, delete the thread"),
         Lucide::Trash,
         op(ThreadOp::Delete),
     ));
@@ -1102,38 +1107,36 @@ fn theme_items(input: &Input) -> [Item; 3] {
             .terms(&[&card.label, "theme", "appearance"]);
             Item {
                 description: half.map(|mode| {
-                    Description::Text(
-                        if mode == Appearance::Dark {
-                            "For dark mode"
-                        } else {
-                            "For light mode"
-                        }
-                        .to_owned(),
-                    )
+                    Description::Text(if mode == Appearance::Dark {
+                        t("For dark mode")
+                    } else {
+                        t("For light mode")
+                    })
                 }),
-                trailing: (card.id.as_deref() == input.current_theme).then_some("Current"),
+                trailing: (card.id.as_deref() == input.current_theme)
+                    .then(|| t_jsx_ctx("Current", "the theme or mode in use now")),
                 swatches: card.previews.clone(),
                 ..item
             }
         })
         .collect();
     let appearances = [
-        (ThemePreference::System, "System", Lucide::Monitor),
-        (ThemePreference::Light, "Light", Lucide::Sun),
-        (ThemePreference::Dark, "Dark", Lucide::Moon),
+        (ThemePreference::System, "System", t("System"), Lucide::Monitor),
+        (ThemePreference::Light, "Light", t("Light"), Lucide::Sun),
+        (ThemePreference::Dark, "Dark", t("Dark"), Lucide::Moon),
     ]
     .into_iter()
-    .map(|(mode, label, icon)| {
+    .map(|(mode, english, label, icon)| {
         let current = &mode == appearance;
         let item = Item::action(
-            &format!("appearance:{}", label.to_lowercase()),
-            label,
+            &format!("appearance:{}", english.to_lowercase()),
+            &label,
             icon,
             Action::Appearance(mode),
         )
-        .terms(&[label, "appearance", "mode"]);
+        .terms(&[&label, english, "appearance", "mode"]);
         Item {
-            trailing: current.then_some("Current"),
+            trailing: current.then(|| t_jsx_ctx("Current", "the theme or mode in use now")),
             ..item
         }
     })
@@ -1141,18 +1144,18 @@ fn theme_items(input: &Input) -> [Item; 3] {
     [
         Item::submenu(
             "action:change-theme",
-            "Change theme",
+            &t("Change theme"),
             Lucide::Palette,
-            "Change theme",
+            &t("Change theme"),
             themes,
         )
         .terms(&["change theme", "appearance", "colors", "palette"])
         .shortcut(Shortcut::ThemeSelect),
         Item::submenu(
             "action:change-appearance",
-            "Change appearance",
+            &t("Change appearance"),
             Lucide::Monitor,
-            "Change appearance",
+            &t("Change appearance"),
             appearances,
         )
         .terms(&[
@@ -1166,7 +1169,7 @@ fn theme_items(input: &Input) -> [Item; 3] {
         .shortcut(Shortcut::AppearanceCycle),
         Item::action(
             "action:theme-editor",
-            "Toggle theme editor",
+            &t("Toggle theme editor"),
             Lucide::Palette,
             Action::ThemeEditor,
         )
@@ -1205,10 +1208,10 @@ pub fn build(input: &Input) -> Catalog {
                 Icon::Project(project.title.clone()),
                 Target::Run(Action::NewThread(Some(project.id.clone()))),
             )
-            .terms(&[&project.title, &project.workspace_root, LOCAL]);
+            .terms(&[&project.title, &project.workspace_root, &local()]);
             item.description = Some(Description::Project {
                 current: Some(project.id.as_str()) == contextual_id,
-                location: LOCAL.into(),
+                location: local(),
                 root: project.workspace_root.clone(),
             });
             item.pin = project_pin(project, env);
@@ -1232,7 +1235,7 @@ pub fn build(input: &Input) -> Catalog {
             Rc::new(
                 Item::action(
                     NO_PROJECT,
-                    "No project",
+                    &t("No project"),
                     Lucide::MessageSquareDashed,
                     Action::NewThreadWithoutProject,
                 )
@@ -1243,7 +1246,7 @@ pub fn build(input: &Input) -> Catalog {
     }
     let add_project = Item::action(
         ADD_PROJECT,
-        "Add project",
+        &t("Add project"),
         Lucide::FolderPlus,
         Action::AddProject,
     )
@@ -1270,7 +1273,7 @@ pub fn build(input: &Input) -> Catalog {
         icon: Lucide::SquarePen,
         groups: vec![group(
             NEW_THREAD_IN,
-            "Projects",
+            &t("Projects"),
             if new_thread_in.is_empty() {
                 vec![Rc::new(add_project.clone())]
             } else {
@@ -1289,7 +1292,7 @@ pub fn build(input: &Input) -> Catalog {
         if let Some(title) = title {
             let mut item = Item::action(
                 "action:new-thread",
-                &format!("New thread in {title}"),
+                &t_with("New thread in {project}", &[("project", &title)]),
                 Lucide::SquarePen,
                 Action::NewThread(contextual_id.map(str::to_owned)),
             )
@@ -1301,7 +1304,7 @@ pub fn build(input: &Input) -> Catalog {
         actions.push(
             Item::new(
                 "action:new-thread-in",
-                "New thread in...",
+                t("New thread in..."),
                 Icon::Lucide(Lucide::SquarePen),
                 Target::Submenu(new_thread_in_view.clone()),
             )
@@ -1312,7 +1315,7 @@ pub fn build(input: &Input) -> Catalog {
         actions.push(
             Item::action(
                 "action:new-thread-without-project",
-                "New thread without a project",
+                &t("New thread without a project"),
                 Lucide::MessageSquareDashed,
                 Action::NewThreadWithoutProject,
             )
@@ -1330,14 +1333,14 @@ pub fn build(input: &Input) -> Catalog {
         actions.push(
             Item::action(
                 "action:triage",
-                "Triage an issue",
+                &t("Triage an issue"),
                 Lucide::Bug,
                 unavailable("Triage is"),
             )
             .terms(&[
                 "triage", "bug", "issue", "report", "broken", "debug", "help", "support",
             ])
-            .describe("An agent investigates a T3 Code problem and helps file an issue"),
+            .describe(t("An agent investigates a T3 Code problem and helps file an issue")),
         );
     }
     if let Some(thread) = active {
@@ -1345,7 +1348,7 @@ pub fn build(input: &Input) -> Catalog {
             actions.push(
                 Item::action(
                     "find-current-thread",
-                    "Find in current thread",
+                    &t("Find in current thread"),
                     Lucide::TextSearch,
                     Action::FindInThread,
                 )
@@ -1358,7 +1361,7 @@ pub fn build(input: &Input) -> Catalog {
             actions.push(
                 Item::action(
                     "action:link-pull-request",
-                    "Link pull request to thread",
+                    &t("Link pull request to thread"),
                     Lucide::Link2,
                     unavailable("Linking pull requests is"),
                 )
@@ -1369,7 +1372,7 @@ pub fn build(input: &Input) -> Catalog {
             actions.push(
                 Item::action(
                     "action:open-thread-pull-requests",
-                    "Show linked items",
+                    &t("Show linked items"),
                     Lucide::Link2,
                     unavailable("The linked items panel is"),
                 )
@@ -1380,7 +1383,7 @@ pub fn build(input: &Input) -> Catalog {
         actions.push(
             Item::action(
                 "action:restart-agent-session",
-                "Restart agent session",
+                &t("Restart agent session"),
                 Lucide::RotateCcw,
                 unavailable("Restarting the agent session is"),
             )
@@ -1394,7 +1397,7 @@ pub fn build(input: &Input) -> Catalog {
     actions.push(
         Item::action(
             "action:open-file-picker",
-            "Go to file",
+            &t("Go to file"),
             Lucide::FileSearch,
             Action::FilePicker,
         )
@@ -1410,7 +1413,7 @@ pub fn build(input: &Input) -> Catalog {
     actions.push(
         Item::action(
             "action:search-project-contents",
-            "Search project contents",
+            &t("Search project contents"),
             Lucide::TextSearch,
             Action::ProjectSearch,
         )
@@ -1427,7 +1430,7 @@ pub fn build(input: &Input) -> Catalog {
         actions.push(
             Item::action(
                 "action:new-project",
-                "New project",
+                &t("New project"),
                 Lucide::FolderGit2,
                 unavailable("Creating a new project is"),
             )
@@ -1447,7 +1450,7 @@ pub fn build(input: &Input) -> Catalog {
         actions.push(
             Item::action(
                 "action:pull-requests",
-                "Open pull requests",
+                &t("Open pull requests"),
                 Lucide::GitPullRequestArrow,
                 Action::PullRequests,
             )
@@ -1470,7 +1473,7 @@ pub fn build(input: &Input) -> Catalog {
         actions.push(
             Item::action(
                 "action:issues",
-                "Open issues",
+                &t("Open issues"),
                 Lucide::CircleDot,
                 Action::Issues,
             )
@@ -1480,7 +1483,7 @@ pub fn build(input: &Input) -> Catalog {
     actions.push(
         Item::action(
             "action:use-in-another-app",
-            "Use T3 Code in another app (MCP)",
+            &t("Use T3 Code in another app (MCP)"),
             Lucide::Plug,
             unavailable("Connecting another app is"),
         )
@@ -1503,7 +1506,7 @@ pub fn build(input: &Input) -> Catalog {
         actions.push(
             Item::action(
                 "action:workflows",
-                "Open workflows",
+                &t("Open workflows"),
                 Lucide::Workflow,
                 Action::Workflows,
             )
@@ -1520,7 +1523,7 @@ pub fn build(input: &Input) -> Catalog {
     actions.push(
         Item::action(
             "action:usage",
-            "Open usage",
+            &t("Open usage"),
             Lucide::ChartNoAxesColumn,
             Action::Usage,
         )
@@ -1537,28 +1540,28 @@ pub fn build(input: &Input) -> Catalog {
         .shortcut(Shortcut::Usage),
     );
     for (direction, title, shortcut) in [
-        ("1", "Focus Next Workspace Area", Shortcut::FocusNext),
+        ("1", t("Focus Next Workspace Area"), Shortcut::FocusNext),
         (
             "-1",
-            "Focus Previous Workspace Area",
+            t("Focus Previous Workspace Area"),
             Shortcut::FocusPrevious,
         ),
     ] {
         actions.push(
             Item::action(
                 &format!("action:workspace-focus:{direction}"),
-                title,
+                &title,
                 Lucide::Monitor,
                 unavailable("Workspace area focus is"),
             )
-            .terms(&[title, "accessibility", "navigation", "focus", "F6"])
+            .terms(&[&title, "accessibility", "navigation", "focus", "F6"])
             .shortcut(shortcut),
         );
     }
     actions.push(
         Item::action(
             "action:settings",
-            "Open settings",
+            &t("Open settings"),
             Lucide::Settings,
             Action::Settings,
         )
@@ -1571,10 +1574,10 @@ pub fn build(input: &Input) -> Catalog {
         actions.push(
             Item::action(
                 "action:project-pin",
-                if pinned {
-                    "Unpin project"
+                &if pinned {
+                    t("Unpin project")
                 } else {
-                    "Pin project"
+                    t("Pin project")
                 },
                 if pinned { Lucide::PinOff } else { Lucide::Pin },
                 Action::ProjectPin(project.id.clone(), !pinned),
@@ -1587,7 +1590,7 @@ pub fn build(input: &Input) -> Catalog {
         actions.push(
             Item::action(
                 "action:project-settings",
-                "Project settings",
+                &t("Project settings"),
                 Lucide::Folder,
                 unavailable("Project settings are"),
             )
@@ -1636,11 +1639,11 @@ pub fn build(input: &Input) -> Catalog {
                 &project.workspace_root,
                 &project.title,
                 &project.workspace_root,
-                LOCAL,
+                &local(),
             ]);
             item.description = Some(Description::Project {
                 current: false,
-                location: LOCAL.into(),
+                location: local(),
                 root: project.workspace_root.clone(),
             });
             item.pin = project_pin(project, env);
@@ -1662,12 +1665,13 @@ impl Catalog {
     pub fn root_groups(&self) -> Vec<Group> {
         let mut groups = Vec::new();
         if !self.actions.is_empty() {
-            groups.push(group("actions", "Actions", self.actions.clone()));
+            groups.push(group("actions", &t("Actions"), self.actions.clone()));
         }
         if !self.recent.is_empty() {
             groups.push(group(
                 "recent-threads",
-                "Recent Threads",
+                &t("Recent Threads"),
+
                 self.recent.clone(),
             ));
         }
@@ -1892,16 +1896,16 @@ fn filter_groups(input: &Search, active: &[Group], in_submenu: bool) -> Vec<Grou
     if everything {
         let nested = input.catalog.nested_items(&normalized);
         for (value, label, items) in [
-            ("nested-search", "Suggestions", nested),
-            ("threads-search", "Threads", input.catalog.threads.clone()),
+            ("nested-search", t("Suggestions"), nested),
+            ("threads-search", t("Threads"), input.catalog.threads.clone()),
             (
                 "projects-search",
-                "Projects",
+                t("Projects"),
                 input.catalog.projects.clone(),
             ),
         ] {
             if !items.is_empty() {
-                searchable.push(group(value, label, items));
+                searchable.push(group(value, &label, items));
             }
         }
     }
@@ -1954,7 +1958,8 @@ fn filter_groups(input: &Search, active: &[Group], in_submenu: bool) -> Vec<Grou
             .cloned()
             .collect();
         if !messages.is_empty() {
-            groups.push(group("threads-messages", "In messages", messages));
+            groups.push(group("threads-messages", &t("In messages"), messages));
+
         }
     }
     groups
@@ -2211,7 +2216,7 @@ mod tests {
                 "theme:palette:dusk"
             ]
         );
-        let current: Vec<_> = rows.iter().map(|r| r.trailing).collect();
+        let current: Vec<_> = rows.iter().map(|r| r.trailing.as_deref()).collect();
         assert_eq!(current, [None, Some("Current"), None]);
         assert_eq!(rows[0].swatches.len(), 2);
         assert_eq!(

@@ -209,7 +209,9 @@ impl Stores {
             let config = store.configs.get(&env).map(|c| &c.read(cx).config);
             let environment = config.and_then(|c| c.raw.get("environment").cloned());
             views.push(EnvironmentView {
-                label: config.map(ServerConfig::environment_label).unwrap_or_else(|| "Local".into()),
+                label: config
+                    .map(ServerConfig::environment_label)
+                    .unwrap_or_else(|| crate::i18n::t_ctx("Local", "machine location")),
                 machine: super::machine_kind(environment.as_ref(), config.map(|c| &c.settings)),
                 environment,
                 saved: None,

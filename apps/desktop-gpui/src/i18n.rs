@@ -152,20 +152,44 @@ fn gt_hash(source: &str, context: Option<&str>, data_format: &str) -> String {
 }
 
 fn lookup(source: &str, context: Option<&str>) -> String {
-    debug_missing(source, context);
+    lookup_as(source, context, "ICU")
+}
+
+/// `data_format`: `ICU` for `msg`/`gt` strings, `JSX` for a plain-text `<T>` message.
+fn lookup_as(source: &str, context: Option<&str>, data_format: &str) -> String {
+    debug_missing(source, context, data_format);
     read(|active| match active {
         Some(active) if active.locale != "en" => active
             .messages
-            .get(&gt_hash(source, context, "ICU"))
-            .and_then(Value::as_str)
-            .map_or_else(|| source.to_owned(), str::to_owned),
+            .get(&gt_hash(source, context, data_format))
+            .and_then(plain_text)
+            .unwrap_or_else(|| source.to_owned()),
         _ => source.to_owned(),
     })
+}
+
+/// A message's text: a string, or a `<T>` message's strings when it holds nothing else.
+fn plain_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(items) => items.iter().map(plain_text).collect(),
+        _ => None,
+    }
 }
 
 /// The active locale's text for an English source message, or the source itself.
 pub fn t(source: &str) -> String {
     unescape(&lookup(source, None))
+}
+
+/// A plain-text `<T>` message (`<T>No projects yet</T>`), which gt keys as JSX.
+pub fn t_jsx(source: &str) -> String {
+    lookup_as(source, None, "JSX")
+}
+
+/// [`t_jsx`] for `<T context="…">`.
+pub fn t_jsx_ctx(source: &str, context: &str) -> String {
+    lookup_as(source, Some(context), "JSX")
 }
 
 /// [`t`] for a message the web gives a `$context`, which tells same-worded messages apart.
@@ -185,7 +209,7 @@ pub fn t_ctx_with(source: &str, context: &str, args: &[(&str, &str)]) -> String 
 
 /// `T3_DEBUG_I18N=1` lists every source that is not in the English catalog, once each, so a
 /// typo'd call site shows instead of silently staying English.
-fn debug_missing(source: &str, context: Option<&str>) {
+fn debug_missing(source: &str, context: Option<&str>, data_format: &str) {
     static KNOWN: OnceLock<Option<std::collections::HashSet<String>>> = OnceLock::new();
     static SEEN: RwLock<Option<std::collections::HashSet<String>>> = RwLock::new(None);
     let Some(known) = KNOWN.get_or_init(|| {
@@ -193,12 +217,13 @@ fn debug_missing(source: &str, context: Option<&str>) {
     }) else {
         return;
     };
-    if known.contains(&gt_hash(source, context, "ICU")) {
+    if known.contains(&gt_hash(source, context, data_format)) {
         return;
     }
     let mut seen = SEEN.write().unwrap_or_else(|e| e.into_inner());
-    if seen.get_or_insert_with(Default::default).insert(format!("{context:?}{source}")) {
-        eprintln!("i18n missing: {source:?}{}", context.map(|c| format!(" ({c})")).unwrap_or_default());
+    if seen.get_or_insert_with(Default::default).insert(format!("{data_format}{context:?}{source}")) {
+        let context = context.map(|c| format!(" ({c})")).unwrap_or_default();
+        eprintln!("i18n missing ({data_format}): {source:?}{context}");
     }
 }
 

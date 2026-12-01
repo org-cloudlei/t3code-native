@@ -170,7 +170,7 @@ impl SidebarView {
             .thread(&drag.key)
             .map(|t| t.title.trim().to_owned())
             .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| "Thread".to_owned());
+            .unwrap_or_else(|| crate::i18n::t("Thread"));
         self.drag = Some(Drag {
             key: drag.key.clone(),
             origin,

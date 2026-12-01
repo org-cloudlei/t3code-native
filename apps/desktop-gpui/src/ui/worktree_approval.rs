@@ -4,6 +4,8 @@
 //! for approval. They run on the environment's machine with the user's permissions, outside any
 //! agent sandbox, so a changed text asks again.
 
+use crate::i18n::{t, t_text};
+use crate::i18n::t_jsx;
 use crate::state::Stores;
 use crate::ui::details::overlay;
 use crate::ui::dialog::{self, Variant};
@@ -23,7 +25,7 @@ pub enum Outcome {
 
 type Done = Rc<RefCell<Option<Box<dyn FnOnce(Outcome, &mut Window, &mut App)>>>>;
 
-/// `WORKTREE_LAYOUT_COMMAND_LABELS`.
+/// `WORKTREE_LAYOUT_COMMAND_LABELS`, as English catalog sources.
 pub fn command_label(kind: &str) -> &'static str {
     match kind {
         "remove" => "Runs when a thread's worktree is removed",
@@ -137,7 +139,7 @@ impl ApprovalView {
                 let outcome = match result {
                     Ok(Ok(_)) => Outcome::Proceed,
                     Ok(Err(error)) => Outcome::Blocked(crate::model::vcs::error_message(&error)),
-                    Err(_) => Outcome::Blocked("Could not approve the worktree commands.".into()),
+                    Err(_) => Outcome::Blocked(t("Could not approve the worktree layout command.")),
                 };
                 finish(&done, outcome, window, cx);
             });
@@ -149,9 +151,10 @@ impl ApprovalView {
 impl Render for ApprovalView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let description = format!(
-            "{} sets up worktree threads with its own commands from t3.json. They run on this environment's machine with your permissions, outside any agent sandbox. You are asked again whenever their text changes.",
-            self.title
+        let description = t_text(
+            "{1} sets up worktree threads with its own commands from <code>t3.json</code>. They run on this environment's machine with your permissions, outside any agent sandbox. You are asked again whenever their text changes.",
+            &[&self.title],
+            None,
         );
         let commands = self.commands.iter().map(|command| {
             let kind = command.get("kind").and_then(Value::as_str).unwrap_or_default();
@@ -167,7 +170,8 @@ impl Render for ApprovalView {
                     div()
                         .tw_xs()
                         .text_color(theme.muted_foreground)
-                        .child(command_label(kind)),
+                        .child(t(command_label(kind))),
+
                 )
                 .child(
                     div()
@@ -199,7 +203,7 @@ impl Render for ApprovalView {
                 dialog::popup("layout-approval-popup", 672., cx)
                     .child(
                         dialog::header(
-                            "Let this project run its worktree commands?",
+                            t_jsx("Let this project run its worktree commands?"),
                             Some(description.into()),
                             cx,
                         )
@@ -208,14 +212,15 @@ impl Render for ApprovalView {
                     .child(
                         dialog::footer(cx)
                             .child(
-                                dialog::button("layout-approval-cancel", None, "Cancel", Variant::Outline, cx)
+                                dialog::button("layout-approval-cancel", None, t_jsx("Cancel"), Variant::Outline, cx)
                                     .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))),
                             )
                             .child(
                                 dialog::button_with(
                                     "layout-approval-approve",
                                     None,
-                                    "Approve and continue",
+                                    t_jsx("Approve and continue"),
+
                                     Variant::Primary,
                                     !approving,
                                     cx,

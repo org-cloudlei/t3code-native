@@ -2,6 +2,7 @@
 //! `packages/client-runtime/src/hostPressureDismissals.ts`.
 
 use serde::{Deserialize, Serialize};
+use crate::i18n::{t, t_with};
 use serde_json::Value;
 
 pub const KINDS: [&str; 4] = ["memory", "disk", "cpu", "io"];
@@ -107,25 +108,25 @@ pub fn hide(
 /// `kindTitle`.
 pub fn title(kind: &str, name: &str) -> String {
     match kind {
-        "memory" => format!("Memory is slowing agents on {name}"),
-        "disk" => format!("{name} is almost out of disk space"),
-        _ => format!("{name} is overloaded"),
+        "memory" => t_with("Memory is slowing agents on {name}", &[("name", name)]),
+        "disk" => t_with("{name} is almost out of disk space", &[("name", name)]),
+        _ => t_with("{name} is overloaded", &[("name", name)]),
     }
 }
 
 /// `kindExplanation`.
 pub fn explanation(kind: &str, pressure: &Value) -> String {
     match kind {
-        "memory" => "Agents keep waiting while the system frees up memory, so they may stop responding. Stopping the largest agent helps the rest.".into(),
+        "memory" => t("Agents keep waiting while the system frees up memory, so they may stop responding. Stopping the largest agent helps the rest."),
         "disk" => match pressure.get("diskFreeBytes").and_then(Value::as_u64) {
-            Some(free) => format!(
-                "{} left where T3 Code keeps its data and worktrees. Agents fail once it is full. Remove worktrees you no longer need.",
-                format_bytes(free)
+            Some(free) => t_with(
+                "{free} left where T3 Code keeps its data and worktrees. Agents fail once it is full. Remove worktrees you no longer need.",
+                &[("free", &format_bytes(free))],
             ),
-            None => "Agents fail once the disk is full. Remove worktrees you no longer need.".into(),
+            None => t("Agents fail once the disk is full. Remove worktrees you no longer need."),
         },
-        "cpu" => "Work waits for a free CPU most of the time, so agents and builds run slowly.".into(),
-        _ => "Work waits on disk reads and writes most of the time, so agents run slowly.".into(),
+        "cpu" => t("Work waits for a free CPU most of the time, so agents and builds run slowly."),
+        _ => t("Work waits on disk reads and writes most of the time, so agents run slowly."),
     }
 }
 
@@ -154,14 +155,11 @@ pub fn ranked_by_cpu(pressure: &Value) -> bool {
 /// `hostPressureAgentUsage`.
 pub fn agent_usage(agent: &Value, by_cpu: bool) -> String {
     match agent.get("cpuCores").and_then(Value::as_f64) {
-        Some(cores) if by_cpu => {
-            let count = format_number(cores);
-            if cores == 1. {
-                format!("{count} core")
-            } else {
-                format!("{count} cores")
-            }
-        }
+        Some(cores) if by_cpu => t_with(
+            "{count, plural, one {{count} core} other {{count} cores}}",
+            &[("count", &crate::i18n::number(format_number(cores)))],
+        ),
+
         _ => format_bytes(agent.get("memoryBytes").and_then(Value::as_u64).unwrap_or(0)),
     }
 }

@@ -689,7 +689,7 @@ impl ToastStack {
                         .copied
                         .as_ref()
                         .is_some_and(|(copied, _)| *copied == id);
-                    let label = if copied { "Copied error" } else { "Copy error" };
+                    let label = if copied { crate::i18n::t("Copied error") } else { crate::i18n::t("Copy error") };
                     let muted = theme.muted_foreground;
                     div()
                         .id(SharedString::from(format!("toast-copy-{id}")))

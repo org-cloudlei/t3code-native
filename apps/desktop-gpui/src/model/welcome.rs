@@ -3,6 +3,7 @@
 //! first-run gate that decides when the page opens by itself.
 
 use super::config::Provider;
+use crate::i18n::{number, t, t_ctx, t_with};
 use super::shell::{Project, ThreadShell};
 use super::str_field;
 use serde::{Deserialize, Serialize};
@@ -326,7 +327,7 @@ pub fn codex_needs_setup(provider: &Provider, settings: &Value) -> bool {
 fn auth_label(provider: &Provider) -> Option<String> {
     let auth = provider.raw.get("auth")?;
     if str_field(auth, "type") == Some("customEndpoint") {
-        return Some("Custom API endpoint".into());
+        return Some(t("Custom API endpoint"));
     }
     str_field(auth, "label").or(str_field(auth, "type")).map(str::to_owned)
 }
@@ -334,16 +335,16 @@ fn auth_label(provider: &Provider) -> Option<String> {
 /// `getProviderSummary(provider).headline`.
 pub fn summary_headline(provider: &Provider) -> String {
     if !provider.enabled || provider.status == "disabled" {
-        return "Disabled".into();
+        return t_ctx("Disabled", "provider status");
     }
     if !provider.installed {
-        return "Not found".into();
+        return t_ctx("Not found", "provider status, CLI is missing");
     }
     let auth = provider.raw.get("auth");
     if auth_status(provider) == Some("unauthenticated") {
         return match auth_label(provider) {
-            Some(label) => format!("Not authenticated · {label}"),
-            None => "Not authenticated".into(),
+            Some(label) => t_with("Not authenticated · {method}", &[("method", &label)]),
+            None => t("Not authenticated"),
         };
     }
     let auth_type = auth.and_then(|a| str_field(a, "type"));
@@ -352,20 +353,20 @@ pub fn summary_headline(provider: &Provider) -> String {
         && auth_status(provider).unwrap_or("unknown") == "unknown"
         && matches!(auth_type, None | Some("oauth-personal" | "oauth-business"));
     if antigravity_unchecked {
-        return "Installed · Sign-in not checked".into();
+        return t("Installed · Sign-in not checked");
     }
     match provider.status.as_str() {
-        "warning" => return "Needs attention".into(),
-        "error" => return "Unavailable".into(),
+        "warning" => return t("Needs attention"),
+        "error" => return t_ctx("Unavailable", "provider status"),
         _ => {}
     }
     if auth_status(provider) == Some("authenticated") {
         return match auth_label(provider) {
-            Some(label) => format!("Authenticated · {label}"),
-            None => "Authenticated".into(),
+            Some(label) => t_with("Authenticated · {method}", &[("method", &label)]),
+            None => t("Authenticated"),
         };
     }
-    "Available".into()
+    t_ctx("Available", "provider status")
 }
 
 /// `AgentRow`'s detail line: Claude Code and Codex rows show Install or Set up instead; other
@@ -376,7 +377,7 @@ pub fn agent_detail(provider: &Provider, state: AgentState, compact: bool) -> Op
         .flatten()
         .map(str::to_owned);
     match state {
-        AgentState::Install => (!is_installable(&provider.driver)).then(|| "Not installed".into()),
+        AgentState::Install => (!is_installable(&provider.driver)).then(|| t("Not installed")),
         _ if compact => None,
         AgentState::Ready | AgentState::Checking => None,
         AgentState::Attention => Some(
@@ -848,12 +849,16 @@ pub fn plural(count: usize, one: &str, other: &str) -> String {
 
 /// `useProjectImport`'s warning after a run that left something out.
 pub fn import_warning(imported: usize, skipped: usize) -> String {
-    let imported_text = || plural(imported, "Imported {count} thread.", "Imported {count} threads.");
+    let imported_text = || {
+        t_with(
+            "{count, plural, one {Imported {count} thread.} other {Imported {count} threads.}}",
+            &[("count", &number(imported))],
+        )
+    };
     let skipped_text = || {
-        plural(
-            skipped,
-            "{count} thread could not be imported.",
-            "{count} threads could not be imported.",
+        t_with(
+            "{count, plural, one {{count} thread could not be imported.} other {{count} threads could not be imported.}}",
+            &[("count", &number(skipped))],
         )
     };
     if imported > 0 && skipped > 0 {
@@ -861,13 +866,12 @@ pub fn import_warning(imported: usize, skipped: usize) -> String {
     } else if skipped > 0 {
         skipped_text()
     } else if imported > 0 {
-        plural(
-            imported,
-            "Imported {count} thread. Some thread history could not be imported.",
-            "Imported {count} threads. Some thread history could not be imported.",
+        t_with(
+            "{count, plural, one {Imported {count} thread. Some thread history could not be imported.} other {Imported {count} threads. Some thread history could not be imported.}}",
+            &[("count", &number(imported))],
         )
     } else {
-        "Could not import thread history.".into()
+        t("Could not import thread history.")
     }
 }
 

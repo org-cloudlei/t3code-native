@@ -273,7 +273,7 @@ pub fn collapsed_preview(plan: &str, max_lines: usize) -> String {
         preview.pop();
     }
     if preview.is_empty() {
-        return title(plan).unwrap_or_else(|| "Plan preview unavailable.".into());
+        return title(plan).unwrap_or_else(|| crate::i18n::t("Plan preview unavailable."));
     }
     if let Some((fence, indent)) = open {
         preview.push(format!("{indent}{fence}"));

@@ -2,6 +2,8 @@
 //! `Sidebar.logic.ts` and `Sidebar.drag.ts`, `packages/shared/src/pinOrderKey.ts` and
 //! `planPinnedReorder` from `packages/client-runtime/src/state/threadSort.ts`.
 
+use crate::i18n::{t_ctx, t_with};
+use crate::i18n::t_jsx;
 use crate::model::{Section, ThreadShell};
 use std::collections::{HashMap, HashSet};
 
@@ -501,13 +503,14 @@ pub enum DropVerb {
 }
 
 impl DropVerb {
-    pub fn label(self) -> &'static str {
+    /// `dropVerbBadge`.
+    pub fn label(self) -> String {
         match self {
-            DropVerb::Pin => "Pin",
-            DropVerb::Unpin => "Unpin",
-            DropVerb::Settle => "Settle",
-            DropVerb::Unsettle => "Un-settle",
-            DropVerb::Wake => "Wake",
+            DropVerb::Pin => t_jsx("Pin"),
+            DropVerb::Unpin => t_jsx("Unpin"),
+            DropVerb::Settle => t_jsx("Settle"),
+            DropVerb::Unsettle => t_jsx("Un-settle"),
+            DropVerb::Wake => t_jsx("Wake"),
         }
     }
 }
@@ -800,23 +803,25 @@ pub fn folder_dot<'a>(threads: impl IntoIterator<Item = &'a ThreadShell>) -> Opt
 
 /// `snoozeWakeLabel`: when a snoozed thread wakes, as the shelf shows it.
 pub fn snooze_wake_label(until: &str, now_ms: i64) -> String {
+    let now = || t_ctx("now", "a snoozed thread wakes now");
     let Some(wake) = crate::model::timestamp_ms(Some(until)) else {
-        return "now".into();
+        return now();
     };
     if wake >= crate::model::timestamp_ms(Some("9999-12-31T23:59:59.000Z")).unwrap_or(i64::MAX) {
         return "∞".into();
     }
     if wake <= now_ms {
-        return "now".into();
+        return now();
     }
     let minutes = (wake.div_euclid(60_000) - now_ms.div_euclid(60_000)).max(1);
     if minutes < 60 {
-        format!("{minutes}m")
+        t_with("{minutes}m", &[("minutes", &minutes.to_string())])
     } else if minutes < 24 * 60 {
-        format!("{}h", (minutes + 59) / 60)
+        t_with("{hours}h", &[("hours", &((minutes + 59) / 60).to_string())])
     } else {
-        format!("{}d", (minutes + 24 * 60 - 1) / (24 * 60))
+        t_with("{days}d", &[("days", &((minutes + 24 * 60 - 1) / (24 * 60)).to_string())])
     }
+
 }
 
 #[cfg(test)]

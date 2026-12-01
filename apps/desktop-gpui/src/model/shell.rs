@@ -3,6 +3,7 @@
 //! `packages/client-runtime/src/state/{threadInbox,threadSort}.ts`.
 
 use super::{decode, decode_list, upsert};
+use crate::i18n::{number, t, t_ctx, t_ctx_with};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -219,6 +220,17 @@ impl Section {
         }
     }
 
+    /// The shelf's header in the active language; [`Section::label`] stays English for ids.
+    pub fn title(self) -> String {
+        match self {
+            Section::Pinned => t_ctx("Pinned", "sidebar section"),
+            Section::Active => t_ctx("Active", "sidebar section"),
+            Section::Working => t_ctx("Working", "sidebar section"),
+            Section::Snoozed => t_ctx("Snoozed", "sidebar section"),
+            Section::Settled => t_ctx("Settled", "sidebar section"),
+        }
+    }
+
     /// Pinned, Active and Working rows are 78px cards; the shelves below use slim rows.
     pub fn slim(self) -> bool {
         matches!(self, Section::Snoozed | Section::Settled)
@@ -257,21 +269,22 @@ pub enum RowStatus {
 }
 
 impl RowStatus {
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            RowStatus::SettingUp => "Setting up",
-            RowStatus::Working => "Working",
-            RowStatus::Goal => "Goal",
-            RowStatus::Waiting => "Waiting",
-            RowStatus::Approval => "Approval",
-            RowStatus::Input => "Input",
-            RowStatus::Request => "Request",
-            RowStatus::Limited => "Limited",
-            RowStatus::Failed => "Failed",
-            RowStatus::Woke => "Woke",
-            RowStatus::Done => "Done",
+            RowStatus::SettingUp => t("Setting up"),
+            RowStatus::Working => t_ctx("Working", "thread status"),
+            RowStatus::Goal => t_ctx("Goal", "thread status: working on a goal"),
+            RowStatus::Waiting => t_ctx("Waiting", "thread status"),
+            RowStatus::Approval => t_ctx("Approval", "thread status: needs approval"),
+            RowStatus::Input => t_ctx("Input", "thread status: needs user input"),
+            RowStatus::Request => t_ctx("Request", "thread status: guest request"),
+            RowStatus::Limited => t_ctx("Limited", "thread status: usage limited"),
+            RowStatus::Failed => t_ctx("Failed", "thread status"),
+            RowStatus::Woke => t_ctx("Woke", "thread status: woke from snooze"),
+            RowStatus::Done => t_ctx("Done", "thread status"),
         }
     }
+
 }
 
 fn ts(value: Option<&str>) -> i64 {
@@ -534,12 +547,14 @@ pub fn relative_time(iso: &str, now: chrono::DateTime<chrono::Utc>) -> String {
     // `RelativeTimeLabel` reads the clock to the minute (`useNowMinute`).
     let now_ms = now.timestamp_millis().div_euclid(60_000) * 60_000;
     let minutes = (now_ms - at.timestamp_millis()).max(0) / 60_000;
+    // `compactSidebarTimeLabel`.
     match minutes {
-        0 => "now".into(),
-        1..=59 => format!("{minutes}m"),
-        60..=1439 => format!("{}h", minutes / 60),
-        _ => format!("{}d", minutes / 1440),
+        0 => t_ctx("now", "relative time"),
+        1..=59 => t_ctx_with("{count}m", "minutes, abbreviated", &[("count", &number(minutes))]),
+        60..=1439 => t_ctx_with("{count}h", "hours, abbreviated", &[("count", &number(minutes / 60))]),
+        _ => t_ctx_with("{count}d", "days, abbreviated", &[("count", &number(minutes / 1440))]),
     }
+
 }
 
 /// How the inbox orders its threads: `sortInboxThreadsByReturn` with the Working shelf,

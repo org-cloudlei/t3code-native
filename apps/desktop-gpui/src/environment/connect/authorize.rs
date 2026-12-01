@@ -9,6 +9,7 @@
 use super::store::{Endpoint, EnvironmentToken};
 use super::{Connect, dpop, relay, session};
 use crate::environment::{Failure, Hop, Reason, Via};
+use crate::i18n::{t, t_with};
 use serde_json::Value;
 use std::time::Duration;
 
@@ -21,8 +22,9 @@ const NEARBY_DESCRIPTOR_TIMEOUT: Duration = Duration::from_secs(3);
 pub fn environment_mismatch(expected: &str, actual: &str) -> Failure {
     Failure::blocked(
         Reason::Configuration,
-        format!(
-            "This address now runs a different T3 Code install ({actual}, not {expected}). Remove this connection and add it again."
+        t_with(
+            "This address now runs a different T3 Code install ({actual}, not {expected}). Remove this connection and add it again.",
+            &[("actual", actual), ("expected", expected)],
         ),
     )
 }
@@ -32,7 +34,10 @@ pub fn approval_pending(host: &str, thumbprint: &str, trace_id: Option<String>) 
     let code = dpop::verification_code(thumbprint);
     let mut failure = Failure::transient(
         Reason::ApprovalPending,
-        format!("Approve this device on {host}. It shows code {code}."),
+        t_with(
+            "Approve this device on {host}. It shows code {verificationCode}.",
+            &[("host", host), ("verificationCode", &code)],
+        ),
     )
     .at(Hop::Server)
     .via(Via::Relay)
@@ -50,7 +55,7 @@ pub fn over(failure: Failure, via: Via) -> Failure {
     let mut failure = failure.via(via);
     if via == Via::Relay && unreachable {
         failure.hop = Some(Hop::Tunnel);
-        failure.detail = format!("{} {}", failure.detail, relay::NETWORK_BLOCKING_HINT);
+        failure.detail = format!("{} {}", failure.detail, t(relay::NETWORK_BLOCKING_HINT));
     }
     failure
 }
@@ -62,7 +67,7 @@ pub fn dpop_failure(status: u16, body: &Value, via: Via) -> Failure {
         let dpop_reason = field("dpopFailureReason");
         let mut failure = Failure::blocked(
             Reason::Authentication,
-            relay::dpop_failure_text("The environment credential is invalid.", dpop_reason),
+            relay::dpop_failure_text(&t("The environment credential is invalid."), dpop_reason),
         )
         .at(Hop::Server)
         .via(via);
@@ -97,7 +102,7 @@ pub async fn exchange_token(
     let url = crate::environment::pairing::endpoint_url(http_base_url, "/oauth/token");
     let proof = key.proof("POST", &url, None).ok_or(Err(Failure::blocked(
         Reason::Configuration,
-        "Could not create the environment authorization proof.",
+        t("Could not create the environment authorization proof."),
     )))?;
     let subject_type = if renewal {
         "urn:ietf:params:oauth:token-type:access_token"
@@ -154,7 +159,7 @@ pub async fn socket_url(
     for path in ["/api/auth/websocket-ticket/rpc", "/api/auth/websocket-ticket"] {
         let url = crate::environment::pairing::endpoint_url(http_base_url, path);
         let proof = key.proof("POST", &url, Some(access_token)).ok_or_else(|| {
-            Failure::blocked(Reason::Configuration, "Could not create the websocket authorization proof.")
+            Failure::blocked(Reason::Configuration, t("Could not create the websocket authorization proof."))
         })?;
         let response = http
             .post(url)
@@ -177,11 +182,11 @@ pub async fn socket_url(
         break;
     }
     let ticket = ticket.ok_or_else(|| {
-        Failure::blocked(Reason::Configuration, "The environment endpoint could not be found.").at(Hop::Server)
+        Failure::blocked(Reason::Configuration, t("The environment endpoint could not be found.")).at(Hop::Server)
     })?;
     let socket = crate::environment::pairing::rpc_socket_base(ws_base_url);
     let parsed = url::Url::parse(&socket)
-        .map_err(|_| Failure::blocked(Reason::Configuration, "The environment URL is invalid."))?;
+        .map_err(|_| Failure::blocked(Reason::Configuration, t("The environment URL is invalid.")))?;
     let scheme = if parsed.scheme() == "wss" { "https" } else { "http" };
     let host = parsed.host_str().unwrap_or_default();
     let host = match parsed.port() {
@@ -191,7 +196,7 @@ pub async fn socket_url(
     let upgrade = key
         .proof("GET", &format!("{scheme}://{host}{}", parsed.path()), Some(&ticket))
         .ok_or_else(|| {
-            Failure::blocked(Reason::Configuration, "Could not create the websocket authorization proof.")
+            Failure::blocked(Reason::Configuration, t("Could not create the websocket authorization proof."))
         })?;
     let method = if via == Via::Relay { "relay" } else { "direct" };
     Ok(crate::auth::socket_url_with(ws_base_url, &ticket, method, &[("dpop", &upgrade)]))
@@ -250,7 +255,7 @@ async fn mint(
     if connect.identity().is_none_or(|identity| identity.account_id != account_id) {
         return Err(Failure::blocked(
             Reason::Authentication,
-            "Your cloud sign-in changed. Sign in again to authorize the environment.",
+            t("Your cloud sign-in changed. Sign in again to authorize the environment."),
         ));
     }
     let (access_token, expires_at_epoch_ms) =
@@ -287,7 +292,7 @@ pub async fn environment_token(
 ) -> Result<(EnvironmentToken, Option<Value>), Failure> {
     let identity = connect.identity().ok_or_else(session::signed_out)?;
     let key = connect.key().ok_or_else(|| {
-        Failure::blocked(Reason::Configuration, "Could not load the environment authorization key.")
+        Failure::blocked(Reason::Configuration, t("Could not load the environment authorization key."))
     })?;
     let _guard = connect.mint.lock().await;
     let now = crate::auth::now_ms() as i64;
@@ -322,7 +327,7 @@ pub async fn authorize(
         None => None,
     };
     let key = connect.key().ok_or_else(|| {
-        Failure::blocked(Reason::Configuration, "Could not load the environment authorization key.")
+        Failure::blocked(Reason::Configuration, t("Could not load the environment authorization key."))
     })?;
     let open = |token: EnvironmentToken, minted: Option<Value>, timeout: Option<Duration>| {
         open_session(

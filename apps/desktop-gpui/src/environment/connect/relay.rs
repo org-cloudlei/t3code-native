@@ -5,6 +5,7 @@
 use super::Connect;
 use super::store::RelayToken;
 use crate::environment::{Failure, Hop, Reason, Via};
+use crate::i18n::{number, t, t_with};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -23,11 +24,11 @@ pub const DPOP_RETRY_HINT: &str = "Hint: Try again. If the problem continues, co
 
 /// `dpopFailureText`.
 pub fn dpop_failure_text(message: &str, reason: Option<&str>) -> String {
-    let hint = match reason {
+    let hint = t(match reason {
         Some("time_window") => DPOP_CLOCK_HINT,
         None => DPOP_UNKNOWN_HINT,
         Some(_) => DPOP_RETRY_HINT,
-    };
+    });
     format!("{message} {hint}")
 }
 
@@ -99,85 +100,108 @@ fn protected_text(body: &Value) -> String {
     match tag(body) {
         "RelayAuthInvalidError" => match reason {
             "invalid_dpop" => {
-                dpop_failure_text("Relay rejected the DPoP proof.", field(body, "dpopFailureReason"))
+                dpop_failure_text(&t("Relay rejected the DPoP proof."), field(body, "dpopFailureReason"))
             }
-            "not_authorized" => "Relay rejected the authenticated request.".into(),
-            _ => "Relay rejected the cloud session token.".into(),
+            "not_authorized" => t("Relay rejected the authenticated request."),
+            _ => t("Relay rejected the cloud session token."),
         },
-        "RelayEnvironmentLinkProofExpiredError" => {
-            "Relay rejected an expired environment link proof.".into()
-        }
+        "RelayEnvironmentLinkProofExpiredError" => t("Relay rejected an expired environment link proof."),
         "RelayEnvironmentLinkProofInvalidError" => {
-            format!("Relay rejected the environment link proof ({reason}).")
+            t_with("Relay rejected the environment link proof ({reason}).", &[("reason", reason)])
         }
         "RelayEnvironmentConnectNotAuthorizedError" => match reason {
-            "environment_link_not_found" => "Relay has no active link for this environment. If it was deregistered from T3 Connect, link it again on that machine.".into(),
+            "environment_link_not_found" => t("Relay has no active link for this environment. If it was deregistered from T3 Connect, link it again on that machine."),
             "managed_endpoint_allocation_not_ready" => {
-                "The environment's T3 Connect tunnel is still being set up.".into()
+                t("The environment's T3 Connect tunnel is still being set up.")
             }
-            "endpoint_provider_not_managed" => "This environment is linked only to publish agent activity, so it cannot accept connections. On that computer, open Settings > Sharing & access and turn T3 Connect on.".into(),
-            "" => "Relay rejected the environment connection request.".into(),
-            reason => format!("Relay rejected the environment connection request ({reason})."),
+            "endpoint_provider_not_managed" => t("This environment is linked only to publish agent activity, so it cannot accept connections. On that computer, open Settings > Sharing & access and turn T3 Connect on."),
+            "" => t("Relay rejected the environment connection request."),
+            reason => t_with("Relay rejected the environment connection request ({reason}).", &[("reason", reason)]),
         },
         "RelayEnvironmentEndpointUnavailableError" => {
-            format!("Relay could not reach the environment endpoint ({reason}).")
+            t_with("Relay could not reach the environment endpoint ({reason}).", &[("reason", reason)])
         }
-        "RelayEnvironmentEndpointTimedOutError" => {
-            "Relay timed out while contacting the environment endpoint.".into()
+        "RelayEnvironmentEndpointTimedOutError" => t("Relay timed out while contacting the environment endpoint."),
+        "RelayEnvironmentLinkFailedError" => {
+            t_with("Relay could not link the environment ({reason}).", &[("reason", reason)])
         }
-        "RelayEnvironmentLinkFailedError" => format!("Relay could not link the environment ({reason})."),
         "RelayEnvironmentLinkUnavailableError" => match field(body, "provisioningStage") {
-            Some(stage) => format!(
-                "Relay cannot provision the managed endpoint ({reason}). Failed stage: {stage}."
+            Some(stage) => t_with(
+                "Relay cannot provision the managed endpoint ({reason}). Failed stage: {stage}.",
+                &[("reason", reason), ("stage", stage)],
             ),
-            None => format!("Relay cannot provision the managed endpoint ({reason})."),
+            None => t_with("Relay cannot provision the managed endpoint ({reason}).", &[("reason", reason)]),
         },
         "RelayEnvironmentLinkLimitExceededError" => {
             let max = body.get("maxTunnels").and_then(Value::as_u64).unwrap_or(0);
+            let max_tunnels = ("maxTunnels", number(max));
             if max < 10 {
-                format!("Relay refused the link: this account already has its maximum of {max} managed tunnels. Unlink an environment, or link a paid T3 Chat account in your T3 Connect account settings on web or desktop. Pro raises the default limit to 3 and Premier to 10.")
+                t_with(
+                    "Relay refused the link: this account already has its maximum of {maxTunnels} managed tunnels. Unlink an environment, or link a paid T3 Chat account in your T3 Connect account settings on web or desktop. Pro raises the default limit to {pro} and Premier to {premier}.",
+                    &[(max_tunnels.0, &max_tunnels.1), ("pro", &number(3)), ("premier", &number(10))],
+                )
             } else {
-                format!("Relay refused the link: this account already has its maximum of {max} managed tunnels. Unlink an environment to free one up.")
+                t_with(
+                    "Relay refused the link: this account already has its maximum of {maxTunnels} managed tunnels. Unlink an environment to free one up.",
+                    &[(max_tunnels.0, &max_tunnels.1)],
+                )
             }
         }
-        "RelayInternalError" => format!("Relay encountered an internal error ({reason})."),
+        "RelayInternalError" => t_with("Relay encountered an internal error ({reason}).", &[("reason", reason)]),
         other => format!("Relay returned {other}."),
     }
 }
 
-/// `REQUEST_FAILED_TEXT`'s sentence for an action, e.g. "Could not connect relay environment.".
-fn failed_text(action: &str) -> String {
-    format!("Could not {action}.")
+/// `REQUEST_FAILED_TEXT` for an action: its sentence alone, and the one a detail follows.
+fn failed_text(action: &str) -> (String, String) {
+    match action {
+        "exchange relay DPoP access token" => (
+            t("Could not exchange relay DPoP access token."),
+            t("Could not exchange relay DPoP access token:"),
+        ),
+        "list relay-managed environments" => (
+            t("Could not list relay-managed environments."),
+            t("Could not list relay-managed environments:"),
+        ),
+        "get relay environment status" => (
+            t("Could not get relay environment status."),
+            t("Could not get relay environment status:"),
+        ),
+        "connect relay environment" => (
+            t("Could not connect relay environment."),
+            t("Could not connect relay environment:"),
+        ),
+        action => (format!("Could not {action}."), format!("Could not {action}:")),
+    }
 }
 
 /// `ManagedRelayRequestFailedError.message`: what a relay call that failed says.
 pub fn error_message(error: &RelayError, action: &str) -> String {
     match error {
-        RelayError::Transport(_) => format!("{} {NETWORK_BLOCKING_HINT}", failed_text(action)),
-        RelayError::Timeout => format!("{} {NETWORK_BLOCKING_HINT}", timeout_text(action)),
+        RelayError::Transport(_) => format!("{} {}", failed_text(action).0, t(NETWORK_BLOCKING_HINT)),
+        RelayError::Timeout => format!("{} {}", timeout_text(action), t(NETWORK_BLOCKING_HINT)),
         RelayError::Status { status, .. } => {
             let detail = match error.relay_error() {
                 Some(body) => protected_text(body),
-                None if *status == 504 => "Relay timed out before it finished the request (HTTP 504). Try again in a few minutes. If it keeps failing, copy the trace ID when you report it.".into(),
-                None => format!("Relay returned an unexpected HTTP {status}."),
+                None if *status == 504 => t("Relay timed out before it finished the request (HTTP 504). Try again in a few minutes. If it keeps failing, copy the trace ID when you report it."),
+                None => t_with("Relay returned an unexpected HTTP {status}.", &[("status", &number(status))]),
             };
-            format!("Could not {action}: {detail}")
+            format!("{} {detail}", failed_text(action).1)
         }
         RelayError::Device(message) => message.clone(),
-        RelayError::UnexpectedScopes => "Relay granted unexpected DPoP access token scopes.".into(),
+        RelayError::UnexpectedScopes => t("Relay granted unexpected DPoP access token scopes."),
     }
 }
 
 /// `REQUEST_TIMED_OUT_TEXT`.
 fn timeout_text(action: &str) -> String {
-    let activity = match action {
-        "exchange relay DPoP access token" => "Relay DPoP access token exchange",
-        "list relay-managed environments" => "Relay environment listing",
-        "get relay environment status" => "Relay environment status request",
-        "connect relay environment" => "Relay environment connection",
-        _ => "Relay request",
-    };
-    format!("{activity} timed out.")
+    match action {
+        "exchange relay DPoP access token" => t("Relay DPoP access token exchange timed out."),
+        "list relay-managed environments" => t("Relay environment listing timed out."),
+        "get relay environment status" => t("Relay environment status request timed out."),
+        "connect relay environment" => t("Relay environment connection timed out."),
+        _ => "Relay request timed out.".into(),
+    }
 }
 
 /// `mapManagedRelayError`.
@@ -370,6 +394,7 @@ impl RelayStatus {
         (!self.online && self.tunnel_released).then_some(
             "Offline for a while, so its T3 Connect tunnel was removed. Start T3 Code on that computer and update it to the latest version to reconnect.",
         )
+
     }
 }
 
@@ -377,21 +402,21 @@ impl RelayStatus {
 pub fn parse_status(environment: &RelayEnvironment, value: &Value) -> Result<RelayStatus, Failure> {
     let blocked = |detail: &str| Failure::blocked(Reason::Configuration, detail);
     if field(value, "environmentId") != Some(environment.environment_id.as_str()) {
-        return Err(blocked("Relay returned status for a different environment."));
+        return Err(blocked(&t("Relay returned status for a different environment.")));
     }
     let endpoint = value.get("endpoint").cloned().unwrap_or(Value::Null);
     if field(&endpoint, "httpBaseUrl") != Some(environment.http_base_url.as_str())
         || field(&endpoint, "wsBaseUrl") != Some(environment.ws_base_url.as_str())
         || field(&endpoint, "providerKind").unwrap_or_default() != environment.provider_kind
     {
-        return Err(blocked("Relay returned status for a different environment endpoint."));
+        return Err(blocked(&t("Relay returned status for a different environment endpoint.")));
     }
     let descriptor = value.get("descriptor").filter(|d| d.is_object()).cloned();
     if descriptor
         .as_ref()
         .is_some_and(|d| field(d, "environmentId") != Some(environment.environment_id.as_str()))
     {
-        return Err(blocked("Relay returned a descriptor for a different environment."));
+        return Err(blocked(&t("Relay returned a descriptor for a different environment.")));
     }
     Ok(RelayStatus {
         online: field(value, "status") == Some("online"),
@@ -430,12 +455,12 @@ impl Relay<'_> {
     /// `exchangeAccessToken`: a Clerk token for a relay DPoP access token with `scopes`.
     async fn exchange(&self, clerk_token: &str, scopes: &[&str]) -> Result<(String, i64), RelayError> {
         let key = self.connect.key().ok_or_else(|| {
-            RelayError::Device("Could not load relay DPoP proof key.".into())
+            RelayError::Device(t("Could not load relay DPoP proof key."))
         })?;
         let url = self.url("/v1/client/dpop-token");
         let proof = key
             .proof("POST", &url, None)
-            .ok_or_else(|| RelayError::Device("Could not create relay token DPoP proof.".into()))?;
+            .ok_or_else(|| RelayError::Device(t("Could not create relay token DPoP proof.")))?;
         let scope = scopes.join(" ");
         let form = [
             ("grant_type", "urn:ietf:params:oauth:grant-type:token-exchange"),
@@ -460,7 +485,7 @@ impl Relay<'_> {
     /// `obtainAccessToken`: a cached relay token for this account, key and scopes, or a new one.
     async fn access_token(&self, clerk_token: &str, account_id: &str, scopes: &[&str]) -> Result<String, RelayError> {
         let key = self.connect.key().ok_or_else(|| {
-            RelayError::Device("Could not load relay DPoP proof key.".into())
+            RelayError::Device(t("Could not load relay DPoP proof key."))
         })?;
         let thumbprint = key.thumbprint().to_owned();
         let now = crate::auth::now_ms() as i64;
@@ -507,10 +532,10 @@ impl Relay<'_> {
         loop {
             let token = self.access_token(clerk_token, account_id, scopes).await?;
             let key = self.connect.key().ok_or_else(|| {
-                RelayError::Device("Could not load relay DPoP proof key.".into())
+                RelayError::Device(t("Could not load relay DPoP proof key."))
             })?;
             let proof = key.proof("POST", &url, Some(&token)).ok_or_else(|| {
-                RelayError::Device("Could not create relay request DPoP proof.".into())
+                RelayError::Device(t("Could not create relay request DPoP proof."))
             })?;
             let mut request = self
                 .http
@@ -583,7 +608,7 @@ impl Relay<'_> {
         ) else {
             return Err(Failure::transient(
                 Reason::RelayUnavailable,
-                "Could not connect relay environment.",
+                t("Could not connect relay environment."),
             )
             .at(Hop::Relay)
             .because("relay_error"));

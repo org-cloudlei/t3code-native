@@ -6,6 +6,8 @@ use chrono::{
     DateTime, Datelike, Duration, Local, NaiveDate, NaiveTime, TimeZone, Timelike, Utc, Weekday,
 };
 
+use crate::i18n::{number, t, t_ctx, t_with};
+
 pub const INDEFINITE: &str = "9999-12-31T23:59:59.000Z";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -75,7 +77,7 @@ impl Day {
         Day::ALL.into_iter().find(|day| day.id() == id)
     }
 
-    /// The "When" select's label.
+    /// The "When" select's label, an English catalog source.
     pub fn label(self) -> &'static str {
         match self {
             Day::Today => "Today",
@@ -169,17 +171,35 @@ pub fn settings_from(value: Option<&serde_json::Value>) -> Vec<Setting> {
 
 /// "In 3 hours", "In 90 minutes", "In 2 days": the largest unit that divides evenly.
 pub fn duration_label(minutes: i64) -> String {
-    let (count, unit) = if minutes % (24 * 60) == 0 {
-        (minutes / (24 * 60), "day")
+    if minutes % (24 * 60) == 0 {
+        let count = number(minutes / (24 * 60));
+        t_with("{count, plural, one {In {count} day} other {In {count} days}}", &[("count", &count)])
     } else if minutes % 60 == 0 {
-        (minutes / 60, "hour")
+        let count = number(minutes / 60);
+        t_with("{count, plural, one {In {count} hour} other {In {count} hours}}", &[("count", &count)])
     } else {
-        (minutes, "minute")
-    };
-    if count == 1 {
-        format!("In 1 {unit}")
-    } else {
-        format!("In {count} {unit}s")
+        let count = number(minutes);
+        t_with("{count, plural, one {In {count} minute} other {In {count} minutes}}", &[("count", &count)])
+    }
+}
+
+/// `WEEKDAY_LABELS` and `NEXT_WEEKDAY_LABELS`.
+fn weekday_label(weekday: Weekday, next: bool) -> String {
+    match (weekday, next) {
+        (Weekday::Mon, false) => t("Monday"),
+        (Weekday::Tue, false) => t("Tuesday"),
+        (Weekday::Wed, false) => t("Wednesday"),
+        (Weekday::Thu, false) => t("Thursday"),
+        (Weekday::Fri, false) => t("Friday"),
+        (Weekday::Sat, false) => t("Saturday"),
+        (Weekday::Sun, false) => t("Sunday"),
+        (Weekday::Mon, true) => t("Next Monday"),
+        (Weekday::Tue, true) => t("Next Tuesday"),
+        (Weekday::Wed, true) => t("Next Wednesday"),
+        (Weekday::Thu, true) => t("Next Thursday"),
+        (Weekday::Fri, true) => t("Next Friday"),
+        (Weekday::Sat, true) => t("Next Saturday"),
+        (Weekday::Sun, true) => t("Next Sunday"),
     }
 }
 
@@ -210,19 +230,18 @@ fn label_for(setting: Setting, ahead: i64) -> String {
         0 => {
             let hour = time.hour();
             if hour < 12 {
-                "This morning".into()
+                t("This morning")
             } else if hour < 17 {
-                "This afternoon".into()
+                t("This afternoon")
             } else {
-                "This evening".into()
+                t("This evening")
             }
         }
-        1 => "Tomorrow".into(),
+        1 => t("Tomorrow"),
         _ => match day {
-            Day::Weekday(Weekday::Mon) => "Next week".into(),
+            Day::Weekday(Weekday::Mon) => t("Next week"),
             Day::Today | Day::Tomorrow => String::new(),
-            Day::Weekday(_) if ahead == 7 => format!("Next {}", day.label()),
-            Day::Weekday(_) => day.label().into(),
+            Day::Weekday(weekday) => weekday_label(weekday, ahead == 7),
         },
     }
 }
@@ -248,11 +267,11 @@ pub fn resolve(setting: Setting, now: DateTime<Local>) -> Option<Preset> {
         Setting::At { day, .. } => !(ahead > 1 && day == Day::Weekday(Weekday::Mon)),
         Setting::After { .. } => false,
     };
-    let time = wake.format("%-I:%M %p").to_string();
+    let time = time_of_day(wake);
     let detail = if names_day || wake.date_naive() == now.date_naive() {
         time
     } else {
-        format!("{} {time}", wake.format("%a"))
+        format!("{} {time}", short_weekday(wake.weekday()))
     };
     Some(Preset {
         label,
@@ -260,6 +279,36 @@ pub fn resolve(setting: Setting, now: DateTime<Local>) -> Option<Preset> {
         until: iso(wake),
         after_minutes,
     })
+}
+
+/// `formatShortTimestamp(…, "locale")`: `Intl.DateTimeFormat(locale, { hour: "numeric",
+/// minute: "2-digit" })`, which only English and Korean write on a 12-hour clock.
+fn time_of_day(wake: DateTime<Local>) -> String {
+    let (hour, minute) = (wake.hour(), wake.minute());
+    let twelve = (hour + 11) % 12 + 1;
+    match crate::i18n::locale() {
+        "en" => format!("{twelve}:{minute:02} {}", if hour < 12 { "AM" } else { "PM" }),
+        "ko" => format!("{} {twelve}:{minute:02}", if hour < 12 { "오전" } else { "오후" }),
+        _ => format!("{hour}:{minute:02}"),
+    }
+}
+
+/// `toLocaleDateString(locale, { weekday: "short" })`.
+fn short_weekday(day: Weekday) -> &'static str {
+    let names: [&'static str; 7] = match crate::i18n::locale() {
+        "de" => ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"],
+        "es" => ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"],
+        "fr" => ["lun.", "mar.", "mer.", "jeu.", "ven.", "sam.", "dim."],
+        "ja" => ["月", "火", "水", "木", "金", "土", "日"],
+        "ko" => ["월", "화", "수", "목", "금", "토", "일"],
+        "pl" => ["pon.", "wt.", "śr.", "czw.", "pt.", "sob.", "niedz."],
+        "pt-BR" => ["seg.", "ter.", "qua.", "qui.", "sex.", "sáb.", "dom."],
+        "ru" => ["пн", "вт", "ср", "чт", "пт", "сб", "вс"],
+        "sv" => ["mån", "tis", "ons", "tors", "fre", "lör", "sön"],
+        "zh" => ["周一", "周二", "周三", "周四", "周五", "周六", "周日"],
+        _ => ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+    };
+    names[day.num_days_from_monday() as usize]
 }
 
 /// `resolveSnoozePresets`: soonest first, one row per wake minute, then "Indefinitely".
@@ -277,7 +326,8 @@ pub fn presets_from(settings: &[Setting], now: DateTime<Local>) -> Vec<Preset> {
     let mut seen = std::collections::HashSet::new();
     presets.retain(|preset| seen.insert(minute(preset)));
     presets.push(Preset {
-        label: "Indefinitely".into(),
+        label: t_ctx("Indefinitely", "snooze until woken by hand"),
+
         detail: String::new(),
         until: INDEFINITE.into(),
         after_minutes: None,

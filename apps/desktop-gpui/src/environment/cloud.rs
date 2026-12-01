@@ -322,18 +322,19 @@ impl Stores {
             },
             cx,
         );
+        let label = [("environment", environment.label.as_str())];
         let (title, description) = if saved_without_relay {
             (
-                "T3 Connect route added",
-                format!(
-                    "{} falls back to T3 Connect when its other routes are unreachable.",
-                    environment.label
+                crate::i18n::t("T3 Connect route added"),
+                crate::i18n::t_with(
+                    "{environment} falls back to T3 Connect when its other routes are unreachable.",
+                    &label,
                 ),
             )
         } else {
             (
-                "Environment added",
-                format!("Connecting to {} through T3 Connect.", environment.label),
+                crate::i18n::t("Environment added"),
+                crate::i18n::t_with("Connecting to {environment} through T3 Connect.", &label),
             )
         };
         self.toast(ToastKind::Success, title, Some(description.into()), Some(5), cx);

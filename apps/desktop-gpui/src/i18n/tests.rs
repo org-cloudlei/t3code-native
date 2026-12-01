@@ -98,6 +98,14 @@ fn numbers_and_dates_match_intl() {
 }
 
 #[test]
+fn finds_plain_jsx_messages() {
+    set_locale("de");
+    assert_ne!(super::t_jsx("No projects yet"), "No projects yet");
+    set_locale("en");
+    assert_eq!(super::t_jsx("No projects yet"), "No projects yet");
+}
+
+#[test]
 fn translates_from_the_web_catalogs() {
     set_locale("de");
     assert_eq!(t("Thread on {machine}"), "Thread auf {machine}");
@@ -141,6 +149,9 @@ fn every_call_site_names_a_catalog_message() {
             for call in calls(&text) {
                 let found = match call.function {
                     "t_parts" | "t_text" => rich.contains(&call.source),
+                    "t_jsx" | "t_jsx_ctx" => english
+                        .get(&gt_hash(&call.source, call.context.as_deref(), "JSX"))
+                        .is_some_and(|v| super::plain_text(v).is_some()),
                     _ => matches!(english.get(&gt_hash(&call.source, call.context.as_deref(), "ICU")), Some(Value::String(_))),
                 };
                 if !found {
@@ -161,7 +172,7 @@ struct Call {
 /// `t("…")`, `t_with("…"`, `t_ctx("…", "…")`, `t_ctx_with(…)`, `t_parts("…")` and `t_text("…"`
 /// calls whose message is a string literal.
 fn calls(text: &str) -> Vec<Call> {
-    const FUNCTIONS: [&str; 6] = ["t_ctx_with", "t_parts", "t_with", "t_text", "t_ctx", "t"];
+    const FUNCTIONS: [&str; 8] = ["t_ctx_with", "t_jsx_ctx", "t_parts", "t_with", "t_text", "t_jsx", "t_ctx", "t"];
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -184,7 +195,7 @@ fn calls(text: &str) -> Vec<Call> {
             i += 1;
             continue;
         };
-        let context = function.starts_with("t_ctx").then(|| {
+        let context = function.contains("_ctx").then(|| {
             let mut next = end;
             while text[next..].starts_with([' ', '\n', ',']) {
                 next += 1;

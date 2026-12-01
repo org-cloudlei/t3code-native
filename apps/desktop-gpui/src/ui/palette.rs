@@ -5,6 +5,8 @@
 use super::tracked::tracked;
 use super::widgets::{Typography, lucide, project_badge, provider_logo};
 use crate::commands;
+use crate::i18n::{Rich, t, t_ctx, t_parts, t_with};
+use crate::i18n::{t_jsx, t_jsx_ctx};
 use crate::model::palette::{
     self as model, Action, Catalog, Description, Icon, Item, MessageMatch, Pill, Row,
     Shortcut, Submenu, Target, ThreadLine, ThreadOp, Title,
@@ -103,7 +105,7 @@ impl PaletteView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let stores = Stores::get(cx);
         let input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Search commands, projects, and threads...")
+            InputState::new(window, cx).placeholder(t("Search commands, projects, and threads..."))
         });
         let stale = |this: &mut Self, cx: &mut Context<Self>| {
             if this.open {
@@ -164,7 +166,7 @@ impl PaletteView {
         self.messages = MessageSearch::default();
         self.highlighted = None;
         self.cleared = false;
-        self.set_input("", "Search commands, projects, and threads...", window, cx);
+        self.set_input("", &t("Search commands, projects, and threads..."), window, cx);
         self.rebuild_catalog(cx);
         self.refresh();
         self.list.scroll_to(ListOffset::default());
@@ -384,7 +386,7 @@ impl PaletteView {
         self.highlighted = None;
         self.cleared = true;
         self.messages = MessageSearch::default();
-        self.set_input("", "Search...", window, cx);
+        self.set_input("", &t("Search..."), window, cx);
         self.refresh();
         self.list.scroll_to(ListOffset::default());
         cx.notify();
@@ -397,12 +399,12 @@ impl PaletteView {
         self.query = parent;
         self.highlighted = None;
         let placeholder = if self.views.is_empty() {
-            "Search commands, projects, and threads..."
+            t("Search commands, projects, and threads...")
         } else {
-            "Search..."
+            t("Search...")
         };
         let query = self.query.clone();
-        self.set_input(&query, placeholder, window, cx);
+        self.set_input(&query, &placeholder, window, cx);
         self.search_messages(cx);
         self.refresh();
         self.list.scroll_to(ListOffset::default());
@@ -500,9 +502,9 @@ impl PaletteView {
                     };
                     // `reportProjectFailure`.
                     let title = if pinned {
-                        "Failed to pin project"
+                        t("Failed to pin project")
                     } else {
-                        "Failed to unpin project"
+                        t("Failed to unpin project")
                     };
                     let toast = crate::state::Toast::error(title).error_description(error);
                     cx.update(|cx| stores.show_toast(toast, cx));
@@ -647,10 +649,10 @@ fn run_thread_op(stores: &Stores, id: String, op: ThreadOp, window: &mut Window,
                 let stores = stores.clone();
                 let id = id.clone();
                 alert
-                    .title(format!("Delete thread \"{title}\"?"))
-                    .description("This permanently clears conversation history for this thread.")
+                    .title(t_with("Delete thread \"{title}\"?", &[("title", &title)]))
+                    .description(t("This permanently clears conversation history for this thread."))
                     .show_cancel(true)
-                    .ok_text("Delete")
+                    .ok_text(t_ctx("Delete", "verb, delete the thread"))
                     .on_ok(move |_, _, _| {
                         stores.dispatch(commands::delete(&id));
                         true
@@ -700,7 +702,20 @@ fn lead_in_text(
     )
 }
 
+/// `searchMatchHintLabel`: [`Hint::label`](crate::model::palette_search::Hint) is its English source.
+fn hint_label(label: &str) -> String {
+    match label {
+        "PR" => t_ctx("PR", "abbreviation of pull request"),
+        "Branch" => t("Branch"),
+        "Project" => t("Project"),
+        "Environment" => t("Environment"),
+        "ID or link" => t("ID or link"),
+        other => other.to_owned(),
+    }
+}
+
 fn meta_dot(cx: &App) -> Div {
+
     div()
         .flex_none()
         .text_color(cx.theme().muted_foreground.opacity(0.5))
@@ -793,7 +808,7 @@ fn render_thread_line(line: &ThreadLine, cx: &App) -> Div {
         if !first {
             row = row.child(meta_dot(cx));
         }
-        row = row.child(div().flex_none().child("Current thread"));
+        row = row.child(div().flex_none().child(t("Current thread")));
     }
     row
 }
@@ -826,7 +841,7 @@ fn render_description(item: &Item, cx: &App) -> AnyElement {
             .tw_xs()
             .text_color(muted)
             .when(*current, |row| {
-                row.child(div().flex_none().child("Current"))
+                row.child(div().flex_none().child(t_jsx_ctx("Current", "this project is the current one")))
                     .child(meta_dot(cx))
             })
             .child(div().flex_none().child(location.clone()))
@@ -837,7 +852,7 @@ fn render_description(item: &Item, cx: &App) -> AnyElement {
             .truncate()
             .text_color(theme.muted_foreground.opacity(0.85))
             .child(lead_in_text(
-                &format!("{}:", hint.label),
+                &t_with("{label}:", &[("label", &hint_label(hint.label))]),
                 muted,
                 &hint.text,
                 &hint.ranges,
@@ -852,7 +867,7 @@ fn render_description(item: &Item, cx: &App) -> AnyElement {
             .truncate()
             .text_color(theme.muted_foreground.opacity(0.85))
             .child(lead_in_text(
-                if *user { "You:" } else { "Agent:" },
+                &if *user { t_jsx("You:") } else { t_jsx("Agent:") },
                 if *user {
                     extra.info_foreground
                 } else {
@@ -893,13 +908,30 @@ fn render_title(item: &Item) -> AnyElement {
             .child(text.clone())
             .into_any_element(),
         Title::NewThreadIn(project) => {
-            let text = format!("New thread in {project}");
-            let start = text.len() - project.len();
+            // The project is the message's `<span>`, wherever the language puts it.
+            let mut text = String::new();
+            let mut bold = 0..0;
+            for part in t_parts("New thread in <span>{2}</span>") {
+                match part {
+                    Rich::Text(s) => text.push_str(&s),
+                    Rich::Value(_) => text.push_str(project),
+                    Rich::Element { children, .. } => {
+                        let start = text.len();
+                        for child in children {
+                            match child {
+                                Rich::Text(s) => text.push_str(&s),
+                                _ => text.push_str(project),
+                            }
+                        }
+                        bold = start..text.len();
+                    }
+                }
+            }
             div()
                 .min_w_0()
                 .truncate()
-                .child(StyledText::new(text.clone()).with_highlights([(
-                    start..text.len(),
+                .child(StyledText::new(text).with_highlights([(
+                    bold,
                     HighlightStyle {
                         font_weight: Some(FontWeight::SEMIBOLD),
                         ..Default::default()
@@ -973,7 +1005,7 @@ impl PaletteView {
             })
             .child(render_icon(&item.icon, cx).self_start())
             .child(content)
-            .when_some(item.trailing, |row, text| {
+            .when_some(item.trailing.clone(), |row, text| {
                 row.child(
                     div()
                         .flex_none()
@@ -994,9 +1026,15 @@ impl PaletteView {
             })
             .when_some(item.pin.clone(), |row, pin| {
                 let visible = pin.pinned || target;
-                let action = format!("{} {}", if pin.pinned { "Unpin" } else { "Pin" }, pin.name);
-                let tooltip =
-                    super::keys::with_shortcut(&action, Shortcut::Pin.label(&rules, super::keys::MAC));
+                let action = if pin.pinned {
+                    t_with("Unpin {name}", &[("name", &pin.name)])
+                } else {
+                    t_with("Pin {name}", &[("name", &pin.name)])
+                };
+                let tooltip = match Shortcut::Pin.label(&rules, super::keys::MAC) {
+                    Some(shortcut) => t_with("{action} ({shortcut})", &[("action", &action), ("shortcut", &shortcut)]),
+                    None => action,
+                };
                 row.child(
                     div()
                         .id(SharedString::from(format!(
@@ -1125,8 +1163,7 @@ impl PaletteView {
                 .text_color(theme.foreground)
                 .into_any_element())
         };
-        let group =
-            |keys: Vec<Div>, label: &'static str| h_flex().gap_1().children(keys).child(label);
+        let group = |keys: Vec<Div>, label: String| h_flex().gap_1().children(keys).child(label);
         let submenu = !self.views.is_empty();
         h_flex()
             .h(px(FOOTER))
@@ -1147,33 +1184,34 @@ impl PaletteView {
                     .gap_3()
                     .child(group(
                         vec![arrow(Lucide::ArrowUp), arrow(Lucide::ArrowDown)],
-                        "Navigate",
+                        t_jsx("Navigate"),
                     ))
-                    .child(group(vec![key("Enter")], "Select"))
-                    .when(submenu, |g| g.child(group(vec![key("Backspace")], "Back")))
-                    .child(group(vec![key("Esc")], "Close")),
+                    .child(group(vec![key("Enter")], t("Select")))
+                    .when(submenu, |g| g.child(group(vec![key("Backspace")], t_jsx("Back"))))
+                    .child(group(vec![key("Esc")], t_jsx("Close"))),
             )
             .when(self.messages.pending, |footer| {
                 footer.child(
                     div()
                         .tw_xs()
                         .font_weight(FontWeight::NORMAL)
-                        .child("Searching messages…"),
+                        .child(t_jsx("Searching messages…")),
                 )
             })
     }
 
-    fn empty_message(&self) -> &'static str {
+    fn empty_message(&self) -> String {
         if self.messages.pending {
-            "Searching thread messages…"
+            t("Searching thread messages…")
         } else if self.messages.failed {
-            "Couldn't search thread messages."
+            t("Couldn't search thread messages.")
         } else if self.query.starts_with('>') {
-            "No matching actions."
+            t_jsx("No matching actions.")
         } else {
-            "No matching commands, projects, or threads."
+            t_jsx("No matching commands, projects, or threads.")
         }
     }
+
 }
 
 impl Focusable for PaletteView {

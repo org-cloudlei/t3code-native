@@ -16,6 +16,7 @@ pub mod search;
 pub mod ssh;
 pub mod store;
 
+use crate::i18n::{t, t_with};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, LazyLock};
 
@@ -218,22 +219,22 @@ impl Failure {
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned);
         let failure = match status {
-            401 => Self::blocked(Reason::Authentication, "The environment credential is invalid."),
+            401 => Self::blocked(Reason::Authentication, t("The environment credential is invalid.")),
             403 if code == Some("connect_approval_pending") => Self::transient(
                 Reason::ApprovalPending,
-                "This device is waiting for approval on the host.",
+                t("This device is waiting for approval on the host."),
             ),
             403 => Self::blocked(
                 Reason::Permission,
-                "The environment credential does not grant the required access.",
+                t("The environment credential does not grant the required access."),
             ),
             400 => Self::blocked(
                 Reason::Configuration,
-                "The environment rejected the authentication request.",
+                t("The environment rejected the authentication request."),
             ),
             404 => Self::blocked(
                 Reason::Configuration,
-                "The environment endpoint could not be found.",
+                t("The environment endpoint could not be found."),
             ),
             _ => Self::transient(
                 Reason::RemoteUnavailable,
@@ -381,7 +382,10 @@ pub fn compatibility_failure(descriptor: &serde_json::Value) -> Option<Failure> 
     if version > ORCHESTRATION_PROTOCOL_VERSION {
         return Some(Failure::blocked(
             Reason::Unsupported,
-            format!("This client is not supported by this server. Update your app or use a compatible release to connect to {host}."),
+            t_with(
+                "This client is not supported by this server. Update your app or use a compatible release to connect to {host}.",
+                &[("host", host)],
+            ),
         ));
     }
     let capabilities = descriptor.get("capabilities");
@@ -392,7 +396,10 @@ pub fn compatibility_failure(descriptor: &serde_json::Value) -> Option<Failure> 
         == Some(true);
     let mut failure = Failure::blocked(
         Reason::Unsupported,
-        format!("This client requires a newer server. Update T3 Code on {host} to connect."),
+        t_with(
+            "This client requires a newer server. Update T3 Code on {host} to connect.",
+            &[("host", host)],
+        ),
     );
     failure.server_update_required =
         self_update.is_some_and(|mode| mode != "desktop-managed" || desktop_update);

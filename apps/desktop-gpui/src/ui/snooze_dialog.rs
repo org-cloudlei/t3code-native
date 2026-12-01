@@ -4,6 +4,8 @@
 use super::dialog::{self, Variant};
 use super::popup;
 use super::widgets::{Typography, lucide};
+use crate::i18n::t;
+use crate::i18n::{t_jsx, t_jsx_ctx};
 use crate::model::snooze::{self, CustomSnooze, Unit};
 use crate::theme;
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveTime, Timelike};
@@ -141,7 +143,7 @@ impl SnoozeDialog {
     fn render_mode_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let dark = theme.is_dark();
-        let segment = |id: &'static str, label: &'static str, pressed: bool| {
+        let segment = |id: &'static str, label: String, pressed: bool| {
             let foreground = theme.foreground;
             let hover = if dark {
                 theme.input.opacity(0.32)
@@ -187,11 +189,11 @@ impl SnoozeDialog {
             .rounded(px(8.))
             .bg(theme.input.opacity(0.4))
             .child(
-                segment("mode-date", "Date and time", !self.duration)
+                segment("mode-date", t_jsx("Date and time"), !self.duration)
                     .on_click(cx.listener(|this, _, _, cx| this.set_mode(false, cx))),
             )
             .child(
-                segment("mode-duration", "Duration", self.duration)
+                segment("mode-duration", t_jsx("Duration"), self.duration)
                     .on_click(cx.listener(|this, _, _, cx| this.set_mode(true, cx))),
             )
     }
@@ -397,8 +399,8 @@ impl SnoozeDialog {
             );
         h_flex()
             .gap_3()
-            .child(field("Date", date))
-            .child(field("Time", time))
+            .child(field(t_jsx_ctx("Date", "calendar date"), date))
+            .child(field(t_jsx_ctx("Time", "time of day"), time))
     }
 
     fn render_duration_fields(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -450,7 +452,11 @@ impl SnoozeDialog {
         let unit_trigger = field_frame("unit-trigger", cx)
             .justify_between()
             .cursor_pointer()
-            .child(current.label())
+            .child(match current {
+                Unit::Minutes => t("Minutes"),
+                Unit::Hours => t("Hours"),
+                Unit::Days => t("Days"),
+            })
             .child(
                 lucide(Lucide::ChevronDown)
                     .size(px(14.))
@@ -474,7 +480,13 @@ impl SnoozeDialog {
                         let popover = popover.clone();
                         popup::item(SharedString::from(format!("unit-{}", unit.label())), cx)
                             .when(unit == current, |d| d.bg(theme.foreground.opacity(0.08)))
-                            .child(unit.label())
+                            .child(match unit {
+                                Unit::Minutes => t_jsx("Minutes"),
+                                Unit::Hours => t_jsx("Hours"),
+                                Unit::Days => t_jsx("Days"),
+                            })
+
+
                             .on_click(move |_, window, cx| {
                                 let _ = view.update(cx, |this, cx| {
                                     this.unit = unit;
@@ -487,13 +499,13 @@ impl SnoozeDialog {
             });
         h_flex()
             .gap_3()
-            .child(field("Snooze for", amount))
-            .child(field("Unit", unit))
+            .child(field(t_jsx("Snooze for"), amount))
+            .child(field(t_jsx_ctx("Unit", "unit of time"), unit))
     }
 }
 
 /// `Label` over its control, as both columns lay out.
-fn field(label: &'static str, control: impl IntoElement) -> Div {
+fn field(label: String, control: impl IntoElement) -> Div {
     v_flex()
         .flex_1()
         .min_w_0()
@@ -557,8 +569,8 @@ impl Render for SnoozeDialog {
                 dialog::popup("snooze-popup", 448., cx)
                     .child(
                         dialog::header(
-                            "Custom snooze",
-                            Some("Choose when snoozed threads return to your inbox.".into()),
+                            t_jsx("Custom snooze"),
+                            Some(t_jsx("Choose when snoozed threads return to your inbox.").into()),
                             cx,
                         )
                         .pb_3(),
@@ -573,7 +585,7 @@ impl Render for SnoozeDialog {
                             .child(fields)
                             .children(
                                 self.error
-                                    .map(|error| div().text_color(danger).child(error)),
+                                    .map(|error| div().text_color(danger).child(t(error))),
                             ),
                     )
                     .child(
@@ -582,7 +594,7 @@ impl Render for SnoozeDialog {
                                 dialog::button(
                                     "snooze-options",
                                     Some(Lucide::Settings2),
-                                    "Edit snooze options",
+                                    t_jsx("Edit snooze options"),
                                     Variant::GhostMuted,
                                     cx,
                                 )
@@ -595,7 +607,7 @@ impl Render for SnoozeDialog {
                                 dialog::button(
                                     "snooze-cancel",
                                     None,
-                                    "Cancel",
+                                    t_jsx("Cancel"),
                                     Variant::Outline,
                                     cx,
                                 )
@@ -605,7 +617,7 @@ impl Render for SnoozeDialog {
                                 dialog::button(
                                     "snooze-submit",
                                     None,
-                                    "Snooze",
+                                    t_jsx_ctx("Snooze", "verb"),
                                     Variant::Primary,
                                     cx,
                                 )

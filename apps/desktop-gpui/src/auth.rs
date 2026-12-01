@@ -232,7 +232,7 @@ pub async fn websocket_ticket(
     }
     Err(Failure::blocked(
         Reason::Configuration,
-        "The environment endpoint could not be found.",
+        crate::i18n::t("The environment endpoint could not be found."),
     )
     .at(Hop::Server))
 }

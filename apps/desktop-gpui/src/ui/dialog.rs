@@ -2,6 +2,7 @@
 //! `dialog-backdrop` surfaces from `apps/web/src/index.css`, the default-size `ui/button.tsx`
 //! variants their footers use, and `ConfirmDialogHost`, which answers `api.dialogs.confirm`.
 
+use crate::i18n::t_jsx;
 use super::widgets::{Typography, lucide};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
@@ -340,14 +341,15 @@ pub fn confirm(
                 .child(
                     footer(cx)
                         .child(
-                            button("confirm-cancel", None, "Cancel", Variant::Outline, cx)
+                            button("confirm-cancel", None, t_jsx("Cancel"), Variant::Outline, cx)
                                 .on_click(cancel),
                         )
                         .child(
                             button(
                                 "confirm-accept",
                                 None,
-                                "Confirm",
+                                t_jsx("Confirm"),
+
                                 if confirm.destructive {
                                     Variant::Destructive
                                 } else {

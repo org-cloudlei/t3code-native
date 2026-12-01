@@ -122,6 +122,8 @@ impl Default for State {
     }
 }
 
+use crate::i18n::{t, t_with};
+
 pub fn platform_name(platform: &str) -> &'static str {
     if platform == "ios" { "iOS" } else { "Android" }
 }
@@ -151,7 +153,7 @@ impl State {
 
     pub fn host_label(&self, id: &str) -> String {
         self.host(id)
-            .map_or_else(|| "Device host".into(), |host| host.label.clone())
+            .map_or_else(|| t("Device host"), |host| host.label.clone())
     }
 
     /// `deviceHubReadiness`: ready once any host is, busy while one installs or starts.
@@ -198,8 +200,7 @@ impl State {
         if platform == "android" && !has_devices && self.android_uncertain() {
             return (
                 false,
-                "The Android device list may be incomplete. Check the device host and try again."
-                    .into(),
+                t("The Android device list may be incomplete. Check the device host and try again."),
             );
         }
         let candidates: Vec<(&Host, &PlatformAvailability)> = self
@@ -223,7 +224,7 @@ impl State {
                 candidates
                     .first()
                     .and_then(|(_, p)| p.reason.clone())
-                    .unwrap_or_else(|| format!("{name} support was not detected.")),
+                    .unwrap_or_else(|| t_with("{platform} support was not detected.", &[("platform", name)])),
             );
         }
         let ready: Vec<&&Host> = supporting
@@ -243,17 +244,18 @@ impl State {
             }) {
                 return (
                     false,
-                    format!(
-                        "No {name} devices were listed because device discovery reported a problem."
+                    t_with(
+                        "No {platform} devices were listed because device discovery reported a problem.",
+                        &[("platform", name)],
                     ),
                 );
             }
             return (
                 false,
                 if platform == "ios" {
-                    "Xcode is installed, but no iOS Simulator is available. Install a runtime in Xcode Settings → Components.".into()
+                    t("Xcode is installed, but no iOS Simulator is available. Install a runtime in Xcode Settings → Components.")
                 } else {
-                    "The Android SDK is installed, but no Android device was found. Connect a phone with USB debugging on, or create a virtual device in Android Studio → Device Manager.".into()
+                    t("The Android SDK is installed, but no Android device was found. Connect a phone with USB debugging on, or create a virtual device in Android Studio → Device Manager.")
                 },
             );
         }
@@ -262,23 +264,23 @@ impl State {
             .all(|host| host.kind != "local")
             .then(|| supporting[0]);
         let message = match (remote, platform) {
-            (Some(host), "ios") if host.kind == "eas" => format!(
-                "{} starts iOS Simulators in the cloud with Expo Simulators.",
-                host.label
+            (Some(host), "ios") if host.kind == "eas" => t_with(
+                "{host} starts iOS Simulators in the cloud with Expo Simulators.",
+                &[("host", &host.label)],
             ),
-            (Some(host), _) if host.kind == "eas" => format!(
-                "{} starts Android emulators in the cloud with Expo Simulators.",
-                host.label
+            (Some(host), _) if host.kind == "eas" => t_with(
+                "{host} starts Android emulators in the cloud with Expo Simulators.",
+                &[("host", &host.label)],
             ),
             (Some(host), "ios") => {
-                format!("Xcode and iOS Simulator are available on {}.", host.label)
+                t_with("Xcode and iOS Simulator are available on {host}.", &[("host", &host.label)])
             }
-            (Some(host), _) => format!(
-                "The Android SDK and Emulator are available on {}.",
-                host.label
+            (Some(host), _) => t_with(
+                "The Android SDK and Emulator are available on {host}.",
+                &[("host", &host.label)],
             ),
-            (None, "ios") => "Xcode and iOS Simulator are available.".into(),
-            (None, _) => "The Android SDK is available.".into(),
+            (None, "ios") => t("Xcode and iOS Simulator are available."),
+            (None, _) => t("The Android SDK is available."),
         };
         (true, message)
     }

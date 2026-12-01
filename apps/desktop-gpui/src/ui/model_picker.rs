@@ -6,6 +6,8 @@
 use super::popup;
 use super::widgets::{Typography, control_base, lucide, provider_logo, tip};
 use crate::model::config::{RUNTIME_MODES, ServerConfig};
+use crate::i18n::{t, t_ctx, t_with};
+use crate::i18n::t_jsx;
 use crate::model::str_field;
 use crate::state::Stores;
 use gpui_kit::assets::IconName as Lucide;
@@ -700,10 +702,11 @@ impl Traits {
                 .clone()
                 .or_else(|| (!bars).then(|| glyph.label.clone())),
             (None, None) => None,
-            (None, Some(Control::Toggle { label, value, .. })) => Some(format!(
-                "{label} {}",
-                if *value == Some(true) { "On" } else { "Off" }
-            )),
+            (None, Some(Control::Toggle { label, value, .. })) => Some(if *value == Some(true) {
+                t_with("{option} On", &[("option", label)])
+            } else {
+                t_with("{option} Off", &[("option", label)])
+            }),
             (None, Some(effort @ Control::Select { id, label, .. })) => effort
                 .current_label()
                 .or_else(|| (id == "thinking").then(|| label.clone())),
@@ -872,7 +875,7 @@ struct PickerState {
 
 impl PickerState {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search models..."));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("Search models...")));
         let subscription = cx.subscribe(&search, |this, search, event: &InputEvent, cx| {
             if let InputEvent::Change = event {
                 let query = search.read(cx).value().to_string();
@@ -1259,6 +1262,8 @@ fn opened(props: &Props, state: &Entity<PickerState>, window: &mut Window, cx: &
     state.update(cx, |state, cx| state.reset(props, &items, window, cx));
     // The popup's own focus lands before the input is in the tree.
     let search = state.read(cx).search.clone();
+    super::widgets::sync_placeholder(&search, t("Search models..."), window, cx);
+
     window.on_next_frame(move |window, cx| {
         search.update(cx, |search, cx| search.focus(window, cx))
     });
@@ -1320,7 +1325,7 @@ fn render_trigger(props: &Props, config: &ServerConfig, open: bool, cx: &App) ->
         .selection
         .as_ref()
         .map(|s| config.model_label(s))
-        .unwrap_or_else(|| "Choose model".into());
+        .unwrap_or_else(|| t("Choose model"));
     let bars = crate::ui::settings::client_value(
         &Stores::get(cx).prefs.read(cx).prefs,
         "effortDisplay",
@@ -1514,7 +1519,7 @@ fn render_rail(frame: &Frame, config: &ServerConfig, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let mut column = v_flex().p_1().gap_1().child(
         rail_button("rail-favorites", true, frame.tab == Tab::Favorites, cx)
-            .tooltip(tip("Favorites"))
+            .tooltip(tip(t("Favorites")))
             .child(
                 filled("app-icons/StarFilled.svg")
                     .size(px(20.))
@@ -1661,9 +1666,9 @@ fn render_list(frame: &Frame, searching: bool, dismiss: Dismiss, window: &Window
             .tw_sm()
             .text_color(theme.muted_foreground)
             .child(if frame.tab == Tab::Favorites && !searching {
-                "No favorites yet"
+                t("No favorites yet")
             } else {
-                "No models found"
+                t("No models found")
             })
     });
     let several = setup.len() > 1;
@@ -1701,9 +1706,9 @@ fn render_list(frame: &Frame, searching: bool, dismiss: Dismiss, window: &Window
                                 .cursor_pointer()
                                 .hover(|d| d.underline())
                                 .child(if several {
-                                    format!("Set up {name}")
+                                    t_with("Set up {provider}", &[("provider", &name)])
                                 } else {
-                                    "Open provider setup".to_owned()
+                                    t("Open provider setup")
                                 })
                                 .on_click(move |_, window, cx| {
                                     dismiss(window, cx);
@@ -1830,7 +1835,10 @@ fn render_model_row(
                             .tw(10., 10.)
                             .font_weight(FontWeight::BOLD)
                             .text_color(update)
-                            .child(super::tracked::tracked("NEW", 0.025)),
+                            .child(super::tracked::tracked(
+                                t_ctx("New", "badge on a newly added model").to_uppercase(),
+                                0.025,
+                            )),
                     )
                 }),
         )
@@ -1850,9 +1858,9 @@ fn render_model_row(
                         .cursor_pointer()
                         .hover(move |s| s.bg(accent).text_color(foreground))
                         .tooltip(tip(if item.favorite {
-                            "Remove from favorites"
+                            t("Remove from favorites")
                         } else {
-                            "Add to favorites"
+                            t("Add to favorites")
                         }))
                         .when(show_star, |b| b.child(star.size(px(12.))))
                         .on_click({
@@ -1932,7 +1940,11 @@ fn render_more_row(
             let instance = instance.to_owned();
             move |_, _, cx| frame.toggle_more(&instance, cx)
         })
-        .child(if expanded { "Show less" } else { "Show more" })
+        .child(if expanded {
+            t_ctx("Show less", "collapses the list of older models")
+        } else {
+            t_ctx("Show more", "expands the list of older models")
+        })
         .into_any_element()
 }
 
@@ -1947,8 +1959,8 @@ fn render_column(frame: &Frame, config: &ServerConfig, cx: &App) -> AnyElement {
     };
     let heading = match (effort, others.is_empty()) {
         (Some(effort), _) => effort.label().to_owned(),
-        (None, false) => "Options".into(),
-        (None, true) => "Effort".into(),
+        (None, false) => t_ctx("Options", "heading for model options"),
+        (None, true) => t_ctx("Effort", "heading for reasoning effort levels"),
     };
     let model_label = frame
         .props
@@ -2034,7 +2046,7 @@ fn render_column(frame: &Frame, config: &ServerConfig, cx: &App) -> AnyElement {
                 body = body.child(column_row(
                     frame,
                     level,
-                    if on { "On" } else { "Off" },
+                    &if on { t_ctx("On", "option state") } else { t_ctx("Off", "option state") },
                     (*value == Some(true)) == on,
                     false,
                     keyboard_level == Some(level),
@@ -2053,7 +2065,7 @@ fn render_column(frame: &Frame, config: &ServerConfig, cx: &App) -> AnyElement {
                     .px_2()
                     .tw_sm()
                     .text_color(muted)
-                    .child("No effort levels"),
+                    .child(t_jsx("No effort levels")),
             );
         }
         None => {}
@@ -2130,7 +2142,7 @@ fn column_row(
                     div()
                         .tw_xs()
                         .text_color(theme.muted_foreground.opacity(0.7))
-                        .child("Default"),
+                        .child(t_ctx("Default", "marks the default option")),
                 )
             } else {
                 r
@@ -2185,7 +2197,11 @@ fn switch_row(
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
         .when(highlighted, |r| r.bg(hover))
-        .child(option_text(label, if on { "On" } else { "Off" }.into(), cx))
+        .child(option_text(
+            label,
+            if on { t_ctx("On", "option state") } else { t_ctx("Off", "option state") },
+            cx,
+        ))
         .child(
             div()
                 .flex_none()
@@ -2283,7 +2299,8 @@ fn option_menu_row(frame: &Frame, control: &Control, cx: &App) -> AnyElement {
                                 div()
                                     .tw_xs()
                                     .text_color(theme.muted_foreground.opacity(0.7))
-                                    .child("Default"),
+                                    .child(t_ctx("Default", "marks the default option")),
+
                             )
                         })
                         .child(
@@ -2408,7 +2425,11 @@ fn render_footer(frame: &Frame, config: &ServerConfig, cx: &App) -> AnyElement {
                     .when(value, |s| {
                         s.child(filled("app-icons/ZapFilled.svg").size(px(12.)))
                     })
-                    .child(if value { "Fast" } else { "Standard" })
+                    .child(if value {
+                        t_ctx("Fast", "response speed")
+                    } else {
+                        t_ctx("Standard", "response speed")
+                    })
                     .on_click({
                         let frame = frame.clone();
                         let id = id.clone();
@@ -2457,8 +2478,9 @@ fn render_footer_permissions(frame: &Frame, config: &ServerConfig, cx: &App) -> 
         .cursor_pointer()
         .hover(move |s| s.bg(hover).text_color(foreground))
         .child(lucide(mode_icon(current)).size(px(14.)))
-        .child(crate::model::config::runtime_mode_label(current))
+        .child(crate::model::config::runtime_mode_title(current))
         .child(lucide(Lucide::ChevronUp).size(px(12.)));
+
     let picker = frame.state.clone();
     let props = frame.props.clone();
     let focus = state.permissions_focus.clone();
@@ -2550,7 +2572,7 @@ fn permissions_section(
         .rounded(px(8.))
         .bg(theme.input.opacity(0.4))
         .p(px(2.));
-    for (index, (id, label, _)) in modes.iter().enumerate() {
+    for (index, (id, _, _)) in modes.iter().enumerate() {
         let checked = *id == current;
         let highlighted = preview.as_deref() == Some(*id) && !checked;
         toggle =
@@ -2565,7 +2587,7 @@ fn permissions_section(
                     .when(index + 1 == count, |s| s.rounded_r(px(6.)))
                     .when(checked, |s| s.bg(theme.input.opacity(0.72)))
                     .when(highlighted, |s| s.bg(theme.accent))
-                    .tooltip(tip(*label))
+                    .tooltip(tip(crate::model::config::runtime_mode_title(id)))
                     .child(lucide(mode_icon(id)).size(px(14.)).text_color(
                         if checked || highlighted {
                             foreground
@@ -2620,7 +2642,7 @@ fn permissions_section(
                 .tw_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(muted)
-                .child("Permissions"),
+                .child(t_jsx("Permissions")),
         )
         .child(toggle)
         .child(
@@ -2634,14 +2656,14 @@ fn permissions_section(
                         } else {
                             muted
                         })
-                        .child(shown.1),
+                        .child(crate::model::config::runtime_mode_title(shown.0)),
                 )
                 .child(
                     div()
                         .min_h(px(32.))
                         .tw_xs()
                         .text_color(muted)
-                        .child(shown.2),
+                        .child(crate::model::config::runtime_mode_description(shown.0)),
                 ),
         )
 }
@@ -2700,8 +2722,8 @@ impl RenderOnce for PermissionsMenu {
         let on_change = self.on_change;
         // `ComposerContextPermissions`: "Permissions · ⇧⌘A".
         let tooltip = match super::keys::label("composer.mode", cx) {
-            Some(shortcut) => format!("Permissions · {shortcut}"),
-            None => "Permissions".to_owned(),
+            Some(shortcut) => format!("{} · {shortcut}", t_jsx("Permissions")),
+            None => t_jsx("Permissions"),
         };
         Popover::new("permissions-menu")
             .appearance(false)
@@ -2721,7 +2743,8 @@ impl RenderOnce for PermissionsMenu {
                 self.trigger
                     .tooltip(tip(tooltip))
                     .child(lucide(mode_icon(current)).size(px(12.)))
-                    .child(crate::model::config::runtime_mode_label(current)),
+                    .child(crate::model::config::runtime_mode_title(current)),
+
             ))
             .content(move |_, _, cx| {
                 let popover = cx.entity();

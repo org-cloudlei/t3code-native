@@ -3,6 +3,7 @@
 
 use crate::client::{ClientHandle, Event};
 use crate::commands;
+use crate::i18n::{t, t_with};
 use crate::environment::EnvId;
 use crate::environment::store::EnvironmentsStore;
 use crate::model::config::ServerConfig;
@@ -555,12 +556,14 @@ pub enum UndoAction {
 }
 
 impl UndoAction {
-    pub fn label(self) -> &'static str {
+    /// `SHORT_SUMMARY` (`SidebarThreadUndoNotice.tsx`), short enough for the footer row.
+    pub fn short_summary(self, count: usize) -> String {
+        let count = &crate::i18n::number(count);
         match self {
-            Self::Settled => "Settled",
-            Self::Snoozed => "Snoozed",
-            Self::Unpinned => "Unpinned",
-            Self::Archived => "Archived",
+            Self::Settled => t_with("{count, plural, =1 {Settled,} other {Settled {count},}}", &[("count", count)]),
+            Self::Snoozed => t_with("{count, plural, =1 {Snoozed,} other {Snoozed {count},}}", &[("count", count)]),
+            Self::Unpinned => t_with("{count, plural, =1 {Unpinned,} other {Unpinned {count},}}", &[("count", count)]),
+            Self::Archived => t_with("{count, plural, =1 {Archived,} other {Archived {count},}}", &[("count", count)]),
         }
     }
 }
@@ -886,7 +889,7 @@ impl Stores {
         if let Some(id) = toast {
             self.close_toast(id, cx);
         }
-        let toast = Toast::info("Finishing setup").description("One moment.");
+        let toast = Toast::info(t("Finishing setup")).description(t("One moment."));
         let id = self.show_toast(toast, cx);
         self.nav.update(cx, |nav, _| nav.hold_toast = Some(id));
         true
@@ -1038,7 +1041,8 @@ impl Stores {
         let toast = match undo {
             Some(undo) => {
                 let stores = self.clone();
-                toast.action("Undo", move |id, _, cx| {
+                toast.action(t("Undo"), move |id, _, cx| {
+
                     stores.dispatch(undo.clone());
                     stores.close_toast(id, cx);
                 })

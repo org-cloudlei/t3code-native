@@ -3,6 +3,7 @@
 //! (`issueEventSentence`, `issueWriteAccess`).
 
 use super::change_request::{Actor, Reaction};
+use crate::i18n::{t, t_with};
 use super::issues::IssueState;
 use super::pull_requests::Label;
 use serde::Deserialize;
@@ -376,24 +377,24 @@ pub fn event_sentence(event: &Event) -> String {
     let detail = event.detail.as_deref();
     match (event.kind.as_str(), detail) {
         ("closed", Some(reason)) => {
-            format!("closed this as {}", close_reason_label(reason).to_lowercase())
+            t_with("closed this as {reason}", &[("reason", &close_reason_label(reason).to_lowercase())])
         }
-        ("closed", None) => "closed this".into(),
-        ("reopened", _) => "reopened this".into(),
-        ("labeled", Some(label)) => format!("added the {label} label"),
-        ("labeled", None) => "added a label".into(),
-        ("unlabeled", Some(label)) => format!("removed the {label} label"),
-        ("unlabeled", None) => "removed a label".into(),
-        ("assigned", Some(person)) => format!("assigned {person}"),
-        ("assigned", None) => "assigned someone".into(),
-        ("unassigned", Some(person)) => format!("unassigned {person}"),
-        ("unassigned", None) => "unassigned someone".into(),
-        ("renamed", Some(title)) => format!("renamed this to “{title}”"),
-        ("renamed", None) => "renamed this".into(),
-        ("referenced", Some(source)) => format!("referenced this from {source}"),
-        ("referenced", None) => "referenced this".into(),
-        (_, Some(state)) => format!("moved this to {state}"),
-        _ => "changed the state".into(),
+        ("closed", None) => t("closed this"),
+        ("reopened", _) => t("reopened this"),
+        ("labeled", Some(label)) => t_with("added the {label} label", &[("label", label)]),
+        ("labeled", None) => t("added a label"),
+        ("unlabeled", Some(label)) => t_with("removed the {label} label", &[("label", label)]),
+        ("unlabeled", None) => t("removed a label"),
+        ("assigned", Some(person)) => t_with("assigned {person}", &[("person", person)]),
+        ("assigned", None) => t("assigned someone"),
+        ("unassigned", Some(person)) => t_with("unassigned {person}", &[("person", person)]),
+        ("unassigned", None) => t("unassigned someone"),
+        ("renamed", Some(title)) => t_with("renamed this to “{title}”", &[("title", title)]),
+        ("renamed", None) => t("renamed this"),
+        ("referenced", Some(source)) => t_with("referenced this from {source}", &[("source", source)]),
+        ("referenced", None) => t("referenced this"),
+        (_, Some(state)) => t_with("moved this to {state}", &[("state", state)]),
+        _ => t("changed the state"),
     }
 }
 

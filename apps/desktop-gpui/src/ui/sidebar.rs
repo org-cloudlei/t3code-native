@@ -17,6 +17,8 @@ use super::tracked::{TIGHT, tracked};
 use super::widgets::Typography;
 use super::widgets::{icon_button, lucide, project_badge, provider_logo, tip};
 use crate::commands;
+use crate::i18n::{t, t_ctx, t_text, t_with};
+use crate::i18n::t_jsx;
 use crate::model::shell::Project;
 use crate::model::snooze;
 use crate::model::{RowStatus, Section, ThreadShell, relative_time};
@@ -199,9 +201,8 @@ pub struct SidebarView {
 impl SidebarView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let stores = Stores::get(cx);
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
-        let scope_search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search projects..."));
+        let search = cx.new(|cx| InputState::new(window, cx));
+        let scope_search = cx.new(|cx| InputState::new(window, cx));
         let subscriptions = vec![
             cx.observe(&stores.shell, |this, _, cx| {
                 this.reveal_route(cx);
@@ -438,9 +439,9 @@ impl SidebarView {
                 .unwrap_or(Value::Null);
             let usage = hp::agent_usage(&agent, by_cpu);
             let note = if by_cpu {
-                format!("Using {usage} while this machine is overloaded. Stopping it helps the rest.")
+                t_with("Using {usage} while this machine is overloaded. Stopping it helps the rest.", &[("usage", &usage)])
             } else {
-                format!("Using {usage} while memory is slowing agents down. Stopping it helps the rest.")
+                t_with("Using {usage} while memory is slowing agents down. Stopping it helps the rest.", &[("usage", &usage)])
             };
             rows = rows.child(
                 h_flex()
@@ -487,7 +488,8 @@ impl SidebarView {
         if !previous.is_empty() {
             rows = rows.child(line(
                 icon(Lucide::ArrowRightLeft),
-                format!("Handed off from {}", previous.join(", ")).into(),
+                t_text("Handed off from {1}", &[&previous.join(", ")], None).into(),
+
                 soft,
             ));
         }
@@ -502,9 +504,9 @@ impl SidebarView {
                     .text_color(color)
                     .child(div().flex_none().child(icon(Lucide::CircleAlert)))
                     .child(div().min_w_0().truncate().child(if usage_limit {
-                        "Usage limit reached"
+                        t("Usage limit reached")
                     } else {
-                        "Error occurred"
+                        t("Error occurred")
                     })),
             );
         }
@@ -751,7 +753,7 @@ impl SidebarView {
             .map(|t| t.title.clone());
         if title.is_empty() {
             self.stores
-                .show_toast(Toast::warning("Thread title cannot be empty"), cx);
+                .show_toast(Toast::warning(t("Thread title cannot be empty")), cx);
         } else if current.as_deref() != Some(title.as_str()) {
             self.stores.dispatch(commands::rename(thread_id, &title));
         }
@@ -953,8 +955,8 @@ impl SidebarView {
                 match path {
                     Some(path) => copy(path, cx),
                     None => {
-                        let toast = Toast::error("Path unavailable")
-                            .description("This thread does not have a workspace path to copy.");
+                        let toast = Toast::error(t("Path unavailable"))
+                            .description(t("This thread does not have a workspace path to copy."));
                         stores.show_toast(toast, cx);
                     }
                 }
@@ -1002,8 +1004,8 @@ impl SidebarView {
         let stores = self.stores.clone();
         let id = id.to_owned();
         cx.emit(SidebarEvent::Confirm(Confirm {
-            title: format!("Unpin thread \"{title}\"?").into(),
-            description: Some("This will move the thread out of your pinned section.".into()),
+            title: t_with("Unpin thread \"{title}\"?", &[("title", title)]).into(),
+            description: Some(t("This will move the thread out of your pinned section.").into()),
             destructive: false,
             on_confirm: Rc::new(move |_, cx| unpin_undoable(&stores, &id, cx)),
         }));
@@ -1075,7 +1077,7 @@ impl SidebarView {
                             .group_hover("sidebar-back", move |s| s.text_color(foreground))
                             .child(lucide(Lucide::ArrowLeft).size(px(16.))),
                     )
-                    .child(div().min_w_0().truncate().child("Back"))
+                    .child(div().min_w_0().truncate().child(t_jsx("Back")))
                     .on_click(move |_, _, cx| {
                         let main = stores.nav.read(cx).main_route();
                         stores.navigate(main, cx);
@@ -1086,17 +1088,17 @@ impl SidebarView {
         let config = &self.stores.config.read(cx).config;
         let pull_requests = !config.raw.is_null();
         let issues = config.capability("issues");
-        let page = |id: &'static str, icon: Lucide, label: &'static str, page: crate::state::Page, cx: &mut Context<Self>| {
+        let page = |id: &'static str, icon: Lucide, label: &str, page: crate::state::Page, cx: &mut Context<Self>| {
             let stores = self.stores.clone();
             icon_button(id, icon, 32., 16., cx)
-                .tooltip(tip(label))
+                .tooltip(tip(label.to_owned()))
                 .on_click(move |_, _, cx| stores.navigate(Route::Page(page), cx))
                 .into_any_element()
         };
         let settings = {
             let stores = self.stores.clone();
             icon_button("settings", Lucide::Settings, 32., 16., cx)
-                .tooltip(tip("Settings"))
+                .tooltip(tip(t("Settings")))
                 .on_click(move |_, _, cx| stores.navigate(Route::Settings, cx))
                 .into_any_element()
         };
@@ -1105,18 +1107,19 @@ impl SidebarView {
             items.push(page(
                 "pull-requests",
                 Lucide::GitPullRequestArrow,
-                "Pull requests",
+                &t("Pull requests"),
                 crate::state::Page::PullRequests,
                 cx,
             ));
         }
         if issues {
-            items.push(page("issues", Lucide::CircleDot, "Issues", crate::state::Page::Issues, cx));
+            let issues = t_ctx("Issues", "sidebar link to the list of issues");
+            items.push(page("issues", Lucide::CircleDot, &issues, crate::state::Page::Issues, cx));
         }
         items.push(page(
             "usage",
             Lucide::ChartNoAxesColumn,
-            "Usage",
+            &t("Usage"),
             crate::state::Page::Usage,
             cx,
         ));
@@ -1128,15 +1131,11 @@ impl SidebarView {
         let Some((action, count)) = self.stores.undo.read(cx).notice() else {
             return spacer.into_any_element();
         };
-        let summary = if count == 1 {
-            format!("{},", action.label())
-        } else {
-            format!("{} {count},", action.label())
-        };
+        let summary = action.short_summary(count);
         // `threadUndoLabel`.
         let label = match super::keys::label("thread.undo", cx) {
-            Some(shortcut) => format!("{shortcut} to undo"),
-            None => "Undo".to_owned(),
+            Some(shortcut) => t_with("{shortcut} to undo", &[("shortcut", &shortcut)]),
+            None => t("Undo"),
         };
         let theme = cx.theme();
         let extra = theme::extra(cx);
@@ -1206,7 +1205,7 @@ impl SidebarView {
             return;
         }
         cx.emit(SidebarEvent::Confirm(Confirm {
-            title: format!("Archive thread \"{}\"?", thread.title).into(),
+            title: t_with("Archive thread \"{title}\"?", &[("title", &thread.title)]).into(),
             description: None,
             destructive: false,
             on_confirm: Rc::new(archive),
@@ -1228,10 +1227,8 @@ impl SidebarView {
             return;
         }
         cx.emit(SidebarEvent::Confirm(Confirm {
-            title: format!("Delete thread \"{}\"?", thread.title).into(),
-            description: Some(
-                "This permanently clears conversation history for this thread.".into(),
-            ),
+            title: t_with("Delete thread \"{title}\"?", &[("title", &thread.title)]).into(),
+            description: Some(t("This permanently clears conversation history for this thread.").into()),
             destructive: true,
             on_confirm: Rc::new(delete),
         }));
@@ -1267,7 +1264,8 @@ impl SidebarView {
             .tw_xs()
             .font_weight(FontWeight::MEDIUM)
             .text_color(color)
-            .child(section.label())
+            .child(section.title())
+
             .child(div().flex_1())
             .child(
                 div()
@@ -1372,9 +1370,9 @@ impl SidebarView {
                 .into_any_element(),
         };
         let tooltip = if names.is_empty() {
-            "Projects".to_owned()
+            t("Projects")
         } else {
-            format!("Projects: {}", names.join(", "))
+            t_with("Projects: {projects}", &[("projects", &names.join(", "))])
         };
         let trigger = div()
             .id("project-scope")
@@ -1428,7 +1426,7 @@ impl SidebarView {
     ) -> impl IntoElement {
         let theme = cx.theme().clone();
         let extra = theme::extra(cx);
-        let action = |id: &'static str, icon: Option<Lucide>, label: &'static str| {
+        let action = |id: &'static str, icon: Option<Lucide>, label: String| {
             let hover_text = theme.sidebar_foreground;
             h_flex()
                 .id(id)
@@ -1455,23 +1453,24 @@ impl SidebarView {
             .tw_xs()
             .text_color(theme.muted_foreground.opacity(0.6));
         if no_projects {
-            return block.child("No projects yet").child(
-                action("empty-add-project", Some(Lucide::Plus), "Add project")
+            return block.child(t_jsx("No projects yet")).child(
+                action("empty-add-project", Some(Lucide::Plus), t_jsx("Add project"))
                     .on_click(cx.listener(|_, _, window, cx| super::add_project(window, cx))),
             );
         }
         let Some(first) = scope_names.first() else {
-            return block.child("No threads yet");
+            return block.child(t_jsx("No threads yet"));
         };
         let many = scope_names.len() > 1;
         let message = match (has_settled, many) {
-            (true, true) => "No active threads in these projects".to_owned(),
-            (true, false) => format!("No active threads in {first}"),
-            (false, true) => "No threads in these projects yet".to_owned(),
-            (false, false) => format!("No threads in {first} yet"),
+            (true, true) => t("No active threads in these projects"),
+            (true, false) => t_with("No active threads in {project}", &[("project", first)]),
+            (false, true) => t("No threads in these projects yet"),
+            (false, false) => t_with("No threads in {project} yet", &[("project", first)]),
         };
         block.child(message).child(
-            action("empty-show-all", None, "Show all projects")
+            action("empty-show-all", None, t_jsx("Show all projects"))
+
                 .on_click(cx.listener(|this, _, _, cx| this.set_scope(Vec::new(), cx))),
         )
     }
@@ -1542,7 +1541,7 @@ fn render_scope_menu(
                             .flex_none()
                             .text_color(theme.muted_foreground),
                     )
-                    .child(label("Add project".into()))
+                    .child(label(t("Add project")))
                     .on_click(move |_, window, cx| {
                         popover_add.update(cx, |state, cx| state.dismiss(window, cx));
                         super::add_project(window, cx);
@@ -1559,7 +1558,7 @@ fn render_scope_menu(
                         scope.is_empty(),
                         cx,
                     ))
-                    .child(label("All projects".into()))
+                    .child(label(t("All projects")))
                     .on_click(move |_, window, cx| {
                         let _ = view.update(cx, |this, cx| this.set_scope(Vec::new(), cx));
                         popover.update(cx, |state, cx| state.dismiss(window, cx));
@@ -1637,7 +1636,7 @@ fn render_scope_menu(
                 .text_center()
                 .tw_sm()
                 .text_color(theme.muted_foreground)
-                .child("No matching projects."),
+                .child(t_jsx("No matching projects.")),
         );
     }
     super::popup::surface(cx)
@@ -1688,7 +1687,7 @@ pub(crate) fn project_environment_badge(
                 .iter()
                 .find(|v| v.id == m.environment_id)
                 .map(|v| (v.label.clone(), v.machine_icon()))
-                .unwrap_or_else(|| ("Remote".into(), Lucide::Server))
+                .unwrap_or_else(|| (t_ctx("Remote", "machine location"), Lucide::Server))
         })
         .collect();
     remote.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1701,9 +1700,9 @@ pub(crate) fn project_environment_badge(
     }
     let labels = labels.join(", ");
     let description = if remote.len() < members.len() {
-        format!("Also on {labels}")
+        t_with("Also on {labels}", &[("labels", &labels)])
     } else {
-        format!("On {labels}")
+        t_with("On {labels}", &[("labels", &labels)])
     };
     Some(
         div()
@@ -1726,8 +1725,9 @@ fn snooze_with(stores: &Stores, thread_id: &str, preset: &snooze::Preset, cx: &m
             stores.undoable(UndoAction::Snoozed, thread_id, vec![commands::unsnooze(thread_id)], cx);
         }
         None => {
-            let toast = Toast::warning("Could not snooze thread")
-                .description("That snooze time has passed. Choose another time.");
+            let toast = Toast::warning(t("Could not snooze thread"))
+                .description(t("That snooze time has passed. Choose another time."));
+
             stores.show_toast(toast, cx);
         }
     }
@@ -1910,7 +1910,7 @@ impl SidebarView {
                         .rounded(px(4.))
                         .text_color(foreground.opacity(0.64))
                         .hover(move |b| b.bg(warning.opacity(0.24)).text_color(foreground))
-                        .tooltip(tip("Dismiss notice"))
+                        .tooltip(tip(t("Dismiss notice")))
                         .child(lucide(Lucide::X).size(px(12.)))
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
@@ -1976,7 +1976,7 @@ impl SidebarView {
                     let label = thread_title.unwrap_or_else(|| {
                         let agent_name = agent.get("agent").and_then(Value::as_str).unwrap_or("agent");
                         if thread_id.is_none() {
-                            format!("{agent_name} (shared)")
+                            t_with("{agent} (shared)", &[("agent", agent_name)])
                         } else {
                             agent_name.to_owned()
                         }
@@ -2000,7 +2000,7 @@ impl SidebarView {
                     if let Some(id) = thread_id {
                         let stores = stores.clone();
                         row = row.child(
-                            link(SharedString::from(format!("pressure-stop-{index}")), "Force stop".into(), muted)
+                            link(SharedString::from(format!("pressure-stop-{index}")), t_jsx("Force stop").into(), muted)
                                 .on_click(move |_, _, _| {
                                     stores.client.call(
                                         "orchestration.forceStopThread",
@@ -2021,20 +2021,21 @@ impl SidebarView {
                 .border_t_1()
                 .border_color(theme.border.opacity(0.6))
                 .tw_xs()
-                .child(div().text_color(muted).child(super::tracked::tracked("Dismiss notice", 0.)));
-            let options: Vec<(&str, hp::Hide)> = [
-                until_clear.then_some(("Until it clears", hp::Hide::UntilClear)),
-                Some(("For 1 hour", hp::Hide::Hour)),
-                Some(("Until tomorrow", hp::Hide::Tomorrow)),
+                .child(div().text_color(muted).child(super::tracked::tracked(t_jsx("Dismiss notice"), 0.)));
+            let options: Vec<(&str, String, hp::Hide)> = [
+                until_clear.then(|| ("clear", t_jsx("Until it clears"), hp::Hide::UntilClear)),
+                Some(("hour", t_jsx("For 1 hour"), hp::Hide::Hour)),
+                Some(("tomorrow", t_jsx("Until tomorrow"), hp::Hide::Tomorrow)),
             ]
             .into_iter()
             .flatten()
             .collect();
-            for (label, choice) in options {
+            for (key, label, choice) in options {
                 let hide = hide.clone();
                 let popover = popover.clone();
                 footer = footer.child(
-                    link(SharedString::from(format!("pressure-hide-{label}")), label.into(), fg)
+                    link(SharedString::from(format!("pressure-hide-{key}")), label.into(), fg)
+
                         .on_click(move |_, window, cx| {
                             hide(choice, cx);
                             popover.update(cx, |state, cx| state.dismiss(window, cx));
@@ -2121,7 +2122,10 @@ fn header_button(
 impl Render for SidebarView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::debug::render("sidebar");
+        super::widgets::sync_placeholder(&self.search, t_ctx("Search", "search field placeholder"), window, cx);
+        super::widgets::sync_placeholder(&self.scope_search, t("Search projects..."), window, cx);
         let backdrop = self.backdrop(cx);
+
         let on_art = backdrop.is_some();
         crate::stats::bump(&crate::stats::SIDEBAR_RENDERS);
         let theme = cx.theme().clone();
@@ -2134,9 +2138,9 @@ impl Render for SidebarView {
             header_button(id, icon, 14., on_art, cx)
                 .when(!enabled, |b| b.opacity(0.64).cursor_default())
                 .tooltip(tip(if back {
-                    super::keys::titled("Go back", "navigation.back", cx)
+                    super::keys::titled(&t("Go back"), "navigation.back", cx)
                 } else {
-                    super::keys::titled("Go forward", "navigation.forward", cx)
+                    super::keys::titled(&t("Go forward"), "navigation.forward", cx)
                 }))
                 .on_click(move |_, _, cx| {
                     if back {
@@ -2178,9 +2182,8 @@ impl Render for SidebarView {
                 .child(
                     // The sidebar is open whenever this renders: `PanelLeftClose`.
                     header_button("toggle-sidebar", Lucide::PanelLeftClose, 16., on_art, cx)
-                        .tooltip(tip(super::keys::with_shortcut(
-                            "Toggle main sidebar",
-                            super::keys::label_in(
+                        .tooltip(tip(
+                            match super::keys::label_in(
                                 "sidebar.toggle",
                                 super::keys::context().set(
                                     "usagePageOpen",
@@ -2188,8 +2191,13 @@ impl Render for SidebarView {
                                         == Route::Page(crate::state::Page::Usage),
                                 ),
                                 cx,
-                            ),
-                        )))
+                            ) {
+                                Some(shortcut) => {
+                                    t_with("Toggle main sidebar ({shortcut})", &[("shortcut", &shortcut)])
+                                }
+                                None => t("Toggle main sidebar"),
+                            },
+                        ))
                         .on_click(toggle_sidebar),
                 )
                 .child(
@@ -2298,11 +2306,16 @@ impl Render for SidebarView {
                     .child(self.render_scope_picker(cx))
                     .child(
                         icon_button("new-thread", Lucide::SquarePen, 28., 16., cx)
-                            .tooltip(tip(super::keys::with_shortcut(
-                                "New thread",
-                                super::keys::label("chat.new", cx)
-                                    .or_else(|| super::keys::label("chat.newLocal", cx)),
-                            )))
+                            .tooltip(tip(
+                                match super::keys::label("chat.new", cx)
+                                    .or_else(|| super::keys::label("chat.newLocal", cx))
+                                {
+                                    Some(shortcut) => {
+                                        t_with("New thread ({shortcut})", &[("shortcut", &shortcut)])
+                                    }
+                                    None => t("New thread"),
+                                },
+                            ))
                             .on_click(new_thread),
                     ),
             )
@@ -2359,7 +2372,14 @@ impl Render for SidebarView {
                             .rounded_full()
                             .opacity(0.6)
                             .cursor_not_allowed()
-                            .tooltip(tip("Updates unavailable: Automatic updates are not available because no update feed is configured."))
+                            // The detail is the desktop updater's own message, which it never translates.
+                            .tooltip(tip(t_with(
+                                "{tooltip}: {detail}",
+                                &[
+                                    ("tooltip", &t("Updates unavailable")),
+                                    ("detail", "Automatic updates are not available because no update feed is configured."),
+                                ],
+                            )))
                             .child(
                                 lucide(Lucide::RefreshCw)
                                     .size(px(16.))
@@ -2390,7 +2410,7 @@ fn snooze_trigger(thread_id: &str, stores: Stores, cx: &mut Context<SidebarView>
     Popover::new(SharedString::from(format!("snooze-menu-{thread_id}")))
         .appearance(false)
         .anchor(Anchor::TopLeft)
-        .trigger(super::popup::trigger(trigger).tooltip("Snooze thread"))
+        .trigger(super::popup::trigger(trigger).tooltip(t_jsx("Snooze thread")))
         .content(move |_, _, cx| {
             let popover = cx.entity();
             let mut menu = super::popup::menu(cx);
@@ -2434,12 +2454,13 @@ fn snooze_trigger(thread_id: &str, stores: Stores, cx: &mut Context<SidebarView>
             menu.when(has_presets, |menu| menu.child(super::popup::separator(cx)))
                 .child(
                     super::popup::item("snooze-custom", cx)
-                        .child("Custom…")
+                        .child(t_jsx("Custom…"))
                         .on_click(move |_, window, cx| {
                             cx.stop_propagation();
                             popover.update(cx, |state, cx| state.dismiss(window, cx));
                             let _ = view.update(cx, |sidebar, cx| {
                                 sidebar.request_custom_snooze(id.clone(), cx)
+
                             });
                         }),
                 )

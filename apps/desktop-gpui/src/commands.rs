@@ -257,8 +257,8 @@ pub fn title_seed(text: &str, attachments: &[Value]) -> String {
     let kind = |a: &Value| a.get("type").and_then(Value::as_str).map(str::to_owned);
     match attachments.iter().filter(|a| kind(a).as_deref() == Some("image")).count() {
         0 => {}
-        1 => return "Attached image".into(),
-        _ => return "Attached images".into(),
+        1 => return crate::i18n::t("Attached image"),
+        _ => return crate::i18n::t("Attached images"),
     }
     let name = attachments
         .first()
@@ -266,9 +266,10 @@ pub fn title_seed(text: &str, attachments: &[Value]) -> String {
         .map(|n| n.split_whitespace().collect::<Vec<_>>().join(" "))
         .unwrap_or_default();
     if !name.is_empty() {
-        return truncate(&format!("File: {name}"));
+        return truncate(&crate::i18n::t_with("File: {name}", &[("name", &name)]));
     }
-    "New thread".into()
+    crate::i18n::t("New thread")
+
 }
 
 /// `orchestration.launchThread` input for a draft's first message.

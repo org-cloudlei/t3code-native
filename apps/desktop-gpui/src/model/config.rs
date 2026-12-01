@@ -2,6 +2,7 @@
 //! settings and keybinding updates.
 
 use super::str_field;
+use crate::i18n::{t, t_ctx, t_with};
 use serde_json::Value;
 
 #[derive(Clone, Debug)]
@@ -153,21 +154,21 @@ impl Provider {
 
     /// Why the picker cannot use this instance (`describeUnavailableInstance`).
     pub fn unavailable_label(&self) -> String {
-        let label = &self.display_name;
+        let label = ("label", self.display_name.as_str());
         if (!self.enabled && self.is_available) || self.status == "disabled" {
-            return format!("{label}: Disabled in settings.");
+            return t_with("{label}: Disabled in settings.", &[label]);
         }
         if self.status == "ready" && self.is_available {
-            return label.clone();
+            return self.display_name.clone();
         }
-        let state = match self.status.as_str() {
-            "error" => "Unavailable",
-            "warning" => "Limited",
-            _ => "Not ready",
-        };
-        match &self.message {
-            Some(message) => format!("{label}: {state}. {message}"),
-            None => format!("{label}: {state}."),
+        let message = self.message.as_deref().map(str::trim).filter(|m| !m.is_empty());
+        match (self.status.as_str(), message) {
+            ("error", Some(message)) => t_with("{label}: Unavailable. {message}", &[label, ("message", message)]),
+            ("warning", Some(message)) => t_with("{label}: Limited. {message}", &[label, ("message", message)]),
+            (_, Some(message)) => t_with("{label}: Not ready. {message}", &[label, ("message", message)]),
+            ("error", None) => t_with("{label}: Unavailable.", &[label]),
+            ("warning", None) => t_with("{label}: Limited.", &[label]),
+            (_, None) => t_with("{label}: Not ready.", &[label]),
         }
     }
 }
@@ -524,8 +525,7 @@ impl ServerConfig {
         self.raw
             .pointer("/environment/label")
             .and_then(Value::as_str)
-            .unwrap_or("Local")
-            .to_owned()
+            .map_or_else(|| t_ctx("Local", "machine location"), str::to_owned)
     }
 
     pub fn capability(&self, name: &str) -> bool {
@@ -615,12 +615,24 @@ pub const RUNTIME_MODES: &[(&str, &str, &str)] = &[
     ),
 ];
 
-pub fn runtime_mode_label(mode: &str) -> &'static str {
-    RUNTIME_MODES
-        .iter()
-        .find(|(id, _, _)| *id == mode)
-        .map(|(_, label, _)| *label)
-        .unwrap_or("Full access")
+/// A [`RUNTIME_MODES`] label in the active language (`runtimeModeConfig`).
+pub fn runtime_mode_title(mode: &str) -> String {
+    match mode {
+        "approval-required" => t_ctx("Supervised", "permission mode, agent asks before acting"),
+        "auto-accept-edits" => t("Auto-accept edits"),
+        "auto" => t_ctx("Auto", "permission mode, provider approves routine actions"),
+        _ => t("Full access"),
+    }
+}
+
+/// A [`RUNTIME_MODES`] description in the active language.
+pub fn runtime_mode_description(mode: &str) -> String {
+    match mode {
+        "approval-required" => t("Ask before commands and file changes."),
+        "auto-accept-edits" => t("Auto-approve edits, ask before other actions."),
+        "auto" => t("Supported providers approve routine actions; others still ask."),
+        _ => t("Allow commands and edits without prompts."),
+    }
 }
 
 #[cfg(test)]

@@ -106,11 +106,11 @@ pub fn resolve_pairing_target(host: &str, pairing_code: &str) -> Result<PairingT
         None => {
             let host = host.trim();
             if host.is_empty() {
-                return Err("Enter a backend host.".into());
+                return Err(crate::i18n::t("Enter a backend host."));
             }
             let code = pairing_code.trim();
             if code.is_empty() {
-                return Err("Enter a pairing code.".into());
+                return Err(crate::i18n::t("Enter a pairing code."));
             }
             (host.to_owned(), code.to_owned())
         }

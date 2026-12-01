@@ -300,8 +300,8 @@ impl SidebarView {
                     self.snooze_threads(&keys, &until, cx);
                 }
                 None => {
-                    let toast = Toast::warning("Could not snooze thread")
-                        .description("That snooze time has passed. Choose another time.");
+                    let toast = Toast::warning(t("Could not snooze thread"))
+                        .description(t("That snooze time has passed. Choose another time."));
                     stores.show_toast(toast, cx);
                 }
             },
@@ -352,14 +352,12 @@ impl SidebarView {
                     return;
                 }
                 cx.emit(SidebarEvent::Confirm(Confirm {
-                    title: if count == 1 {
-                        "Delete 1 thread?".into()
-                    } else {
-                        format!("Delete {count} threads?").into()
-                    },
-                    description: Some(
-                        "This permanently clears conversation history for these threads.".into(),
-                    ),
+                    title: t_with(
+                        "{count, plural, one {Delete {count} thread?} other {Delete {count} threads?}}",
+                        &[("count", &crate::i18n::number(count))],
+                    )
+                    .into(),
+                    description: Some(t("This permanently clears conversation history for these threads.").into()),
                     destructive: true,
                     on_confirm: Rc::new(delete),
                 }));
@@ -383,8 +381,9 @@ impl SidebarView {
         let stores = self.stores.clone();
         let view = cx.entity().downgrade();
         cx.emit(SidebarEvent::Confirm(Confirm {
-            title: format!("Unpin thread \"{title}\"?").into(),
-            description: Some("This will move the thread out of your pinned section.".into()),
+            title: t_with("Unpin thread \"{title}\"?", &[("title", &title)]).into(),
+            description: Some(t("This will move the thread out of your pinned section.").into()),
+
             destructive: false,
             on_confirm: Rc::new(move |_, cx| {
                 unpin_undoable(&stores, &id, cx);

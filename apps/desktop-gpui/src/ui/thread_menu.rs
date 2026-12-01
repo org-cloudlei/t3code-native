@@ -2,6 +2,7 @@
 //! `apps/web/src/components/threadActionMenu.logic.ts`, shown the way the desktop app's
 //! `ElectronMenu.showContextMenu` turns those items into an OS menu.
 
+use crate::i18n::{number, t, t_ctx, t_with};
 use crate::model::snooze::Preset;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::native_menu::NativeMenu;
@@ -63,13 +64,14 @@ pub struct BulkState {
 
 pub fn build_bulk_items(state: &BulkState) -> Vec<Item> {
     let bulk = |label: String, choice: Bulk| item(label, Choice::Bulk(choice));
+    let count = |n: usize| number(n);
     let mut items = Vec::new();
     if state.pinned > 0 {
-        items.push(bulk(format!("Unpin ({})", state.pinned), Bulk::Unpin));
+        items.push(bulk(t_with("Unpin ({count})", &[("count", &count(state.pinned))]), Bulk::Unpin));
     }
     items.push(Item {
         disabled: state.settling == 0,
-        ..bulk(format!("Settle ({})", state.settling), Bulk::Settle)
+        ..bulk(t_with("Settle ({count})", &[("count", &count(state.settling))]), Bulk::Settle)
     });
     if state.can_snooze {
         let mut children: Vec<Item> = state
@@ -82,32 +84,35 @@ pub fn build_bulk_items(state: &BulkState) -> Vec<Item> {
             .collect();
         children.push(Item {
             separator_before: !state.snooze_presets.is_empty(),
-            ..bulk("Custom…".into(), Bulk::SnoozeCustom)
+            ..bulk(t("Custom…"), Bulk::SnoozeCustom)
         });
-        items.push(submenu(format!("Snooze ({})", state.count), children));
+        items.push(submenu(t_with("Snooze ({count})", &[("count", &count(state.count))]), children));
     }
     if state.titles_supported > 0 {
         items.push(if state.titles_actionable == 0 {
             Item {
                 disabled: true,
                 ..bulk(
-                    format!("Regenerating… ({})", state.titles_supported),
+                    t_with("Regenerating… ({count})", &[("count", &count(state.titles_supported))]),
                     Bulk::RegenerateTitles,
                 )
             }
         } else {
             bulk(
-                format!("Regenerate titles ({})", state.titles_actionable),
+                t_with("Regenerate titles ({count})", &[("count", &count(state.titles_actionable))]),
                 Bulk::RegenerateTitles,
             )
         });
     }
     if state.mark_unread > 0 {
-        items.push(bulk(format!("Mark unread ({})", state.mark_unread), Bulk::MarkUnread));
+        items.push(bulk(
+            t_with("Mark unread ({count})", &[("count", &count(state.mark_unread))]),
+            Bulk::MarkUnread,
+        ));
     }
     items.push(Item {
         destructive: true,
-        ..bulk(format!("Delete ({})", state.count), Bulk::Delete)
+        ..bulk(t_with("Delete ({count})", &[("count", &count(state.count))]), Bulk::Delete)
     });
     items
 }
@@ -132,9 +137,9 @@ pub struct ProjectMenu {
 /// New thread, Copy path, Pin or Unpin project when the project can be pinned, and Project
 /// settings.
 pub fn project_menu(project_id: &str, pinned: Option<bool>) -> NativeMenu {
-    let entry = |label: &str, choice: ProjectChoice| {
+    let entry = |label: String, choice: ProjectChoice| {
         MenuItem::action(
-            os_label(label),
+            os_label(&label),
             ProjectMenu {
                 project_id: project_id.to_owned(),
                 choice,
@@ -142,15 +147,15 @@ pub fn project_menu(project_id: &str, pinned: Option<bool>) -> NativeMenu {
         )
     };
     let mut items = vec![
-        entry("New thread", ProjectChoice::NewThread),
-        entry("Copy path", ProjectChoice::CopyPath),
+        entry(t("New thread"), ProjectChoice::NewThread),
+        entry(t("Copy path"), ProjectChoice::CopyPath),
     ];
     match pinned {
-        Some(true) => items.push(entry("Unpin project", ProjectChoice::Unpin)),
-        Some(false) => items.push(entry("Pin project", ProjectChoice::Pin)),
+        Some(true) => items.push(entry(t("Unpin project"), ProjectChoice::Unpin)),
+        Some(false) => items.push(entry(t("Pin project"), ProjectChoice::Pin)),
         None => {}
     }
-    items.push(entry("Project settings", ProjectChoice::Settings));
+    items.push(entry(t("Project settings"), ProjectChoice::Settings));
     NativeMenu::from(Menu::new("").items(items))
 }
 
@@ -226,27 +231,27 @@ pub fn build_items(state: &MenuState) -> Vec<Item> {
     let mut items = Vec::new();
     if let Some(branch) = &state.branch {
         items.push(item(
-            format!("New thread on {branch}"),
+            t_with("New thread on {branch}", &[("branch", branch)]),
             Choice::NewThreadOnBranch,
         ));
     }
     if state.supports.pinning {
         items.push(if state.pinned {
-            item("Unpin thread", Choice::Unpin)
+            item(t("Unpin thread"), Choice::Unpin)
         } else {
-            item("Pin thread", Choice::Pin)
+            item(t("Pin thread"), Choice::Pin)
         });
     }
     if state.supports.settlement {
         items.push(if state.settled {
-            item("Un-settle thread", Choice::Unsettle)
+            item(t("Un-settle thread"), Choice::Unsettle)
         } else {
-            item("Settle thread", Choice::Settle)
+            item(t("Settle thread"), Choice::Settle)
         });
     }
     if state.supports.snooze {
         if state.snoozed {
-            items.push(item("Wake thread", Choice::Wake));
+            items.push(item(t("Wake thread"), Choice::Wake));
         } else {
             let mut children: Vec<Item> = state
                 .snooze_presets
@@ -258,79 +263,80 @@ pub fn build_items(state: &MenuState) -> Vec<Item> {
                 .collect();
             children.push(Item {
                 separator_before: !state.snooze_presets.is_empty(),
-                ..item("Custom…", Choice::SnoozeCustom)
+                ..item(t("Custom…"), Choice::SnoozeCustom)
             });
             items.push(Item {
                 disabled: !state.can_snooze_now,
-                ..submenu("Snooze", children)
+                ..submenu(t_ctx("Snooze", "verb, snooze the thread"), children)
             });
         }
     }
     items.push(Item {
         disabled: !state.can_rename,
         separator_before: true,
-        ..item("Rename thread", Choice::Rename)
+        ..item(t("Rename thread"), Choice::Rename)
     });
     if state.supports.title_regeneration {
         items.push(Item {
             disabled: state.regenerating_title,
             ..item(
                 if state.regenerating_title {
-                    "Regenerating…"
+                    t("Regenerating…")
                 } else {
-                    "Regenerate title"
+                    t("Regenerate title")
                 },
                 Choice::RegenerateTitle,
             )
         });
     }
     if state.can_mark_unread && !state.running {
-        items.push(item("Mark unread", Choice::MarkUnread));
+        items.push(item(t("Mark unread"), Choice::MarkUnread));
     }
     if let Some((project, active)) = &state.project_filter {
         items.push(item(
             if *active {
-                "Show all projects".to_owned()
+                t("Show all projects")
             } else {
-                format!("Filter by {project}")
+                t_with("Filter by {project}", &[("project", project)])
             },
             Choice::FilterByProject,
         ));
     }
     if state.supports.auto_settle_opt_out {
         items.push(submenu(
-            "Auto-settle behavior",
+            t("Auto-settle behavior"),
             vec![
                 Item {
                     checked: Some(state.auto_settle_enabled),
-                    ..item("Follow settings", Choice::AutoSettle(true))
+                    ..item(t("Follow settings"), Choice::AutoSettle(true))
                 },
                 Item {
                     checked: Some(!state.auto_settle_enabled),
-                    ..item("Never", Choice::AutoSettle(false))
+                    ..item(t_ctx("Never", "auto-settle never"), Choice::AutoSettle(false))
                 },
             ],
         ));
     }
-    let mut copy = vec![item("Path", Choice::CopyPath)];
+    let mut copy = vec![item(t_ctx("Path", "copy the file path"), Choice::CopyPath)];
     if state.branch.is_some() {
-        copy.push(item("Branch", Choice::CopyBranch));
+        copy.push(item(t_ctx("Branch", "copy the git branch name"), Choice::CopyBranch));
     }
-    copy.push(item("Thread", Choice::CopyThread));
-    copy.push(item("Thread ID", Choice::CopyThreadId));
+    copy.push(item(t_ctx("Thread", "copy the thread contents"), Choice::CopyThread));
+    copy.push(item(t("Thread ID"), Choice::CopyThreadId));
     items.push(Item {
         separator_before: true,
-        ..submenu("Copy", copy)
+        ..submenu(t_ctx("Copy", "submenu of things to copy"), copy)
     });
-    items.push(item("Project settings", Choice::ProjectSettings));
+    items.push(item(t("Project settings"), Choice::ProjectSettings));
     items.push(Item {
         disabled: state.running,
         separator_before: true,
-        ..item("Archive thread", Choice::Archive)
+        ..item(t("Archive thread"), Choice::Archive)
     });
     items.push(Item {
         destructive: true,
-        ..item("Delete", Choice::Delete)
+        ..item(t_ctx("Delete", "verb, delete the thread"), Choice::Delete)
+
     });
     items
 }

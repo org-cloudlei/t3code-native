@@ -2,6 +2,8 @@
 //! and the agent could not finish asks here, over everything else, one prompt at a time.
 
 use crate::environment::ssh::{self, PasswordRequest};
+use crate::i18n::{Rich, t, t_parts};
+use crate::i18n::t_jsx;
 use crate::ui::dialog::{self, Variant};
 use crate::ui::settings::kit;
 use crate::ui::widgets::Typography;
@@ -179,10 +181,6 @@ impl Render for Host {
         let theme = cx.theme().clone();
         let expired = self.expired();
         let target = describe(request);
-        let (head, tail) = (
-            "Enter the password or verification code required by ",
-            ". T3 Code passes your response to the local SSH process and keeps it in memory to reuse for this host. T3 Code does not write it to disk.",
-        );
         let run = |len: usize, family: SharedString| TextRun {
             len,
             font: font(family),
@@ -191,11 +189,19 @@ impl Render for Host {
             underline: None,
             strikethrough: None,
         };
-        let description = StyledText::new(format!("{head}{target}{tail}")).with_runs(vec![
-            run(head.len(), theme.font_family.clone()),
-            run(target.len(), theme.mono_font_family.clone()),
-            run(tail.len(), theme.font_family.clone()),
-        ]);
+        // The target is the message's `<code>`, in the mono font wherever the language puts it.
+        let (mut text, mut runs) = (String::new(), Vec::new());
+        for part in t_parts(
+            "Enter the password or verification code required by <code>{2}</code>. T3 Code passes your response to the local SSH process and keeps it in memory to reuse for this host. T3 Code does not write it to disk.",
+        ) {
+            let (piece, family) = match part {
+                Rich::Text(piece) => (piece, theme.font_family.clone()),
+                _ => (target.clone(), theme.mono_font_family.clone()),
+            };
+            runs.push(run(piece.len(), family));
+            text.push_str(&piece);
+        }
+        let description = StyledText::new(text).with_runs(runs);
         let seconds = ((request.expires_at_ms - self.now_ms).max(0) + 999) / 1000;
         let countdown = if expired {
             div()
@@ -203,7 +209,7 @@ impl Render for Host {
                 .tw_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.danger)
-                .child("Expired")
+                .child(t("Expired"))
         } else {
             div()
                 .flex_none()
@@ -211,8 +217,10 @@ impl Render for Host {
                 .text_color(theme.muted_foreground)
                 .child(remaining_label(seconds))
         };
+        let expired_note = || t("This SSH verification prompt expired. Try connecting again.");
         let note = match (expired, &self.error) {
-            (true, _) => Some(EXPIRED.to_owned()),
+            (true, _) => Some(expired_note()),
+            (false, Some(error)) if error == EXPIRED => Some(expired_note()),
             (false, error) => error.clone(),
         };
         let note = match note {
@@ -220,7 +228,7 @@ impl Render for Host {
             None => div()
                 .tw_sm()
                 .text_color(theme.muted_foreground)
-                .child("SSH keys may replace a password, but your server can still require a verification code."),
+                .child(t_jsx("SSH keys may replace a password, but your server can still require a verification code.")),
         };
         let field = kit::input_field(&input, 396., false, cx)
             .w_full()
@@ -234,7 +242,7 @@ impl Render for Host {
             .child(
                 dialog::popup("ssh-password-prompt-popup", 448., cx)
                     .child(
-                        dialog::header("SSH verification required", None, cx)
+                        dialog::header(t_jsx("SSH verification required"), None, cx)
                             .child(div().tw_sm().child(description)),
                     )
                     .child(
@@ -271,7 +279,7 @@ impl Render for Host {
                                 dialog::button(
                                     "ssh-password-cancel",
                                     None,
-                                    if expired { "Dismiss" } else { "Cancel" },
+                                    if expired { t("Dismiss") } else { t("Cancel") },
                                     Variant::Outline,
                                     cx,
                                 )
@@ -281,7 +289,8 @@ impl Render for Host {
                                 dialog::button_with(
                                     "ssh-password-continue",
                                     None,
-                                    "Continue",
+                                    t_jsx("Continue"),
+
                                     Variant::Primary,
                                     !expired,
                                     cx,

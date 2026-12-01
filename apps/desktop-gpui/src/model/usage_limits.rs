@@ -2,6 +2,7 @@
 //! their helpers from `packages/shared/src/usageLimits.ts`, over the server config's providers
 //! and `usageLimitSources`.
 
+use crate::i18n::t;
 use super::config::Provider;
 use super::{str_field, timestamp_ms};
 use serde_json::Value;
@@ -73,7 +74,7 @@ fn unusable(limits: &Value) -> bool {
 /// `limitsNotice` from `usageLimitsCopy.ts`: what an account shows instead of its bars.
 pub fn limits_notice(limits: &Value) -> Option<String> {
     if limits.get("needsUsageAccess").and_then(Value::as_bool) == Some(true) {
-        return Some("Allow usage access to show this agent's limits.".into());
+        return Some(t("Allow usage access to show this agent's limits."));
     }
     let message = limits
         .pointer("/unavailable/message")
@@ -81,10 +82,10 @@ pub fn limits_notice(limits: &Value) -> Option<String> {
         .map(str::to_owned);
     match limits.pointer("/unavailable/reason").and_then(Value::as_str) {
         Some("unsupported") => {
-            Some(message.unwrap_or_else(|| "This account has no subscription limits.".into()))
+            Some(message.unwrap_or_else(|| t("This account has no subscription limits.")))
         }
-        Some("probeFailed") => Some(message.unwrap_or_else(|| "Could not read limits.".into())),
-        _ if array(limits, "windows").is_empty() => Some("No limits reported.".into()),
+        Some("probeFailed") => Some(message.unwrap_or_else(|| t("Could not read limits."))),
+        _ if array(limits, "windows").is_empty() => Some(t("No limits reported.")),
         _ => None,
     }
 }

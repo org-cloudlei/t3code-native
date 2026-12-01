@@ -8,6 +8,7 @@ use super::color::{
     rgb_color, rgb_to_oklch, solve_lightness,
 };
 use super::palette::{self, Appearance, Definition, ROLE_NAMES, ThemeColors};
+use crate::i18n::{number, t, t_with};
 use crate::prefs::Prefs;
 use serde_json::{Map, Value, json};
 
@@ -323,22 +324,23 @@ fn radix36(mut value: u32) -> String {
 fn strict(mut base: ThemeColors, value: &Value) -> Result<ThemeColors, String> {
     let map = value
         .as_object()
-        .ok_or_else(|| "Theme colors must be objects.".to_owned())?;
+        .ok_or_else(|| t("Theme colors must be objects."))?;
     let mut count = 0;
     for (role, color) in map {
         let Some(slot) = base.role_mut(role) else {
-            return Err(format!("\"{role}\" is not a supported theme color role."));
+            return Err(t_with("\"{role}\" is not a supported theme color role.", &[("role", role)]));
         };
         let Some(parsed) = color.as_str().and_then(color::canonical) else {
-            return Err(format!(
-                "The color for \"{role}\" must be a literal CSS color such as oklch(0.62 0.2 280)."
+            return Err(t_with(
+                "The color for \"{role}\" must be a literal CSS color such as oklch(0.62 0.2 280).",
+                &[("role", role)],
             ));
         };
         *slot = parsed;
         count += 1;
     }
     if count == 0 {
-        return Err("Add at least one color role to the theme file.".into());
+        return Err(t("Add at least one color role to the theme file."));
     }
     Ok(base)
 }
@@ -346,41 +348,42 @@ fn strict(mut base: ThemeColors, value: &Value) -> Result<ThemeColors, String> {
 /// `parseThemeFile`.
 pub fn parse_file(value: &Value) -> Result<CustomTheme, String> {
     let Some(object) = value.as_object() else {
-        return Err("Theme files must contain a JSON object.".into());
+        return Err(t("Theme files must contain a JSON object."));
     };
     if object.get("version").and_then(Value::as_u64) != Some(FILE_VERSION) {
-        return Err(format!(
-            "This theme file uses an unsupported version. Expected {FILE_VERSION}."
+        return Err(t_with(
+            "This theme file uses an unsupported version. Expected {version}.",
+            &[("version", &number(FILE_VERSION))],
         ));
     }
     let name = object
         .get("name")
         .and_then(Value::as_str)
         .filter(|name| is_label(name))
-        .ok_or_else(|| "Theme files need a name (48 characters or fewer).".to_owned())?;
+        .ok_or_else(|| t("Theme files need a name (48 characters or fewer)."))?;
     let appearance = object
         .get("appearance")
         .and_then(Value::as_str)
         .and_then(appearance_of)
-        .ok_or_else(|| "Theme files need an appearance of \"light\" or \"dark\".".to_owned())?;
+        .ok_or_else(|| t("Theme files need an appearance of \"light\" or \"dark\"."))?;
     let colors = object
         .get("colors")
         .filter(|c| c.is_object())
-        .ok_or_else(|| "Theme files need a colors object.".to_owned())?;
+        .ok_or_else(|| t("Theme files need a colors object."))?;
     let id = match object.get("id") {
         None => id_from_name(name),
         Some(Value::String(id)) => id.clone(),
         Some(_) => String::new(),
     };
     if !is_id(&id) {
-        return Err("Theme ids may only contain lowercase letters, numbers, and hyphens.".into());
+        return Err(t("Theme ids may only contain lowercase letters, numbers, and hyphens."));
     }
     if palette::is_reserved(&id) {
-        return Err(format!("The theme id \"{id}\" is reserved."));
+        return Err(t_with("The theme id \"{id}\" is reserved.", &[("id", &id)]));
     }
     let collection = parse_collection(object.get("collection"));
     if object.contains_key("collection") && collection.is_none() {
-        return Err("Theme collections need a valid id and label.".into());
+        return Err(t("Theme collections need a valid id and label."));
     }
     let css = match object.get("css") {
         None => None,
@@ -388,8 +391,9 @@ pub fn parse_file(value: &Value) -> Result<CustomTheme, String> {
             (!css.is_empty()).then(|| css.clone())
         }
         Some(_) => {
-            return Err(format!(
-                "Theme CSS must be text of {CSS_MAX_LENGTH} characters or fewer."
+            return Err(t_with(
+                "Theme CSS must be text of {max} characters or fewer.",
+                &[("max", &number(CSS_MAX_LENGTH))],
             ));
         }
     };
@@ -397,7 +401,7 @@ pub fn parse_file(value: &Value) -> Result<CustomTheme, String> {
         match object.get(name) {
             None => Ok(None),
             Some(Value::String(v)) if color::canonical(v).is_some() => Ok(Some(v.clone())),
-            Some(_) => Err(format!("The theme's \"{name}\" must be a literal CSS color.")),
+            Some(_) => Err(t_with("The theme''s \"{name}\" must be a literal CSS color.", &[("name", name)])),
         }
     };
     let fallback = match (seed("canvas")?, seed("accent")?) {
@@ -408,15 +412,15 @@ pub fn parse_file(value: &Value) -> Result<CustomTheme, String> {
     if let Some(variants) = object.get("variants") {
         let variants = variants
             .as_object()
-            .ok_or_else(|| "Theme variants must be an object.".to_owned())?;
+            .ok_or_else(|| t("Theme variants must be an object."))?;
         for (name, colors) in variants {
             let mode = appearance_of(name).ok_or_else(|| {
-                "Theme variants may only be named \"light\" or \"dark\".".to_owned()
+                t("Theme variants may only be named \"light\" or \"dark\".")
             })?;
             if mode == appearance {
-                return Err(format!(
-                    "Theme variants must not repeat the base appearance \"{}\".",
-                    key(appearance)
+                return Err(t_with(
+                    "Theme variants must not repeat the base appearance \"{appearance}\".",
+                    &[("appearance", key(appearance))],
                 ));
             }
             variant = Some(strict(palette::default_colors(mode), colors)?);
@@ -796,7 +800,7 @@ pub fn library(prefs: &Prefs) -> Vec<CustomTheme> {
 /// `installCustomTheme`.
 pub fn install(prefs: &mut Prefs, theme: CustomTheme) -> Result<CustomTheme, String> {
     if palette::is_reserved(theme.id()) {
-        return Err(format!("The theme id \"{}\" is reserved.", theme.id()));
+        return Err(t_with("The theme id \"{id}\" is reserved.", &[("id", theme.id())]));
     }
     let taken = palette::builtin_definitions()
         .iter()
@@ -806,9 +810,9 @@ pub fn install(prefs: &mut Prefs, theme: CustomTheme) -> Result<CustomTheme, Str
             .iter()
             .any(|stored| stored.get("id").and_then(Value::as_str) == Some(theme.id()));
     if taken {
-        return Err(format!(
-            "A theme named \"{}\" is already installed.",
-            theme.label()
+        return Err(t_with(
+            "A theme named \"{label}\" is already installed.",
+            &[("label", theme.label())],
         ));
     }
     let canonical = parse_stored(&stored(&theme)).unwrap_or(theme);
@@ -819,10 +823,10 @@ pub fn install(prefs: &mut Prefs, theme: CustomTheme) -> Result<CustomTheme, Str
 /// `updateCustomTheme`.
 pub fn update(prefs: &mut Prefs, theme: CustomTheme) -> Result<CustomTheme, String> {
     if palette::is_reserved(theme.id()) {
-        return Err(format!("The theme id \"{}\" is reserved.", theme.id()));
+        return Err(t_with("The theme id \"{id}\" is reserved.", &[("id", theme.id())]));
     }
     if !library(prefs).iter().any(|t| t.id() == theme.id()) {
-        return Err(format!("The theme \"{}\" is not installed.", theme.label()));
+        return Err(t_with("The theme \"{label}\" is not installed.", &[("label", theme.label())]));
     }
     let canonical = parse_stored(&stored(&theme)).unwrap_or(theme);
     let mut replaced = false;

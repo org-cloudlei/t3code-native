@@ -3,6 +3,7 @@
 //! phases, and the block that opens the coordinator's thread with that script.
 
 use super::{str_field, timestamp_ms};
+use crate::i18n::{t, t_with};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -391,30 +392,31 @@ pub fn status_live(status: Option<&SubagentStatus>) -> bool {
 /// `formatProviderSubagentStatus`.
 pub fn format_status(status: Option<&SubagentStatus>, now_ms: i64) -> String {
     let Some(status) = status else {
-        return "Starting".into();
+        return t("Starting");
     };
     let label = match status.status.as_str() {
-        "idle" => "Idle",
-        "pending" | "running" => "Working",
-        "waiting" => "Waiting",
-        "completed" => "Completed",
-        "interrupted" => "Interrupted",
-        "failed" => "Failed",
-        _ => "Cancelled",
+        "idle" => t("Idle"),
+        "pending" | "running" => t("Working"),
+        "waiting" => t("Waiting"),
+        "completed" => t("Completed"),
+        "interrupted" => t("Interrupted"),
+        "failed" => t("Failed"),
+        _ => t("Cancelled"),
     };
     let live = is_active(&status.status);
     if !live && status.status != "completed" {
-        return label.into();
+        return label;
     }
     let end = if live { Some(now_ms) } else { status.completed_ms };
     let (Some(start), Some(end)) = (status.started_ms, end) else {
-        return label.into();
+        return label;
     };
     let elapsed = super::timeline::format_duration(((end - start) / 1_000 * 1_000).max(1_000));
+    let args = [("label", label.as_str()), ("elapsed", elapsed.as_str())];
     if live {
-        format!("{label} {elapsed}")
+        t_with("{label} {elapsed}", &args)
     } else {
-        format!("{label} in {elapsed}")
+        t_with("{label} in {elapsed}", &args)
     }
 }
 

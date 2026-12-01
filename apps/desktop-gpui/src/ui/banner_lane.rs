@@ -2,6 +2,8 @@
 //! `ThreadErrorBanner`, each a glass `Alert` (`surface="glass"`, `controlAlignment="first-line"`).
 
 use super::widgets::{Typography, icon_button, lucide, provider_logo, tip};
+use crate::i18n::{t, t_with};
+use crate::i18n::t_jsx;
 use crate::model::config::Provider;
 use crate::state::{Route, Stores};
 use crate::theme;
@@ -119,24 +121,24 @@ pub fn provider_message(status: &Provider) -> String {
     }
     let setup = has_setup(status);
     if !status.installed && setup {
-        return format!(
-            "Open provider setup to install {} on this environment.",
-            crate::model::config::driver_label(&status.driver)
+        return t_with(
+            "Open provider setup to install {provider} on this environment.",
+            &[("provider", crate::model::config::driver_label(&status.driver))],
         );
     }
     if unauthenticated {
         return if !setup {
-            "Sign in via the CLI to authenticate again.".into()
+            t("Sign in via the CLI to authenticate again.")
         } else if status.driver == "antigravity" {
-            "Open provider setup to sign in with Google.".into()
+            t("Open provider setup to sign in with Google.")
         } else {
-            "Open provider setup to sign in.".into()
+            t("Open provider setup to sign in.")
         };
     }
     match status.status.as_str() {
-        "ready" => "No models are available for this provider.".into(),
-        "error" => format!("{name} provider is unavailable."),
-        _ => format!("{name} provider has limited availability."),
+        "ready" => t("No models are available for this provider."),
+        "error" => t_with("{provider} provider is unavailable.", &[("provider", &name)]),
+        _ => t_with("{provider} provider has limited availability.", &[("provider", &name)]),
     }
 }
 
@@ -249,13 +251,14 @@ fn provider_banner(stores: &Stores, view: EntityId, status: &Provider, cx: &App)
         && status.raw.pointer("/auth/status").and_then(Value::as_str) == Some("unauthenticated");
     let version = status.raw.get("version").and_then(Value::as_str).unwrap_or("");
     let advisory = incompatible(status);
+    let provider = ("provider", name.as_str());
     let title = if unauthenticated {
-        format!("{name} is unauthenticated")
+        t_with("{provider} is unauthenticated", &[provider])
     } else {
         match advisory {
-            Some(("broken", _)) => format!("{name} {version} is known to be broken"),
-            Some(_) => format!("{name} {version} is unsupported"),
-            None => format!("{name} provider status"),
+            Some(("broken", _)) => t_with("{provider} {version} is known to be broken", &[provider, ("version", version)]),
+            Some(_) => t_with("{provider} {version} is unsupported", &[provider, ("version", version)]),
+            None => t_with("{provider} provider status", &[provider]),
         }
     };
     let message = advisory
@@ -269,7 +272,7 @@ fn provider_banner(stores: &Stores, view: EntityId, status: &Provider, cx: &App)
     let refreshing = lane(cx).is_some_and(|l| l.refreshing.contains(&instance));
     let setup = has_setup(status).then(|| {
         let instance = status.instance_id.clone();
-        inline_button("provider-setup", "Open provider setup", false, cx)
+        inline_button("provider-setup", t_jsx("Open provider setup"), false, cx)
             .on_click(move |_, _, cx| super::settings::providers::open_provider_setup(&instance, cx))
     });
     let refresh = {
@@ -278,7 +281,7 @@ fn provider_banner(stores: &Stores, view: EntityId, status: &Provider, cx: &App)
         outline_xs("provider-refresh", cx)
             .when(refreshing, |b| b.opacity(0.64))
             .child(lucide(Lucide::RefreshCw).size(px(14.)).text_color(cx.theme().muted_foreground))
-            .child(if refreshing { "Refreshing..." } else { "Refresh" })
+            .child(if refreshing { t("Refreshing...") } else { t("Refresh") })
             .on_click(move |_, _, cx| {
                 if cx.try_global::<Lane>().is_some_and(|l| l.refreshing.contains(&instance)) {
                     return;
@@ -303,10 +306,11 @@ fn provider_banner(stores: &Stores, view: EntityId, status: &Provider, cx: &App)
             })
     };
     let dismiss_label = match status.status.as_str() {
-        "error" => format!("Dismiss {name} provider error"),
-        "warning" => format!("Dismiss {name} provider warning"),
-        "ready" => format!("Dismiss {name} provider ready"),
-        _ => format!("Dismiss {name} provider disabled"),
+        "error" => t_with("Dismiss {provider} provider error", &[provider]),
+        "warning" => t_with("Dismiss {provider} provider warning", &[provider]),
+        "ready" => t_with("Dismiss {provider} provider ready", &[provider]),
+        _ => t_with("Dismiss {provider} provider disabled", &[provider]),
+
     };
     let dismiss = icon_button("provider-dismiss", Lucide::X, 24., 14., cx)
         .tooltip(tip(dismiss_label))
@@ -381,9 +385,9 @@ fn error_banner(stores: &Stores, view: EntityId, thread_id: &str, cx: &App) -> O
         v_flex()
             .gap_1()
             .text_color(description)
-            .child(div().font_weight(FontWeight::MEDIUM).child("ChatGPT usage limit reached"))
+            .child(div().font_weight(FontWeight::MEDIUM).child(t_jsx("ChatGPT usage limit reached")))
             .when(workspace, |v| {
-                v.child("You've reached your workspace's limit for using your ChatGPT plan in other apps. Copy a request to ask your workspace admin for increased usage limits.")
+                v.child(t("You've reached your workspace's limit for using your ChatGPT plan in other apps. Copy a request to ask your workspace admin for increased usage limits."))
             })
             .into_any_element()
     } else {
@@ -405,7 +409,7 @@ fn error_banner(stores: &Stores, view: EntityId, thread_id: &str, cx: &App) -> O
                     div().mt_1().child(
                         inline_button(
                             "error-expand",
-                            if expanded { "Show less" } else { "Show full error" },
+                            if expanded { t("Show less") } else { t("Show full error") },
                             true,
                             cx,
                         )
@@ -423,7 +427,8 @@ fn error_banner(stores: &Stores, view: EntityId, thread_id: &str, cx: &App) -> O
             .into_any_element()
     };
     let dismiss = icon_button("error-dismiss", Lucide::X, 24., 14., cx)
-        .tooltip(tip("Dismiss error"))
+        .tooltip(tip(t("Dismiss error")))
+
         .on_click(move |_, _, cx| {
             with_lane(view, cx, |l| {
                 l.dismissed.insert(key.clone());

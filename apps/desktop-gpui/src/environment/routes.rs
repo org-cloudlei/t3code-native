@@ -220,7 +220,7 @@ pub fn route_label(route: &SavedRoute) -> String {
         RouteKind::Public => route
             .http_base_url()
             .and_then(hostname)
-            .unwrap_or_else(|| "Remote link".into()),
+            .unwrap_or_else(|| crate::i18n::t("Remote link")),
         RouteKind::Ssh => match route {
             SavedRoute::Ssh { target, .. } => match &target.username {
                 Some(user) if !user.is_empty() => format!("SSH {user}@{}", target.hostname),
@@ -228,6 +228,17 @@ pub fn route_label(route: &SavedRoute) -> String {
             },
             _ => "SSH".into(),
         },
+        kind => kind_text(kind),
+    }
+}
+
+/// `routeKindLabel` as the map and lists show it: two kinds are words, the rest names.
+fn kind_text(kind: RouteKind) -> String {
+    match kind {
+        RouteKind::Loopback => crate::i18n::t("This device"),
+        RouteKind::Public => {
+            crate::i18n::t_ctx("Public", "kind of network route: a public internet address")
+        }
         kind => kind.label().into(),
     }
 }
@@ -236,7 +247,7 @@ pub fn route_label(route: &SavedRoute) -> String {
 pub fn route_pill_label(route: &SavedRoute) -> String {
     match route_kind(route) {
         RouteKind::Tailnet if is_https(route) => "Tailscale HTTPS".into(),
-        kind => kind.label().into(),
+        kind => kind_text(kind),
     }
 }
 

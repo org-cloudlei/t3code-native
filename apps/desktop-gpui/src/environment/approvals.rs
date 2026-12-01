@@ -3,6 +3,7 @@
 //! approval, or, where approval is off, tells about devices that got in without it.
 
 use super::EnvId;
+use crate::i18n::{number, t, t_ctx, t_with};
 use crate::model::toast::{Toast, ToastId};
 use crate::state::{Route, Stores};
 use gpui_kit::*;
@@ -43,7 +44,7 @@ pub fn describe_device(entry: &Value) -> String {
         }
     }
     if bits.is_empty() {
-        "Unknown device".into()
+        t("Unknown device")
     } else {
         bits.join(" · ")
     }
@@ -55,8 +56,7 @@ pub fn device_name(entry: &Value) -> String {
     ["label", "os", "browser"]
         .into_iter()
         .find_map(|key| client.and_then(|c| c.get(key)).and_then(Value::as_str))
-        .unwrap_or("this device")
-        .to_owned()
+        .map_or_else(|| t("this device"), str::to_owned)
 }
 
 fn millis(iso: Option<&str>) -> Option<i64> {
@@ -277,12 +277,12 @@ impl Stores {
             if let Some((toast, _)) = tracked {
                 self.close_toast(toast, cx);
             }
-            let answer = |path: &'static str, body: Value, failure: &'static str| {
+            let answer = |path: &'static str, body: Value, failure: String| {
                 let (stores, env, id) = (self.clone(), env.clone(), id.clone());
                 move |toast: ToastId, _: &mut Window, cx: &mut App| {
                     stores.close_toast(toast, cx);
                     let reply = stores.client.on(&env).http("POST", path, Some(body.clone()));
-                    let (stores, env, id) = (stores.clone(), env.clone(), id.clone());
+                    let (stores, env, id, failure) = (stores.clone(), env.clone(), id.clone(), failure.clone());
                     cx.spawn(async move |cx| {
                         let result = reply.recv().await.unwrap_or_else(|_| Err("Not connected".into()));
                         if let Err(error) = result {
@@ -301,22 +301,30 @@ impl Stores {
                     .detach();
                 }
             };
-            let toast = Toast::info(format!("A device wants to connect to {label}"))
-                .description(format!("{device}. Approve only if it shows code {code}."))
+            let toast = Toast::info(t_with(
+                "A device wants to connect to {environmentLabel}",
+                &[("environmentLabel", &label)],
+            ))
+            .description(t_with(
+                "{device}. Approve only if it shows code {code}.",
+                &[("device", &device), ("code", &code)],
+            ))
                 .timeout(std::time::Duration::from_millis(remaining as u64))
                 .hide_copy()
                 .stacked()
-                .secondary_action("Review", |_, window, cx| open_access_settings(window, cx))
+                .secondary_action(t_ctx("Review", "verb, opens the device in settings"), |_, window, cx| {
+                    open_access_settings(window, cx)
+                })
                 .secondary_action(
-                    "Deny",
-                    answer("/api/auth/pairing-links/revoke", json!({ "id": id }), "Could not deny the device"),
+                    t("Deny"),
+                    answer("/api/auth/pairing-links/revoke", json!({ "id": id }), t("Could not deny the device")),
                 )
                 .action(
-                    "Approve",
+                    t("Approve"),
                     answer(
                         "/api/auth/connect-devices/approve",
                         json!({ "pairingLinkId": id }),
-                        "Could not approve the device",
+                        t("Could not approve the device"),
                     ),
                 );
             let toast = self.show_toast(toast, cx);
@@ -378,23 +386,26 @@ impl Stores {
             self.close_toast(toast, cx);
         }
         let description = if unseen.len() == 1 {
-            format!(
-                "{} connected through T3 Connect. Not you? Review it.",
-                describe_device(&unseen[0])
+            t_with(
+                "{device} connected through {product}. Not you? Review it.",
+                &[("device", &describe_device(&unseen[0])), ("product", "T3 Connect")],
             )
         } else {
-            format!(
-                "{} devices connected through T3 Connect. Not you? Review them.",
-                unseen.len()
+            t_with(
+                "{count, plural, one {{count} device} other {{count} devices}} connected through {product}. Not you? Review them.",
+                &[("count", &number(unseen.len())), ("product", "T3 Connect")],
             )
         };
         let stores = self.clone();
-        let toast = Toast::warning(format!("New device signed in to {label}"))
+        let toast = Toast::warning(t_with(
+            "New device signed in to {environmentLabel}",
+            &[("environmentLabel", label)],
+        ))
             .description(description)
             .sticky()
             .hide_copy()
             .stacked()
-            .action("Review", move |toast, window, cx| {
+            .action(t_ctx("Review", "verb, opens the device in settings"), move |toast, window, cx| {
                 mark_seen();
                 stores.close_toast(toast, cx);
                 open_access_settings(window, cx);

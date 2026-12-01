@@ -6,6 +6,7 @@ use super::keybindings::{
     self as keys, Rule, Shortcut, When, WhenContext, conflict_key, defaults, format_label,
     parse_shortcut, parse_when, shortcut_for_context,
 };
+use crate::i18n::{t, t_ctx, t_with};
 use gpui_kit::Keystroke;
 use std::cmp::Ordering;
 
@@ -22,6 +23,15 @@ impl Source {
             Source::Default => "Default",
             Source::Custom => "Custom",
             Source::Project => "Project",
+        }
+    }
+
+    /// `KEYBINDING_SOURCE_LABELS`: the badge a non-default row shows, in the active language.
+    pub fn title(self) -> Option<String> {
+        match self {
+            Source::Default => None,
+            Source::Custom => Some(t_ctx("Custom", "keybinding source badge")),
+            Source::Project => Some(t_ctx("Project", "keybinding source badge")),
         }
     }
 }
@@ -402,6 +412,8 @@ pub fn filter_rows(rows: &[Row], query: &str, mac: bool) -> Vec<Row> {
                 || format_label(&row.rule.shortcut, mac).to_lowercase().contains(&query)
                 || row.when.to_lowercase().contains(&query)
                 || row.source.label().to_lowercase().contains(&query)
+                || row.source.title().is_some_and(|title| title.to_lowercase().contains(&query))
+
         })
         .cloned()
         .collect()
@@ -502,95 +514,95 @@ fn title_case_segment(segment: &str) -> String {
 /// `commandLabel`.
 pub fn command_label(command: &str) -> String {
     let label = match command {
-        "workspace.focusNext" => "Focus Next Workspace Area",
-        "workspace.focusPrevious" => "Focus Previous Workspace Area",
-        "composer.sendAlternate" => "Composer: Opposite Queue or Steer Action",
-        "composer.sendBackground" => "Composer: Start in Background",
-        "composer.sendAndNewThread" => "Composer: Send and Start New Thread",
-        "composer.dictation" => "Composer: Start or Finish Dictation",
-        "thread.steerQueuedMessage" => "Queue: Send First Queued Message",
-        "thread.editQueuedMessage" => "Queue: Edit Last Queued Message",
-        "thread.copyReference" => "Pull Request: Copy Link or Thread",
-        "sidebar.toggle" => "Sidebar: Toggle",
-        "navigation.back" => "Navigation: Back",
-        "navigation.forward" => "Navigation: Forward",
-        "terminal.toggle" => "Terminal: Toggle",
-        "terminal.split" => "Terminal: Split",
-        "terminal.splitVertical" => "Terminal: Split Vertical",
-        "terminal.new" => "Terminal: New",
-        "terminal.close" => "Terminal: Close",
-        "terminal.previous" => "Terminal: Previous",
-        "terminal.next" => "Terminal: Next",
-        "rightPanel.toggle" => "Right Panel: Toggle",
-        "rightPanel.new" => "Right Panel: New",
-        "threadPanel.toggle" => "Thread Panel: Toggle",
-        "rightPanel.toggleMaximized" => "Right Panel: Toggle Maximized",
-        "rightPanel.close" => "Right Panel: Close",
-        "pullRequest.copyNumber" => "Pull Request: Copy Number",
-        "diff.toggle" => "Diff: Toggle",
-        "preview.toggle" => "Preview: Toggle",
-        "preview.refresh" => "Preview: Refresh",
-        "preview.zoomIn" => "Preview: Zoom In",
-        "preview.zoomOut" => "Preview: Zoom Out",
-        "preview.resetZoom" => "Preview: Reset Zoom",
-        "commandPalette.toggle" => "Command Palette: Toggle",
-        "filePicker.toggle" => "File Picker: Toggle",
-        "projectSearch.toggle" => "Project Search: Toggle",
-        "usage.open" => "Usage: Toggle",
-        "theme.select" => "Theme: Select",
-        "appearance.cycle" => "Appearance: Cycle",
-        "themeEditor.toggle" => "Theme Editor: Toggle",
-        "composer.stash" => "Composer: Stash",
-        "composer.host" => "Composer: Host",
-        "composer.cycleHost" => "Composer: Cycle Host",
-        "composer.effort" => "Composer: Effort",
-        "composer.increaseEffort" => "Composer: Increase Effort",
-        "composer.decreaseEffort" => "Composer: Decrease Effort",
-        "composer.mode" => "Composer: Mode",
-        "composer.workspace" => "Composer: Workspace",
-        "composer.previousWorktree" => "Composer: Previous Worktree",
-        "composer.branch" => "Composer: Branch",
-        "chat.new" => "Chat: New",
-        "chat.newLocal" => "Chat: New Local",
-        "chat.newWithoutProject" => "Chat: New Without Project",
-        "chat.find" => "Chat: Find",
-        "editor.openFavorite" => "Editor: Open Favorite",
-        "modelPicker.toggle" => "Model Picker: Toggle",
-        "modelPicker.previousProvider" => "Model Picker: Previous Provider",
-        "modelPicker.nextProvider" => "Model Picker: Next Provider",
-        "thread.stop" => "Thread: Stop",
-        "thread.previous" => "Thread: Previous",
-        "thread.next" => "Thread: Next",
-        "thread.settle" => "Thread: Settle",
-        "thread.pin" => "Thread: Pin",
-        "thread.regenerateTitle" => "Thread: Regenerate Title",
-        "thread.undo" => "Thread: Undo",
-        "usage.cost" => "Usage: Cost",
-        "usage.tokens" => "Usage: Tokens",
-        "usage.limits" => "Usage: Limits",
-        "usage.period.day" => "Usage: Period: Past 24h",
-        "usage.period.week" => "Usage: Period: 7 days",
-        "usage.period.month" => "Usage: Period: 30 days",
-        "usage.period.quarter" => "Usage: Period: 90 days",
-        "view.reopenClosed" => "Reopen Closed Tab",
-        "preview.focusUrl" => "Preview: Focus URL",
-        "preview.find" => "Preview: Find on Page",
-        _ => "",
+        "workspace.focusNext" => t("Focus Next Workspace Area"),
+        "workspace.focusPrevious" => t("Focus Previous Workspace Area"),
+        "composer.sendAlternate" => t("Composer: Opposite Queue or Steer Action"),
+        "composer.sendBackground" => t("Composer: Start in Background"),
+        "composer.sendAndNewThread" => t("Composer: Send and Start New Thread"),
+        "composer.dictation" => t("Composer: Start or Finish Dictation"),
+        "thread.steerQueuedMessage" => t("Queue: Send First Queued Message"),
+        "thread.editQueuedMessage" => t("Queue: Edit Last Queued Message"),
+        "thread.copyReference" => t("Pull Request: Copy Link or Thread"),
+        "sidebar.toggle" => t("Sidebar: Toggle"),
+        "navigation.back" => t("Navigation: Back"),
+        "navigation.forward" => t("Navigation: Forward"),
+        "terminal.toggle" => t("Terminal: Toggle"),
+        "terminal.split" => t("Terminal: Split"),
+        "terminal.splitVertical" => t("Terminal: Split Vertical"),
+        "terminal.new" => t("Terminal: New"),
+        "terminal.close" => t("Terminal: Close"),
+        "terminal.previous" => t("Terminal: Previous"),
+        "terminal.next" => t("Terminal: Next"),
+        "rightPanel.toggle" => t("Right Panel: Toggle"),
+        "rightPanel.new" => t("Right Panel: New"),
+        "threadPanel.toggle" => t("Thread Panel: Toggle"),
+        "rightPanel.toggleMaximized" => t("Right Panel: Toggle Maximized"),
+        "rightPanel.close" => t("Right Panel: Close"),
+        "pullRequest.copyNumber" => t("Pull Request: Copy Number"),
+        "diff.toggle" => t("Diff: Toggle"),
+        "preview.toggle" => t("Preview: Toggle"),
+        "preview.refresh" => t("Preview: Refresh"),
+        "preview.zoomIn" => t("Preview: Zoom In"),
+        "preview.zoomOut" => t("Preview: Zoom Out"),
+        "preview.resetZoom" => t("Preview: Reset Zoom"),
+        "commandPalette.toggle" => t("Command Palette: Toggle"),
+        "filePicker.toggle" => t("File Picker: Toggle"),
+        "projectSearch.toggle" => t("Project Search: Toggle"),
+        "usage.open" => t("Usage: Toggle"),
+        "theme.select" => t("Theme: Select"),
+        "appearance.cycle" => t("Appearance: Cycle"),
+        "themeEditor.toggle" => t("Theme Editor: Toggle"),
+        "composer.stash" => t("Composer: Stash"),
+        "composer.host" => t("Composer: Host"),
+        "composer.cycleHost" => t("Composer: Cycle Host"),
+        "composer.effort" => t("Composer: Effort"),
+        "composer.increaseEffort" => t("Composer: Increase Effort"),
+        "composer.decreaseEffort" => t("Composer: Decrease Effort"),
+        "composer.mode" => t("Composer: Mode"),
+        "composer.workspace" => t("Composer: Workspace"),
+        "composer.previousWorktree" => t("Composer: Previous Worktree"),
+        "composer.branch" => t("Composer: Branch"),
+        "chat.new" => t("Chat: New"),
+        "chat.newLocal" => t("Chat: New Local"),
+        "chat.newWithoutProject" => t("Chat: New Without Project"),
+        "chat.find" => t("Chat: Find"),
+        "editor.openFavorite" => t("Editor: Open Favorite"),
+        "modelPicker.toggle" => t("Model Picker: Toggle"),
+        "modelPicker.previousProvider" => t("Model Picker: Previous Provider"),
+        "modelPicker.nextProvider" => t("Model Picker: Next Provider"),
+        "thread.stop" => t("Thread: Stop"),
+        "thread.previous" => t("Thread: Previous"),
+        "thread.next" => t("Thread: Next"),
+        "thread.settle" => t("Thread: Settle"),
+        "thread.pin" => t("Thread: Pin"),
+        "thread.regenerateTitle" => t("Thread: Regenerate Title"),
+        "thread.undo" => t("Thread: Undo"),
+        "usage.cost" => t("Usage: Cost"),
+        "usage.tokens" => t("Usage: Tokens"),
+        "usage.limits" => t("Usage: Limits"),
+        "usage.period.day" => t("Usage: Period: Past 24h"),
+        "usage.period.week" => t("Usage: Period: 7 days"),
+        "usage.period.month" => t("Usage: Period: 30 days"),
+        "usage.period.quarter" => t("Usage: Period: 90 days"),
+        "view.reopenClosed" => t("Reopen Closed Tab"),
+        "preview.focusUrl" => t("Preview: Focus URL"),
+        "preview.find" => t("Preview: Find on Page"),
+        _ => String::new(),
     };
     if !label.is_empty() {
-        return label.to_owned();
+        return label;
     }
     if let Some(n) = command.strip_prefix("thread.jump.") {
-        return format!("Thread: Jump: {n}");
+        return t_with("Thread: Jump: {n}", &[("n", n)]);
     }
     if let Some(n) = command.strip_prefix("modelPicker.jump.") {
-        return format!("Model Picker: Jump: {n}");
+        return t_with("Model Picker: Jump: {n}", &[("n", n)]);
     }
     if let Some(id) = command
         .strip_prefix("script.")
         .and_then(|c| c.strip_suffix(".run"))
     {
-        return format!("Run Script: {}", title_case_segment(id));
+        return t_with("Run Script: {name}", &[("name", &title_case_segment(id))]);
     }
     command
         .split('.')

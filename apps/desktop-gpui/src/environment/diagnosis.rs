@@ -2,6 +2,7 @@
 //! (`presentConnectionDiagnosis` in `connection/diagnosis.ts`).
 
 use super::{Failure, Hop, Reason, SupervisorPhase, SupervisorState, Via};
+use crate::i18n::{t, t_ctx, t_with};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HopResult {
@@ -100,68 +101,64 @@ fn authentication(failure: Option<&Failure>) -> bool {
 
 fn headline(host: &str, located: &Located, failure: Option<&Failure>) -> String {
     match located.cause.as_deref() {
-        Some("session_pending") => return "This device is still loading its T3 Connect sign-in".into(),
+        Some("session_pending") => return t("This device is still loading its T3 Connect sign-in"),
         Some("approval_pending") => {
-            return format!("{host} is waiting for someone to approve this device");
+            return t_with("{host} is waiting for someone to approve this device", &[("host", host)]);
         }
-        Some("outdated") => return format!("{host} runs an older T3 Code"),
+        Some("outdated") => return t_with("{host} runs an older T3 Code", &[("host", host)]),
         Some("signed_out") => return format!("Sign in to T3 Connect to reach {host}"),
-        Some("clock_skew") => return "This device's clock is off".into(),
-        Some("not_linked") => return format!("{host} is not linked to your T3 Connect account"),
-        Some("relay_error") => return "T3 Connect returned an error".into(),
-        Some("tunnel_pending") => return format!("{host}'s tunnel is still being set up"),
-        Some("tunnel_not_enabled") => return format!("T3 Connect is not turned on for {host}"),
-        Some("released" | "tunnel_down") => return format!("{host}'s tunnel is offline"),
+        Some("clock_skew") => return t("This device's clock is off"),
+        Some("not_linked") => return t_with("{host} is not linked to your T3 Connect account", &[("host", host)]),
+        Some("relay_error") => return t("T3 Connect returned an error"),
+        Some("tunnel_pending") => return t_with("{host}'s tunnel is still being set up", &[("host", host)]),
+        Some("tunnel_not_enabled") => return t_with("T3 Connect is not turned on for {host}", &[("host", host)]),
+        Some("released" | "tunnel_down") => return t_with("{host}'s tunnel is offline", &[("host", host)]),
         Some("origin_unreachable") => {
-            return format!("Tunnel works, but T3 Code on {host} did not answer");
+            return t_with("Tunnel works, but T3 Code on {host} did not answer", &[("host", host)]);
         }
-        Some("invalid_response") => return format!("T3 Code on {host} sent an unexpected answer"),
-        Some("dns") => return format!("{host}'s tunnel address did not resolve"),
-        Some("tls") => return format!("Secure connection to {host}'s tunnel failed"),
-        Some("refused") => return format!("{host}'s tunnel refused the connection"),
-        Some("timeout") => return format!("{host} did not answer in time"),
+        Some("invalid_response") => return t_with("T3 Code on {host} sent an unexpected answer", &[("host", host)]),
+        Some("dns") => return t_with("{host}'s tunnel address did not resolve", &[("host", host)]),
+        Some("tls") => return t_with("Secure connection to {host}'s tunnel failed", &[("host", host)]),
+        Some("refused") => return t_with("{host}'s tunnel refused the connection", &[("host", host)]),
+        Some("timeout") => return t_with("{host} did not answer in time", &[("host", host)]),
         _ => {}
     }
     match located.hop {
-        Hop::Device => "This device could not prepare the connection".into(),
-        Hop::Relay if authentication(failure) => "T3 Connect did not accept this device's sign-in".into(),
-        Hop::Relay => "This device can't reach T3 Connect".into(),
+        Hop::Device => t("This device could not prepare the connection"),
+        Hop::Relay if authentication(failure) => t("T3 Connect did not accept this device's sign-in"),
+        Hop::Relay => t("This device can't reach T3 Connect"),
         // The relay already reached the host when this device fails on its own.
-        Hop::Tunnel if unreachable(failure) => format!("This device can't reach {host}'s tunnel"),
-        Hop::Tunnel => format!("T3 Connect could not reach {host}'s tunnel"),
-        Hop::Server if refused(failure) => format!("T3 Code on {host} did not accept this device"),
-        Hop::Server => format!("T3 Code on {host} did not answer"),
+        Hop::Tunnel if unreachable(failure) => t_with("This device can't reach {host}'s tunnel", &[("host", host)]),
+        Hop::Tunnel => t_with("T3 Connect could not reach {host}'s tunnel", &[("host", host)]),
+        Hop::Server if refused(failure) => t_with("T3 Code on {host} did not accept this device", &[("host", host)]),
+        Hop::Server => t_with("T3 Code on {host} did not answer", &[("host", host)]),
     }
 }
 
 fn steps(host: &str, located: &Located, failure: Option<&Failure>) -> Vec<String> {
     let check_host =
-        format!("On {host}, check Settings > Sharing & access or run `t3 connect status`.");
+        t_with("On {host}, check Settings > Sharing & access or run `t3 connect status`.", &[("host", host)]);
     match located.cause.as_deref() {
         Some("session_pending") => {
             return vec![
-                "Wait a moment. T3 Code retries on its own.".into(),
-                "If it keeps waiting, reload or restart T3 Code on this device.".into(),
+                t("Wait a moment. T3 Code retries on its own."),
+                t("If it keeps waiting, reload or restart T3 Code on this device."),
             ];
         }
         Some("approval_pending") => {
             let code = failure.and_then(|f| f.verification_code.clone());
             return vec![
                 match &code {
-                    Some(code) => format!(
-                        "On a device already connected to {host}, open Settings > Sharing & access and approve the device showing {code}."
-                    ),
-                    None => format!(
-                        "On a device already connected to {host}, open Settings > Sharing & access and approve this device."
-                    ),
+                    Some(code) => t_with("On a device already connected to {host}, open Settings > Sharing & access and approve the device showing {code}.", &[("host", host), ("code", code.as_str())]),
+                    None => t_with("On a device already connected to {host}, open Settings > Sharing & access and approve this device.", &[("host", host)]),
                 },
-                format!(
-                    "Or run `t3 auth connect-device approve {}` on {host}.",
-                    code.as_deref().unwrap_or("<code>")
+                t_with(
+                    "Or run `t3 auth connect-device approve {code}` on {host}.",
+                    &[("code", code.as_deref().unwrap_or("<code>")), ("host", host)],
                 ),
             ];
         }
-        Some("outdated") => return vec![format!("Update T3 Code on {host}.")],
+        Some("outdated") => return vec![t_with("Update T3 Code on {host}.", &[("host", host)])],
         Some("signed_out") => {
             return if super::connect::config().is_some() {
                 vec![
@@ -170,77 +167,69 @@ fn steps(host: &str, located: &Located, failure: Option<&Failure>) -> Vec<String
                 ]
             } else {
                 vec![
-                    "T3 Connect is not available in this build.".into(),
+                    t("T3 Connect is not available in this build."),
                     format!("Add a direct route to {host}, such as its Tailscale address."),
                 ]
             };
         }
         Some("clock_skew") => {
-            return vec![format!(
-                "Turn on automatic date and time on this device and on {host}, then retry."
-            )];
+            return vec![t_with("Turn on automatic date and time on this device and on {host}, then retry.", &[("host", host)])];
         }
         Some("not_linked") => {
             return vec![
-                "Check that this device is signed in to the same T3 Connect account as the host.".into(),
-                format!("On {host}, open Settings > Sharing & access and turn T3 Connect on."),
+                t("Check that this device is signed in to the same T3 Connect account as the host."),
+                t_with("On {host}, open Settings > Sharing & access and turn T3 Connect on.", &[("host", host)]),
             ];
         }
         Some("tunnel_pending") => {
-            return vec!["Wait a minute. T3 Code retries on its own.".into(), check_host];
+            return vec![t("Wait a minute. T3 Code retries on its own."), check_host];
         }
         Some("relay_error") => {
             return vec![
-                "Wait a few minutes. T3 Code retries on its own.".into(),
-                "If it keeps failing, copy the diagnostics and report it.".into(),
+                t("Wait a few minutes. T3 Code retries on its own."),
+                t("If it keeps failing, copy the diagnostics and report it."),
             ];
         }
         Some("tunnel_not_enabled") => {
-            return vec![format!(
-                "On {host}, open Settings > Sharing & access and turn T3 Connect on."
-            )];
+            return vec![t_with("On {host}, open Settings > Sharing & access and turn T3 Connect on.", &[("host", host)])];
         }
         Some("released" | "tunnel_down") => {
             return vec![
-                format!("Make sure {host} is awake and T3 Code is running on it."),
+                t_with("Make sure {host} is awake and T3 Code is running on it.", &[("host", host)]),
                 check_host,
-                format!(
-                    "A VPN or Tailscale exit node on {host} can block the tunnel (port 7844). Turn it off or allow the tunnel."
-                ),
+                t_with("A VPN or Tailscale exit node on {host} can block the tunnel (port 7844). Turn it off or allow the tunnel.", &[("host", host)]),
             ];
         }
         Some("origin_unreachable" | "invalid_response") => {
-            return vec![format!("Open or restart T3 Code on {host}."), check_host];
+            return vec![t_with("Open or restart T3 Code on {host}.", &[("host", host)]), check_host];
         }
         // The relay saw these on its way to the host, so the fix is on the host.
         Some("dns" | "tls" | "refused" | "timeout" | "unknown") => {
-            return vec![format!("Make sure {host} is awake and online."), check_host];
+            return vec![t_with("Make sure {host} is awake and online.", &[("host", host)]), check_host];
         }
         _ => {}
     }
     match located.hop {
         Hop::Device => vec![
-            "Restart T3 Code on this device.".into(),
-            format!("If it keeps failing, remove {host} from this device and add it again."),
+            t("Restart T3 Code on this device."),
+            t_with("If it keeps failing, remove {host} from this device and add it again.", &[("host", host)]),
         ],
         Hop::Relay if authentication(failure) => {
-            vec!["Sign out of T3 Connect and sign in again.".into()]
+            vec![t("Sign out of T3 Connect and sign in again.")]
         }
         Hop::Relay => vec![
-            "Check this device's internet connection.".into(),
-            "A VPN, firewall, or ad blocker on this device can block T3 Connect.".into(),
+            t("Check this device's internet connection."),
+            t("A VPN, firewall, or ad blocker on this device can block T3 Connect."),
         ],
         Hop::Tunnel if unreachable(failure) => vec![
-            "A VPN, firewall, or DNS filter on this device can block the tunnel.".into(),
-            "Try another network, or add a direct route such as a Tailscale address.".into(),
+            t("A VPN, firewall, or DNS filter on this device can block the tunnel."),
+            t("Try another network, or add a direct route such as a Tailscale address."),
         ],
-        Hop::Tunnel => vec![format!("Make sure {host} is awake and online."), check_host],
-        Hop::Server if authentication(failure) => vec![format!(
-            "This device's sign-in to {host} expired or was revoked. Pair it again with a new pairing link from {host}."
-        )],
+        Hop::Tunnel => vec![t_with("Make sure {host} is awake and online.", &[("host", host)]), check_host],
+        Hop::Server if authentication(failure) => vec![t_with("This device's sign-in to {host} expired or was revoked. Pair it again with a new pairing link from {host}.", &[("host", host)])],
         Hop::Server => vec![
-            format!("Make sure T3 Code is running on {host}."),
-            "Retry. If it keeps failing, copy the diagnostics.".into(),
+            t_with("Make sure T3 Code is running on {host}.", &[("host", host)]),
+            t("Retry. If it keeps failing, copy the diagnostics."),
         ],
     }
 }
@@ -275,10 +264,10 @@ fn help_section(located: &Located, failure: Option<&Failure>) -> &'static str {
 
 pub fn hop_label(hop: Hop, host: &str) -> String {
     match hop {
-        Hop::Device => "This device".into(),
+        Hop::Device => t("This device"),
         Hop::Relay => "T3 Connect".into(),
-        Hop::Tunnel => format!("{host} tunnel"),
-        Hop::Server => format!("T3 Code on {host}"),
+        Hop::Tunnel => t_with("{host} tunnel", &[("host", host)]),
+        Hop::Server => t_with("T3 Code on {host}", &[("host", host)]),
     }
 }
 
@@ -332,29 +321,37 @@ pub fn present(
         None => relay.and_then(|status| status.endpoint_status),
     };
     let mut facts = Vec::new();
-    let mut add = |label: &str, value: Option<String>| {
+    let mut add = |label: String, value: Option<String>| {
         if let Some(value) = value.filter(|v| !v.is_empty()) {
-            facts.push((label.to_owned(), value));
+            facts.push((label, value));
         }
     };
     add(
-        "Cause",
+        t_ctx("Cause", "diagnostics field label"),
         located
             .cause
             .clone()
             .or_else(|| failure.map(|f| f.reason.as_str().to_owned())),
     );
-    add("HTTP status", http_status.map(|s| s.to_string()));
-    add("Attempts", (state.attempt > 0).then(|| state.attempt.to_string()));
-    add("Next retry", state.retry_at.map(iso));
+    add(t("HTTP status"), http_status.map(|s| s.to_string()));
     add(
-        "Route",
-        Some(if relay_path { "T3 Connect" } else { "Direct" }.to_owned()),
+        t_ctx("Attempts", "diagnostics field label"),
+        (state.attempt > 0).then(|| state.attempt.to_string()),
     );
-    add("App version", Some(client_version.to_owned()));
-    add("Host version", server_version.map(str::to_owned));
-    add("Error", failure.map(|f| f.detail.clone()));
-    add("Trace ID", failure.and_then(|f| f.trace_id.clone()));
+    add(t("Next retry"), state.retry_at.map(iso));
+    add(
+        t_ctx("Route", "diagnostics field label"),
+        Some(if relay_path {
+            "T3 Connect".to_owned()
+        } else {
+            t_ctx("Direct", "connection route")
+        }),
+    );
+    add(t("App version"), Some(client_version.to_owned()));
+    add(t("Host version"), server_version.map(str::to_owned));
+    add(t_ctx("Error", "diagnostics field label"), failure.map(|f| f.detail.clone()));
+    add(t("Trace ID"), failure.and_then(|f| f.trace_id.clone()));
+
     let more_info = relay_path || located.cause.as_deref() == Some("session_pending");
     Some(Diagnosis {
         headline: headline(host, &located, failure),

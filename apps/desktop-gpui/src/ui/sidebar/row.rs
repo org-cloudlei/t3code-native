@@ -232,9 +232,9 @@ impl SidebarView {
         let foreground = theme.foreground;
         let id = thread.id.clone();
         let (icon, size, tooltip) = match action {
-            Action::Settle => (Lucide::Check, if card { 14. } else { 12. }, "Settle thread"),
-            Action::Unsettle => (Lucide::Undo2, 14., "Un-settle thread"),
-            Action::Unsnooze => (Lucide::AlarmClockOff, 12., "Wake thread now"),
+            Action::Settle => (Lucide::Check, if card { 14. } else { 12. }, t_jsx("Settle thread")),
+            Action::Unsettle => (Lucide::Undo2, 14., t_jsx("Un-settle thread")),
+            Action::Unsnooze => (Lucide::AlarmClockOff, 12., t("Wake thread now")),
         };
         let view = cx.entity().downgrade();
         let sweep = SweepDrag {
@@ -254,7 +254,7 @@ impl SidebarView {
             })
             .hover(move |b| b.text_color(foreground))
             .child(lucide(icon).size(px(size)))
-            .when(card, |b| b.h(px(20.)).px_1p5().child("Settle"))
+            .when(card, |b| b.h(px(20.)).px_1p5().child(t_jsx("Settle")))
             .when(!card, |b| match action {
                 Action::Settle => b.px_2().mr(px(-8.)),
                 _ => b.px_1p5().mr(px(-4.)),
@@ -332,7 +332,7 @@ impl SidebarView {
                         b.w_auto().mr_0().visible()
                     })
                 })
-                .tooltip(tip(if pinned { "Unpin thread" } else { "Pin thread" }))
+                .tooltip(tip(if pinned { t_jsx("Unpin thread") } else { t_jsx("Pin thread") }))
                 .when(pinned, |b| {
                     b.child(
                         div()
@@ -519,11 +519,11 @@ impl SidebarView {
                         .filter(|task| task.kind == "subagent")
                         .count();
                     (running > 0).then(|| {
-                        let label = if running == 1 {
-                            "1 subagent running".to_owned()
-                        } else {
-                            format!("{running} subagents running")
-                        };
+                        let label = t_with(
+                            "{count, plural, one {# subagent running} other {# subagents running}}",
+                            &[("count", &running.to_string())],
+                        );
+
                         div()
                             .id(SharedString::from(format!("row-subagents-{}", thread.id)))
                             .flex()
@@ -746,9 +746,10 @@ impl SidebarView {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(extra.warning_foreground)
                     .hover(|d| d.underline())
-                    .tooltip(tip("Dismiss Woke notification"))
+                    .tooltip(tip(t_jsx("Dismiss Woke notification")))
                     .child(lucide(Lucide::AlarmClock).size(px(12.)))
-                    .child("Woke")
+                    .child(t_ctx("Woke", "thread status: woke from snooze"))
+
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.acknowledge_woke(&id, cx);

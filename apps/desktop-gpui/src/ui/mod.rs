@@ -98,7 +98,7 @@ pub fn add_project(window: &mut Window, cx: &mut App) {
         files: false,
         directories: true,
         multiple: false,
-        prompt: Some("Add project".into()),
+        prompt: Some(crate::i18n::t("Add project").into()),
     });
     let stores = Stores::get(cx);
     window
@@ -128,11 +128,11 @@ pub fn add_project(window: &mut Window, cx: &mut App) {
                     );
                 }
                 Ok(Err(error)) => {
-                    let toast = Toast::error("Failed to add project").error_description(error);
+                    let toast = Toast::error(crate::i18n::t("Failed to add project")).error_description(error);
                     stores.show_toast(toast, cx);
                 }
                 Err(_) => {
-                    let toast = Toast::error("Failed to add project").error_description("");
+                    let toast = Toast::error(crate::i18n::t("Failed to add project")).error_description("");
                     stores.show_toast(toast, cx);
                 }
             });
@@ -159,7 +159,7 @@ pub fn start_without_project(stores: &Stores, cx: &mut App) {
             }
             Ok(Err(error)) => {
                 let toast =
-                    Toast::error("Could not start without a project").error_description(error);
+                    Toast::error(crate::i18n::t("Could not start without a project")).error_description(error);
                 stores.show_toast(toast, cx);
             }
             Err(_) => {}
@@ -484,21 +484,22 @@ impl Workspace {
                         div()
                             .tw_xl()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Thread unavailable"),
+                            .child(crate::i18n::t_jsx("Thread unavailable")),
                     )
                     .child(
                         div()
                             .mt_1()
                             .tw_sm()
                             .text_color(theme.muted_foreground)
-                            .child("This thread is on an environment this app is not connected to."),
+                            .child(crate::i18n::t_jsx("This thread is on an environment this app is not connected to.")),
                     ),
             )
             .child(
                 dialog::button(
                     "open-environments",
                     None,
-                    "Open Environments",
+                    crate::i18n::t_jsx("Open Environments"),
+
                     dialog::Variant::Primary,
                     cx,
                 )
@@ -513,11 +514,16 @@ impl Workspace {
 
     fn render_connection(&self, cx: &App) -> Option<AnyElement> {
         let theme = cx.theme();
+        // The desktop supervisor's own statuses stay English; the web's two are catalog messages.
         let text = match &self.stores.shell.read(cx).connection {
             Connection::Connected => return None,
-            Connection::Starting(status) => status.clone(),
-            Connection::Lost(reason) => reason.clone(),
+            Connection::Starting(status) | Connection::Lost(status) => match status.as_str() {
+                "Connecting…" => crate::i18n::t("Connecting…"),
+                "Reconnecting…" => crate::i18n::t("Reconnecting…"),
+                _ => status.clone(),
+            },
         };
+
         Some(
             v_flex()
                 .flex_1()

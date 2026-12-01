@@ -39,6 +39,18 @@ pub fn icon_button(
         )
 }
 
+/// An input holds its placeholder as state, so render passes it in the active language.
+pub fn sync_placeholder(
+    input: &Entity<gpui_kit::component::input::InputState>,
+    placeholder: String,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if input.read(cx).presentation().placeholder().as_ref() != placeholder {
+        input.update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
+    }
+}
+
 /// A tooltip for any stateful element.
 pub fn tip(label: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let label: SharedString = label.into();

@@ -265,7 +265,7 @@ pub async fn sign_in(
     let config = connect
         .config
         .clone()
-        .ok_or_else(|| "T3 Connect is not available in this build.".to_owned())?;
+        .ok_or_else(|| crate::i18n::t("T3 Connect is not available in this build."))?;
     let request = pkce();
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", LOOPBACK_PORT))
         .await

@@ -466,7 +466,7 @@ pub fn terminal_number(terminal_id: &str) -> Option<&str> {
 
 pub fn terminal_label(terminal_id: &str) -> String {
     match terminal_number(terminal_id) {
-        Some(number) => format!("Terminal {number}"),
+        Some(number) => crate::i18n::t_with("Terminal {number}", &[("number", number)]),
         None => terminal_id.to_owned(),
     }
 }
