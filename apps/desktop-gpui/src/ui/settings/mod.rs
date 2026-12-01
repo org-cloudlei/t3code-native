@@ -21,6 +21,7 @@ mod more;
 mod network;
 mod panes;
 mod preferences;
+mod snapshots;
 mod projects;
 pub(crate) mod providers;
 mod qr;
@@ -1204,6 +1205,11 @@ pub fn client_default(key: &str) -> Value {
         "speechStreaming" => json!(true),
         "speechPostProcessingPrompt" => json!({"mode": "default", "customInstructions": ""}),
         "snapShotEnabled" => json!(false),
+        "snapShotIncludeAccessibility" | "snapShotPlaySound" | "snapShotFlash" | "snapShotAnimations" => {
+            json!(true)
+        }
+        "snapShotShortcut" => json!({"kind": "both-shift-keys"}),
+        "snapShotSound" => json!("soft-pop"),
         "browserLinkTarget" => json!("system"),
         "browserAutoShowFloatingPreview" => json!(true),
         "browserSearchEngine" => json!("duckduckgo"),

@@ -12,6 +12,7 @@ mod model;
 mod notifications;
 mod prefs;
 mod rpc;
+mod snapshot;
 mod sound;
 mod state;
 mod stats;
@@ -41,6 +42,9 @@ fn main() {
     backend::stop_on_panic();
     stats::start();
     let args: Vec<String> = std::env::args().collect();
+    if snapshot::helper::main(&args) {
+        return;
+    }
     if let Some(seconds) = args
         .iter()
         .position(|arg| arg == "--headless")
@@ -102,6 +106,7 @@ fn main() {
             ui::bind_keys(cx);
             state::Stores::init(client, cx);
             ui::keys::init(cx);
+            snapshot::app::init(cx);
             ui::sidebar::intercept_undo(cx).detach();
             let stores = state::Stores::get(cx);
             i18n::apply(&stores.prefs.read(cx).prefs);

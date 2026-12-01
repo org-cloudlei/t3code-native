@@ -112,6 +112,20 @@ rodio = { version = "0.23", default-features = false, features = [
 url = "2"
 base64 = "0.22"
 raw-window-handle = "0.6"
+# SnapShots' accessibility reads and Windows window captures: the library the Electron app
+# loads as a Node addon (AT-SPI, AXUIElement and UI Automation), MIT.
+xa11y = { version = "0.16", default-features = false }
+# SnapShots' D-Bus sessions, helper processes and deadlines run on the smol executor GPUI and
+# zbus already build.
+async-executor = "1"
+async-io = "2"
+async-lock = "3"
+async-process = "2"
+blocking = "1"
+event-listener = "5"
+futures-lite = "2"
+# The Hyprland and Lua config lines SnapShots edits; the version GPUI already builds.
+regex = "1"
 # Mermaid diagrams: the web's renderer (pele, from `apps/web/node_modules`) runs in QuickJS,
 # and resvg (which GPUI already builds) draws its SVG.
 rquickjs = "0.15"
@@ -140,16 +154,22 @@ wry = { version = "0.58", default-features = false, features = ["devtools"] }
 [target.'cfg(target_os = "windows")'.dependencies]
 # The Browser surface's page captures through WebView2's CapturePreview (wry's versions).
 webview2-com = "0.39"
-# The unread badge's taskbar overlay icon, page captures, the host locale, and Media Foundation
-# for video (`src/media/mf.rs`); the version GPUI's Windows backend and webview2-com build.
+# The unread badge's taskbar overlay icon, page captures, the host locale, Media Foundation for
+# video (`src/media/mf.rs`) and SnapShots' hotkeys and capture; the version GPUI's Windows backend
+# and webview2-com build.
 windows = { version = "0.62", features = [
   "Win32_Foundation",
   "Win32_Globalization",
   "Win32_Graphics_Gdi",
   "Win32_Media_MediaFoundation",
+  "Win32_Storage_FileSystem",
   "Win32_System_Com",
   "Win32_System_Com_StructuredStorage",
+  "Win32_System_Threading",
   "Win32_System_Variant",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input",
+  "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }
@@ -242,6 +262,7 @@ objc2-speech = { version = "0.3", default-features = false, features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 # The unread badge's launcher entry signal on the session bus; the version GPUI's portals build.
 zbus = { version = "5", default-features = false, features = ["async-io"] }
+zvariant = { version = "5", default-features = false }
 wry = { version = "0.58", optional = true, default-features = false, features = [
   "os-webview",
   "x11",

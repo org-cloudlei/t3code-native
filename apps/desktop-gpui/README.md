@@ -118,8 +118,8 @@ manifest) and an empty `stitched_shaders.metal` in gpui-pre-apple's `OUT_DIR`.
 - **Browser and devices:** the key and mouse press overlays of recordings, the device panel's 3D
   phone view, device tools and host settings, its "Float device over chat" item, and WebRTC-only
   device streams (Expo simulators).
-- **Settings:** SnapShots, adding or editing Expo and Simlock device sources, and secret-reference
-  API keys; switching the update track only saves it (the native app has no updater yet).
+- **Settings:** adding or editing Expo and Simlock device sources, and secret-reference API keys;
+  switching the update track only saves it (the native app has no updater yet).
 - **Files:** links and text selection in Word documents (the native BetterOffice engine exposes no
   layout), resizing Excel rows and columns and frozen panes, video inside EPUB books, and EPUB
   floats and positioned boxes.

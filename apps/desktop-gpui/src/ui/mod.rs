@@ -226,6 +226,7 @@ impl Workspace {
         ssh_prompt::init(window, cx);
         let sidebar = cx.new(|cx| SidebarView::new(window, cx));
         let composer = cx.new(|cx| ComposerView::new(window, cx));
+        crate::snapshot::app::attach_window(window, composer.downgrade(), cx);
         let chat = cx.new(|cx| ChatView::new(composer.clone(), window, cx));
         let settings = cx.new(|cx| SettingsView::new(window, cx));
         let right_panel = cx.new(|cx| right_panel::RightPanelView::new(window, cx));

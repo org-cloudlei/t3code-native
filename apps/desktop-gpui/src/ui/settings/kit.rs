@@ -51,7 +51,7 @@ fn shadow_sm() -> Vec<BoxShadow> {
 /// The fill of bordered controls: the page in light mode, `input/32` in dark. GPUI draws a
 /// shadow under the whole box, so translucent fills that cast one are flattened onto the card
 /// they sit on.
-fn control_bg(cx: &App) -> Hsla {
+pub fn control_bg(cx: &App) -> Hsla {
     let theme = cx.theme();
     if theme.is_dark() {
         card_bg(cx).blend(theme.input.opacity(0.32))

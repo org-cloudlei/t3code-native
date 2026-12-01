@@ -32,7 +32,7 @@ const THUMBNAIL_PX: u32 = 128;
 const MB: u64 = 1024 * 1024;
 
 #[derive(Clone)]
-enum Source {
+pub(super) enum Source {
     Path(PathBuf),
     Bytes(Arc<[u8]>),
 }
@@ -53,8 +53,10 @@ pub(super) struct Attachment {
     pub(super) mime_type: String,
     pub(super) size: u64,
     pub(super) thumbnail: Option<Arc<RenderImage>>,
-    source: Source,
+    pub(super) source: Source,
     pub(super) upload: Upload,
+    /// A SnapShot capture's id and `SnapShotSource`.
+    pub(super) snapshot: Option<(String, Value)>,
 }
 
 /// An attachment as the stash keeps it: its name, and its path or its bytes.
@@ -151,7 +153,7 @@ pub(super) fn too_large(name: &str, limit: u64) -> String {
 }
 
 /// A thumbnail cropped to fill the tile, in the BGRA GPUI paints.
-fn thumbnail(bytes: &[u8]) -> Option<Arc<RenderImage>> {
+pub(super) fn thumbnail_sized(bytes: &[u8], (width, height): (u32, u32)) -> Option<Arc<RenderImage>> {
     use image::ImageDecoder;
     let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
@@ -162,11 +164,7 @@ fn thumbnail(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     let mut decoded = image::DynamicImage::from_decoder(decoder).ok()?;
     decoded.apply_orientation(orientation);
     let mut pixels = decoded
-        .resize_to_fill(
-            THUMBNAIL_PX,
-            THUMBNAIL_PX,
-            image::imageops::FilterType::Triangle,
-        )
+        .resize_to_fill(width, height, image::imageops::FilterType::Triangle)
         .into_rgba8();
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
@@ -350,6 +348,7 @@ impl ComposerView {
                 thumbnail: None,
                 source,
                 upload: Upload::Pending { slow: false },
+                snapshot: None,
             });
             added.push(id);
         }
@@ -362,13 +361,18 @@ impl ComposerView {
         cx.notify();
     }
 
-    fn start_upload(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_upload(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(attachment) = self.attachment_mut(id) else {
             return;
         };
         attachment.upload = Upload::Pending { slow: false };
         let file = !attachment.image;
         let wants_thumbnail = attachment.image && attachment.thumbnail.is_none();
+        let thumbnail_size = if attachment.snapshot.is_some() {
+            super::snapshot::TILE_THUMBNAIL
+        } else {
+            (THUMBNAIL_PX, THUMBNAIL_PX)
+        };
         let name = attachment.name.clone();
         let mime_type = attachment.mime_type.clone();
         let source = attachment.source.clone();
@@ -381,7 +385,7 @@ impl ComposerView {
                         Source::Path(path) => std::fs::read(path).ok()?,
                         Source::Bytes(bytes) => bytes.to_vec(),
                     };
-                    let thumbnail = wants_thumbnail.then(|| thumbnail(&bytes)).flatten();
+                    let thumbnail = wants_thumbnail.then(|| thumbnail_sized(&bytes, thumbnail_size)).flatten();
                     Some((bytes, thumbnail))
                 })
                 .await;
@@ -488,7 +492,7 @@ impl ComposerView {
         cx.notify();
     }
 
-    fn remove_attachment(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn remove_attachment(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.uploads.remove(&id);
         for list in self.attachments.values_mut() {
             if let Some(index) = list.iter().position(|a| a.id == id) {
@@ -500,6 +504,9 @@ impl ComposerView {
                 }
                 if let Some(image) = attachment.thumbnail {
                     cx.drop_image(image, Some(window));
+                }
+                if let Some(icon) = self.snapshot_icons.remove(&id) {
+                    cx.drop_image(icon, Some(window));
                 }
                 break;
             }
@@ -544,13 +551,19 @@ impl ComposerView {
         let mut records = Vec::new();
         for attachment in self.route_attachments() {
             match &attachment.upload {
-                Upload::Ready(attachment_id) => records.push(commands::uploaded_attachment(
-                    !attachment.image,
-                    attachment_id,
-                    &attachment.name,
-                    &attachment.mime_type,
-                    attachment.size,
-                )),
+                Upload::Ready(attachment_id) => {
+                    let mut record = commands::uploaded_attachment(
+                        !attachment.image,
+                        attachment_id,
+                        &attachment.name,
+                        &attachment.mime_type,
+                        attachment.size,
+                    );
+                    if let Some((_, source)) = &attachment.snapshot {
+                        record["source"] = source.clone();
+                    }
+                    records.push(record);
+                }
                 Upload::Pending { .. } => return Outgoing::Uploading,
                 Upload::Failed(_) => {
                     return Outgoing::Failed(t_with(
@@ -681,14 +694,19 @@ impl ComposerView {
     /// The media row and file list above the prompt.
     pub(super) fn render_attachments(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let attachments = self.route_attachments();
-        if attachments.is_empty() {
+        if attachments.is_empty() && !super::snapshot::has_pending(self, cx) {
             return None;
         }
-        let images: Vec<AnyElement> = attachments
+        let snapshots = super::snapshot::row_scrolls(self, cx);
+        let mut images: Vec<AnyElement> = attachments
             .iter()
             .filter(|a| a.image)
-            .map(|a| self.render_tile(a, cx))
+            .map(|a| match &a.snapshot {
+                Some(_) => self.render_snapshot_tile(a, cx),
+                None => self.render_tile(a, cx),
+            })
             .collect();
+        images.extend(self.render_snapshot_placeholders(cx));
         let files: Vec<AnyElement> = attachments
             .iter()
             .filter(|a| !a.image)
@@ -699,7 +717,7 @@ impl ComposerView {
                 // The editor keeps a 4px inset the strip does not.
                 .mx_1()
                 .when(!images.is_empty(), |v| {
-                    v.child(h_flex().mb_3().flex_wrap().gap_2().children(images))
+                    v.child(super::snapshot::media_row(snapshots, images))
                 })
                 .when(!files.is_empty(), |v| {
                     v.child(v_flex().mb_3().gap_1().children(files))
@@ -708,7 +726,7 @@ impl ComposerView {
         )
     }
 
-    fn retry_button(
+    pub(super) fn retry_button(
         &self,
         attachment: &Attachment,
         reason: &str,

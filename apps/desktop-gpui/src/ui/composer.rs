@@ -14,6 +14,7 @@ mod reply;
 mod resume;
 mod review;
 mod search;
+mod snapshot;
 mod subagent_bar;
 pub(crate) mod stash;
 mod suggestion;
@@ -112,6 +113,8 @@ pub struct ComposerView {
     attachments: HashMap<String, Vec<attachments::Attachment>>,
     uploads: HashMap<u64, Task<()>>,
     next_attachment: u64,
+    /// SnapShot captures' app icons by attachment.
+    snapshot_icons: HashMap<u64, std::sync::Arc<RenderImage>>,
     /// A send waiting for uploads: its route and whether it was the alternate send.
     send_held: Option<(String, bool)>,
     advance_task: Option<Task<()>>,
@@ -306,6 +309,7 @@ impl ComposerView {
             attachments: HashMap::new(),
             uploads: HashMap::new(),
             next_attachment: 0,
+            snapshot_icons: HashMap::new(),
             send_held: None,
             advance_task: None,
             height: Rc::new(Cell::new(px(0.))),

@@ -107,6 +107,15 @@ const LOGOS: &[(&str, &[u8])] = &[
         "app-icons/SnapShot.svg",
         include_bytes!("../assets/icons/SnapShot.svg"),
     ),
+    // `MacScreenRecordingIcon` and `MacAccessibilityIcon`'s white marks; the tile is drawn.
+    (
+        "app-icons/MacScreenRecordingGlyph.svg",
+        include_bytes!("../assets/icons/MacScreenRecordingGlyph.svg"),
+    ),
+    (
+        "app-icons/MacAccessibilityGlyph.svg",
+        include_bytes!("../assets/icons/MacAccessibilityGlyph.svg"),
+    ),
     // The theme editor's resize corner (`ThemeEditorPanel.tsx`).
     (
         "app-icons/ResizeCorner.svg",
