@@ -552,7 +552,8 @@ impl Select {
         self
     }
 
-    /// The composer-control pickers in settings (`TraitsPicker`): the label's own width.
+    /// The composer-control pickers in settings (`TraitsPicker`): the label's own width, and no
+    /// chevron.
     pub fn fit_width(mut self) -> Self {
         self.width = None;
         self.fit = true;
@@ -603,7 +604,8 @@ impl RenderOnce for Select {
                 None => d.min_w(px(160.)),
             })
             .pl(px(9.))
-            .pr(px(5.))
+            // A composer control (`TraitsPicker`) has no chevron, so it pads both sides alike.
+            .pr(px(if self.fit { 9. } else { 5. }))
             .gap(px(6.))
             .rounded(px(8.))
             .border_1()
@@ -614,12 +616,14 @@ impl RenderOnce for Select {
             .text_color(theme.foreground)
             .children(leading)
             .child(div().flex_1().min_w_0().truncate().child(label))
-            .child(
-                lucide(Lucide::ChevronDown)
-                    .size(px(14.))
-                    .flex_none()
-                    .text_color(theme.muted_foreground.opacity(0.7)),
-            );
+            .when(!self.fit, |d| {
+                d.child(
+                    lucide(Lucide::ChevronDown)
+                        .size(px(14.))
+                        .flex_none()
+                        .text_color(theme.muted_foreground.opacity(0.7)),
+                )
+            });
         if !self.enabled {
             return div().opacity(0.64).child(trigger).into_any_element();
         }
