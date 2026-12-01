@@ -9,6 +9,10 @@ description = "Native GPUI desktop client for T3 Code"
 name = "t3-desktop"
 path = "src/main.rs"
 
+[build-dependencies]
+# The translation catalogs are embedded compressed.
+flate2 = "1"
+
 [dependencies]
 gpui-kit = { version = "0.11.0", features = ["tree-sitter-languages"] }
 # WOFF fonts, gzip and ZIP archives in file previews; the version GPUI's PNG decoder builds.

@@ -58,7 +58,11 @@ fn catalog(locale: &str) -> serde_json::Map<String, Value> {
     CATALOGS
         .iter()
         .find(|(name, _)| *name == locale)
-        .and_then(|(_, bytes)| serde_json::from_slice(bytes).ok())
+        .and_then(|(_, packed)| {
+            let mut json = Vec::with_capacity(packed.len() * 4);
+            std::io::Read::read_to_end(&mut flate2::read::ZlibDecoder::new(*packed), &mut json).ok()?;
+            serde_json::from_slice(&json).ok()
+        })
         .unwrap_or_default()
 }
 

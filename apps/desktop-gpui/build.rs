@@ -41,7 +41,8 @@ fn main() {
     write_fresh(out.join("lucide.rs"), code);
     write_fresh(out.join("lucide_all.rs"), lucide_all(&root));
 
-    // gt catalogs: hash of the English source → message, one file per locale.
+    // gt catalogs: hash of the English source → message, one zlib stream per locale (the JSON is
+    // 9 MB; compressed it is 3 MB of the binary, and only the active locale is ever inflated).
     let catalogs = root.join("../web/src/i18n/translations");
     println!("cargo:rerun-if-changed={}", catalogs.display());
     let mut locales: Vec<PathBuf> = fs::read_dir(&catalogs)
@@ -53,7 +54,12 @@ fn main() {
     let mut code = String::from("pub static CATALOGS: &[(&str, &[u8])] = &[\n");
     for path in locales {
         let locale = path.file_stem().unwrap().to_str().unwrap();
-        writeln!(code, "    ({locale:?}, include_bytes!({path:?})),").unwrap();
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        std::io::Write::write_all(&mut encoder, &fs::read(&path).unwrap()).unwrap();
+        let packed = out.join(format!("catalog-{locale}.zlib"));
+        let _ = fs::remove_file(&packed);
+        fs::write(&packed, encoder.finish().unwrap()).unwrap();
+        writeln!(code, "    ({locale:?}, include_bytes!({packed:?})),").unwrap();
     }
     code.push_str("];\n");
     write_fresh(out.join("i18n.rs"), code);
