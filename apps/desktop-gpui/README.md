@@ -120,9 +120,8 @@ manifest) and an empty `stitched_shaders.metal` in gpui-pre-apple's `OUT_DIR`.
   controls and the iPad's Magic Keyboard that only it shows (it needs a 3D renderer GPUI doesn't
   offer), and agents driving this app's own browser tabs (Electron relays its pages to the
   server over CDP; agents here use the environment's browser).
-- **Files:** links and text selection in Word documents (the native BetterOffice engine exposes no
-  layout), resizing Excel rows and columns and frozen panes, video inside EPUB books, and EPUB
-  floats and positioned boxes.
+- **Files:** Word page background colours, and EPUB layout beyond floats and positioned boxes
+  (side-by-side floats, `z-index`).
 - **Updates:** the sidebar's update pill (its status icons, release notes and update-everything
   run); updates run from Settings → About. The managed update policy.
 

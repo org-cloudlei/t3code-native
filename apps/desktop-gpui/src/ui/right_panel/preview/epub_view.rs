@@ -6,7 +6,7 @@
 
 use super::audio::{AudioPreview, Player, Report};
 use super::epub::Book;
-use super::epub_doc::{Align, Block, Content, Cue, Display, Family, Inline, Len, Link, Page, Picture, Style};
+use super::epub_doc::{Align, Block, Content, Cue, Display, Family, Float, Inline, Len, Link, Page, Picture, Position, Style};
 use crate::i18n::{t, t_with};
 use crate::ui::widgets::Typography;
 use gpui_kit::assets::IconName as Lucide;
@@ -129,6 +129,44 @@ fn svg_raster(markup: &str, width: u32) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::new([image::Frame::new(buffer)])))
 }
 
+/// A chapter's video written where the system's player can open it, as the reading frame hands
+/// its `<video>` a blob URL: private to this user, and removed with the chapter.
+struct MediaFile {
+    path: std::path::PathBuf,
+    url: String,
+}
+
+impl MediaFile {
+    fn write(bytes: &[u8], name: &str) -> Option<Arc<Self>> {
+        use std::io::Write;
+        // AVFoundation and Media Foundation find the container by the file's extension.
+        let extension: String = name.rsplit_once('.').map_or("", |(_, ext)| ext).chars().filter(char::is_ascii_alphanumeric).take(5).collect();
+        let path = std::env::temp_dir().join(format!("t3-epub-media-{}.{}", uuid::Uuid::new_v4().simple(), extension.to_ascii_lowercase()));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.open(&path).ok()?;
+        let media = MediaFile { url: url::Url::from_file_path(&path).map(String::from).unwrap_or_default(), path };
+        let written = file.write_all(bytes).is_ok();
+        drop(file);
+        (written && !media.url.is_empty()).then(|| Arc::new(media))
+    }
+}
+
+impl Drop for MediaFile {
+    fn drop(&mut self) {
+        if std::fs::remove_file(&self.path).is_err() && self.path.exists() {
+            // Windows keeps a file a player still holds; the player lets go once it stops drawing.
+            let path = std::mem::take(&mut self.path);
+            let _ = std::thread::Builder::new().name("epub-media-cleanup".into()).spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                let _ = std::fs::remove_file(path);
+            });
+        }
+    }
+}
+
 /// The registered faces of the book's fonts, by CSS family and style.
 type Faces = HashMap<String, SharedString>;
 
@@ -146,6 +184,7 @@ struct Frame {
     view_id: EntityId,
     page: Arc<Page>,
     sounds: Rc<HashMap<usize, Entity<AudioPreview>>>,
+    videos: Rc<Vec<Option<Arc<MediaFile>>>>,
     rasters: Rc<Rasters>,
     scale: f32,
 }
@@ -224,12 +263,17 @@ fn picture_key(picture: &Picture) -> usize {
 
 /// A picture's box: its own size, the size its element asks for, and the width it may take.
 fn picture_box(picture: &Picture, frame: &Frame, width: f32) -> (f32, f32) {
-    let (w0, h0) = (picture.size.0 * frame.zoom, picture.size.1 * frame.zoom);
-    let mut w = match picture.width {
+    replaced_box(picture.size, (picture.width, picture.height, picture.max_width), frame, width)
+}
+
+/// A replaced element's box from its natural size and its CSS width, height and max-width.
+fn replaced_box(natural: (f32, f32), (width_len, height_len, max_width): (Len, Len, Len), frame: &Frame, width: f32) -> (f32, f32) {
+    let (w0, h0) = (natural.0 * frame.zoom, natural.1 * frame.zoom);
+    let mut w = match width_len {
         Len::Auto => None,
         other => Some(frame.px(other, width)),
     };
-    let mut h = match picture.height {
+    let mut h = match height_len {
         Len::Auto | Len::Percent(_) => None,
         other => Some(frame.px(other, width)),
     };
@@ -239,7 +283,7 @@ fn picture_box(picture: &Picture, frame: &Frame, width: f32) -> (f32, f32) {
     }
     let w = w.unwrap_or_else(|| h.unwrap_or(h0) * w0 / h0.max(1.));
     let h = h.unwrap_or_else(|| w * h0 / w0.max(1.));
-    let max = match picture.max_width {
+    let max = match max_width {
         Len::Auto => width,
         other => frame.px(other, width).min(width.max(1.)),
     };
@@ -304,18 +348,26 @@ fn render_media(inline: &Inline, frame: &Frame, width: f32, window: &mut Window,
         Inline::Picture(picture) => Some(render_picture(picture, frame, width, window, cx)),
         Inline::Svg { markup, size } => Some(render_svg(markup, *size, frame, width, window, cx)),
         Inline::Audio(index) => frame.sounds.get(index).map(|bar| bar.clone().into_any_element()),
-        Inline::Video(poster) => {
-            // The media agent's player draws videos; the page keeps their 300x150 box and poster.
-            let (w, h) = poster.as_ref().map_or((300., 150.), |p| picture_box(p, frame, width));
-            Some(
-                div()
-                    .w(px(w))
-                    .h(px(h))
-                    .flex_none()
+        Inline::Video(video) => {
+            // `<video>`'s box: the poster's size, or 300x150, under the element's CSS size.
+            let natural = video.poster.as_ref().map_or((300., 150.), |poster| poster.size);
+            let (w, h) = replaced_box(natural, (video.width, video.height, video.max_width), frame, width);
+            let file = video.media.and_then(|index| Some((index, frame.videos.get(index)?.clone()?)));
+            let content = match file {
+                Some((index, file)) => {
+                    use crate::ui::media::video::{Layout, Options, player};
+                    let key = SharedString::from(format!("epub-video-{}-{index}", Arc::as_ptr(&frame.page) as usize));
+                    let source = crate::ui::media::store::Source::Url(file.url.clone());
+                    let label = video.title.clone().unwrap_or_else(|| t("Video preview"));
+                    player(key, source, label, Options::new(Layout::Fill), window, cx).into_any_element()
+                }
+                None => div()
+                    .size_full()
                     .bg(black())
-                    .when_some(poster.as_ref(), |d, poster| d.child(render_picture(poster, frame, width, window, cx)))
+                    .when_some(video.poster.as_ref(), |d, poster| d.child(render_picture(poster, frame, w, window, cx)))
                     .into_any_element(),
-            )
+            };
+            Some(div().w(px(w)).h(px(h)).flex_none().overflow_hidden().child(content).into_any_element())
         }
         _ => None,
     }
@@ -431,28 +483,19 @@ fn margins(block: &Block, frame: &Frame, width: f32) -> (f32, f32) {
     (frame.px(block.style.margin[0], width), frame.px(block.style.margin[2], width))
 }
 
-/// Blocks stacked with their margins collapsed between them.
-fn stack(blocks: &[Block], frame: &Frame, width: f32, id: &str, window: &mut Window, cx: &mut App) -> Div {
-    let mut column = v_flex().w_full().min_w_0();
-    let mut previous: Option<f32> = None;
-    for (index, block) in blocks.iter().enumerate() {
-        let (top, bottom) = margins(block, frame, width);
-        if let Some(previous) = previous {
-            column = column.child(div().h(px(previous.max(top))).flex_none());
-        } else if top > 0. {
-            column = column.child(div().h(px(top)).flex_none());
-        }
-        column = column.child(render_block(block, frame, width, &format!("{id}-{index}"), window, cx));
-        previous = Some(bottom);
-    }
-    if let Some(previous) = previous.filter(|p| *p > 0.) {
-        column = column.child(div().h(px(previous)).flex_none());
-    }
-    column
+/// A block's horizontal box in `width`: its margins, padding and borders, its own width when it
+/// asks for one, its border box and its content's width.
+struct Widths {
+    left: f32,
+    right: f32,
+    padding: [f32; 4],
+    borders: [Option<(f32, Hsla)>; 4],
+    box_width: Option<f32>,
+    outer: f32,
+    inner: f32,
 }
 
-/// A block's box: its side margins, borders, padding and background around its content.
-fn render_block(block: &Block, frame: &Frame, width: f32, id: &str, window: &mut Window, cx: &mut App) -> AnyElement {
+fn widths(block: &Block, frame: &Frame, width: f32) -> Widths {
     let style = &block.style;
     let left = frame.px(style.margin[3], width);
     let right = frame.px(style.margin[1], width);
@@ -469,11 +512,453 @@ fn render_block(block: &Block, frame: &Frame, width: f32, id: &str, window: &mut
     }
     let outer = box_width.unwrap_or(width - left - right).max(0.);
     let inner = (outer - padding[1] - padding[3] - border_width(1) - border_width(3)).max(0.);
+    Widths { left, right, padding, borders, box_width, outer, inner }
+}
+
+/// The border-box height a block's `height` asks for, its content overflowing it as Chromium
+/// paints it. A table's rows size the table.
+fn block_height(block: &Block, frame: &Frame, width: f32) -> Option<f32> {
+    let Len::Px(height) = block.style.height else { return None };
+    let (top, bottom) = chrome(block, frame, width);
+    (!matches!(block.content, Content::Table(_))).then_some(height * frame.zoom + top + bottom)
+}
+
+/// A block's padding and borders above and below its content.
+fn chrome(block: &Block, frame: &Frame, width: f32) -> (f32, f32) {
+    let Widths { padding, borders, .. } = widths(block, frame, width);
+    let border = |index: usize| borders[index].map_or(0., |(w, _)| w);
+    (padding[0] + border(0), padding[2] + border(2))
+}
+
+/// A paragraph's text and runs as `paragraph` sets them, with the length of its indent; `None`
+/// when it holds more than text.
+fn paragraph_runs(block: &Block, inlines: &[Inline], frame: &Frame, width: f32) -> Option<(String, Vec<TextRun>, usize)> {
+    let style = &block.style;
+    let mut text = indent(frame.px(style.indent, width), style.size * frame.zoom);
+    let lead = text.len();
+    let mut runs = Vec::new();
+    if lead > 0 {
+        runs.push(run(&text, style, frame, None, false));
+    }
+    for inline in inlines {
+        match inline {
+            Inline::Text { text: piece, style: piece_style, link, .. } => {
+                text.push_str(piece);
+                runs.push(run(piece, piece_style, frame, *link, false));
+            }
+            Inline::Break => {
+                text.push('\n');
+                runs.push(run("\n", style, frame, None, false));
+            }
+            _ => return None,
+        }
+    }
+    Some((text, runs, lead))
+}
+
+/// Text shaped as the paragraph wraps it at `width`.
+fn shaped(block: &Block, text: String, runs: &[TextRun], frame: &Frame, width: Option<f32>, window: &Window) -> Vec<WrappedLine> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let size = px(block.style.size * frame.zoom);
+    window.text_system().shape_text(text.into(), size, runs, width.map(px), None).map(|lines| lines.into_vec()).unwrap_or_default()
+}
+
+/// The height a block's border box takes at `width`, as its parts lay out.
+fn estimate(block: &Block, frame: &Frame, width: f32, window: &Window) -> f32 {
+    if let Some(height) = block_height(block, frame, width) {
+        return height;
+    }
+    let inner = widths(block, frame, width).inner;
+    let (top, bottom) = chrome(block, frame, width);
+    let line = block.style.line() * frame.zoom;
+    let content = match &block.content {
+        Content::Text(inlines) => match paragraph_runs(block, inlines, frame, inner) {
+            Some((text, runs, _)) => {
+                let lines: usize = shaped(block, text, &runs, frame, Some(inner), window).iter().map(|line| line.wrap_boundaries.len() + 1).sum();
+                lines as f32 * line
+            }
+            // Pictures and formulas on rows of their own, the text between them a line or more.
+            None => inlines
+                .iter()
+                .map(|inline| match inline {
+                    Inline::Picture(picture) => picture_box(picture, frame, inner).1,
+                    Inline::Svg { size, .. } => size.1 * frame.zoom * (inner / (size.0 * frame.zoom)).min(1.),
+                    Inline::Video(video) => {
+                        let natural = video.poster.as_ref().map_or((300., 150.), |poster| poster.size);
+                        replaced_box(natural, (video.width, video.height, video.max_width), frame, inner).1
+                    }
+                    Inline::Math { .. } | Inline::Audio(_) => line * 2.,
+                    Inline::Text { .. } | Inline::Break => 0.,
+                })
+                .sum::<f32>()
+                .max(line),
+        },
+        Content::Blocks(children) => {
+            let mut total = 0.;
+            let mut previous: Option<f32> = None;
+            for child in children.iter().filter(|child| !child.style.position.out_of_flow()) {
+                let (top, bottom) = margins(child, frame, inner);
+                total += previous.map_or(top, |previous| previous.max(top)) + estimate(child, frame, inner, window);
+                previous = Some(bottom);
+            }
+            total + previous.unwrap_or(0.)
+        }
+        Content::Table(rows) => {
+            let columns = rows.iter().map(|row| row.iter().map(|cell| cell.style.span).sum::<usize>()).max().unwrap_or(1).max(1);
+            let gap = 2. * frame.zoom;
+            rows.iter()
+                .map(|row| {
+                    row.iter()
+                        .map(|cell| estimate(cell, frame, inner * cell.style.span as f32 / columns as f32, window))
+                        .fold(0., f32::max)
+                        + gap
+                })
+                .sum()
+        }
+        Content::Rule => 1.,
+    };
+    top + content + bottom
+}
+
+/// The widest a block's border box gets when nothing wraps (`max-content`), up to `room`.
+fn max_content(block: &Block, frame: &Frame, room: f32, window: &Window) -> f32 {
+    let style = &block.style;
+    if style.width != Len::Auto {
+        return widths(block, frame, room).outer.min(room);
+    }
+    let Widths { padding, borders, .. } = widths(block, frame, room);
+    let border = |index: usize| borders[index].map_or(0., |(w, _)| w);
+    let sides = padding[1] + padding[3] + border(1) + border(3);
+    let inner = (room - sides).max(0.);
+    let content = match &block.content {
+        Content::Text(inlines) => match paragraph_runs(block, inlines, frame, inner) {
+            Some((text, runs, _)) => shaped(block, text, &runs, frame, None, window).iter().map(|line| f32::from(line.width())).fold(0., f32::max),
+            None => inlines
+                .iter()
+                .map(|inline| match inline {
+                    Inline::Picture(picture) => picture_box(picture, frame, inner).0,
+                    Inline::Svg { size, .. } => size.0 * frame.zoom,
+                    Inline::Video(video) => {
+                        let natural = video.poster.as_ref().map_or((300., 150.), |poster| poster.size);
+                        replaced_box(natural, (video.width, video.height, video.max_width), frame, inner).0
+                    }
+                    _ => inner,
+                })
+                .fold(0., f32::max),
+        },
+        Content::Blocks(children) => children
+            .iter()
+            .map(|child| {
+                let (left, right) = (frame.px(child.style.margin[3], inner), frame.px(child.style.margin[1], inner));
+                left + max_content(child, frame, (inner - left - right).max(0.), window) + right
+            })
+            .fold(0., f32::max),
+        Content::Table(_) | Content::Rule => inner,
+    };
+    // A pixel of room against the box's edges snapping to whole pixels.
+    (content.ceil() + 1. + sides).min(room)
+}
+
+/// A paragraph's first `lines` lines at `width`, and the rest after them; `None` when it has no
+/// more lines than that or holds more than text.
+fn split_lines(block: &Block, frame: &Frame, width: f32, lines: usize, window: &Window) -> Option<(Block, Block)> {
+    let Content::Text(inlines) = &block.content else { return None };
+    let inner = widths(block, frame, width).inner;
+    let (text, runs, lead) = paragraph_runs(block, inlines, frame, inner)?;
+    let mut seen = 0;
+    let mut start = 0;
+    let mut cut = None;
+    'lines: for line in shaped(block, text, &runs, frame, Some(inner), window) {
+        let breaks = line.wrap_boundaries.iter().filter_map(|boundary| {
+            Some(start + line.unwrapped_layout.runs.get(boundary.run_ix)?.glyphs.get(boundary.glyph_ix)?.index)
+        });
+        for at in std::iter::once(start).chain(breaks) {
+            if seen == lines {
+                cut = Some(at);
+                break 'lines;
+            }
+            seen += 1;
+        }
+        start += line.len() + 1;
+    }
+    let cut = cut?.checked_sub(lead)?;
+    let (mut first, mut rest) = (Vec::new(), Vec::new());
+    let mut at = 0;
+    for inline in inlines {
+        let len = match inline {
+            Inline::Text { text, .. } => text.len(),
+            _ => 1,
+        };
+        match inline {
+            Inline::Text { text, style, link, anchors } if at < cut && at + len > cut && text.is_char_boundary(cut - at) => {
+                let (head, tail) = text.split_at(cut - at);
+                first.push(Inline::Text { text: head.to_owned(), style: style.clone(), link: *link, anchors: anchors.clone() });
+                rest.push(Inline::Text { text: tail.to_owned(), style: style.clone(), link: *link, anchors: anchors.clone() });
+            }
+            _ if at < cut => first.push(inline.clone()),
+            _ => rest.push(inline.clone()),
+        }
+        at += len;
+    }
+    // The paragraph's box breaks between the two: its top edge stays with the first lines, its
+    // bottom edge goes with the rest.
+    let (mut head, mut tail) = (block.style.as_ref().clone(), Style { indent: Len::Px(0.), ..block.style.as_ref().clone() });
+    (head.margin[2], head.padding[2], head.border[2]) = (Len::Px(0.), Len::Px(0.), None);
+    (tail.margin[0], tail.padding[0], tail.border[0]) = (Len::Px(0.), Len::Px(0.), None);
+    Some((
+        Block { style: Arc::new(head), content: Content::Text(first), marker: block.marker.clone(), ids: block.ids.clone() },
+        Block { style: Arc::new(tail), content: Content::Text(rest), marker: None, ids: Vec::new() },
+    ))
+}
+
+/// What a stack lays out: a part's own top and bottom margins and its element.
+type Unit = (f32, f32, AnyElement);
+
+/// Where a run of blocks lays out: the width it fills, its elements' id prefix, and whether a
+/// positioned box holds the absolutely positioned boxes inside it.
+#[derive(Clone, Copy)]
+struct Place<'a> {
+    width: f32,
+    id: &'a str,
+    contained: bool,
+}
+
+/// A float and the blocks after it that wrap around it: the float beside the lines that start
+/// above its bottom edge, the rest of the paragraph it ends in below it at the full width. The
+/// blocks it took end before `next`.
+fn float_group(blocks: &[Block], at: usize, frame: &Frame, place: Place, window: &mut Window, cx: &mut App) -> (Vec<Unit>, usize) {
+    let Place { width, id, contained } = place;
+    let float = &blocks[at];
+    let style = &float.style;
+    let (left, right) = (frame.px(style.margin[3], width).max(0.), frame.px(style.margin[1], width).max(0.));
+    let (top, bottom) = margins(float, frame, width);
+    let room = (width - left - right).max(0.);
+    let border_box = match style.width {
+        Len::Auto => max_content(float, frame, room, window),
+        _ => widths(float, frame, width).outer,
+    }
+    .min(room);
+    let outer = left + border_box + right;
+    // Percentages resolve against the containing block; an auto width shrinks to fit.
+    let param = if style.width == Len::Auto { outer } else { width };
+    let height = top.max(0.) + estimate(float, frame, param, window) + bottom.max(0.);
+    let beside_width = width - outer;
+    let element = div()
+        .flex_none()
+        .w(px(outer))
+        .pt(px(top.max(0.)))
+        .pb(px(bottom.max(0.)))
+        .child(render_block(float, frame, param, &format!("{id}-{at}"), contained, window, cx));
+    if beside_width < 48. * frame.zoom {
+        return (vec![(0., 0., element.into_any_element())], at + 1);
+    }
+    let mut beside: Vec<Block> = Vec::new();
+    let mut taken = 0.;
+    let mut previous: Option<f32> = None;
+    let mut first_top = 0.;
+    let mut rest: Option<(Block, f32)> = None;
+    let mut next = at + 1;
+    while let Some(block) = blocks.get(next) {
+        if contained && block.style.position.out_of_flow() {
+            next += 1;
+            continue;
+        }
+        let clears = if style.float == Float::Right { block.style.clear.1 } else { block.style.clear.0 };
+        if block.style.float != Float::None || clears {
+            break;
+        }
+        let (block_top, block_bottom) = margins(block, frame, beside_width);
+        let y = taken + previous.map_or(0., |previous| previous.max(block_top));
+        if y >= height {
+            break;
+        }
+        if previous.is_none() {
+            first_top = block_top;
+        }
+        let tall = estimate(block, frame, beside_width, window);
+        previous = Some(block_bottom);
+        next += 1;
+        if y + tall <= height {
+            beside.push(block.clone());
+            taken = y + tall;
+            continue;
+        }
+        // The lines that start above the float's bottom are shortened; the others are not.
+        let (pad, _) = chrome(block, frame, beside_width);
+        let lines = ((height - y - pad) / (block.style.line() * frame.zoom)).ceil().max(1.) as usize;
+        match split_lines(block, frame, beside_width, lines, window) {
+            Some((head, tail)) => {
+                beside.push(head);
+                rest = Some((tail, block_bottom));
+            }
+            None => beside.push(block.clone()),
+        }
+        taken = height.max(y + tall);
+        break;
+    }
+    let inside = format!("{id}-{at}-beside");
+    let place = Place { width: beside_width, id: &inside, contained };
+    let column = v_flex().flex_1().min_w_0().child(stack_parts(&beside, frame, place, (false, false), window, cx));
+    let row = h_flex().w_full().items_start().map(|d| if style.float == Float::Right { d.child(column).child(element) } else { d.child(element).child(column) });
+    let after = if rest.is_some() || taken < height { 0. } else { previous.unwrap_or(0.) };
+    let mut units = vec![(first_top, after, row.into_any_element())];
+    if let Some((tail, bottom)) = rest {
+        units.push((0., bottom, render_block(&tail, frame, width, &format!("{id}-{at}-rest"), contained, window, cx)));
+    }
+    (units, next)
+}
+
+/// The absolutely positioned boxes among `children` and inside the ones not positioned.
+fn absolutes_in<'a>(children: &'a [Block], out: &mut Vec<&'a Block>) {
+    for child in children {
+        if child.style.position.out_of_flow() {
+            out.push(child);
+        } else if child.style.position == Position::Static {
+            match &child.content {
+                Content::Blocks(inner) => absolutes_in(inner, out),
+                Content::Table(rows) => rows.iter().for_each(|row| absolutes_in(row, out)),
+                Content::Text(_) | Content::Rule => {}
+            }
+        }
+    }
+}
+
+/// The absolutely positioned boxes whose containing block is `block`.
+fn absolutes(block: &Block) -> Vec<&Block> {
+    let mut out = Vec::new();
+    match &block.content {
+        Content::Blocks(children) => absolutes_in(children, &mut out),
+        Content::Table(rows) => rows.iter().for_each(|row| absolutes_in(row, &mut out)),
+        Content::Text(_) | Content::Rule => {}
+    }
+    out
+}
+
+/// The most top-level blocks after a float it may wrap: a float beside more than this is rare,
+/// and each group draws as one row of the virtualized column.
+const WRAP_SPAN: usize = 12;
+
+/// Each top-level float's group: the blocks it may wrap, up to one that clears it.
+fn float_groups(blocks: &[Block]) -> Vec<Option<usize>> {
+    let mut owners = vec![None; blocks.len()];
+    let mut index = 0;
+    while let Some(block) = blocks.get(index) {
+        if block.style.float == Float::None {
+            index += 1;
+            continue;
+        }
+        let right = block.style.float == Float::Right;
+        let mut end = index + 1;
+        while let Some(next) = blocks.get(end) {
+            let clears = if right { next.style.clear.1 } else { next.style.clear.0 };
+            if clears || end - index > WRAP_SPAN {
+                break;
+            }
+            end += 1;
+        }
+        for owner in &mut owners[index..end] {
+            *owner = Some(index);
+        }
+        index = end;
+    }
+    owners
+}
+
+/// An absolutely positioned box in its containing block of `cb` (its height when known): at its
+/// offsets, its own width, the room its offsets leave, or the width its content takes.
+fn render_absolute(block: &Block, frame: &Frame, cb: (f32, Option<f32>), id: &str, window: &mut Window, cx: &mut App) -> AnyElement {
+    let style = &block.style;
+    let resolve = |len: Len, of: f32| (len != Len::Auto).then(|| frame.px(len, of));
+    let [top, right, bottom, left] = style.inset;
+    let height = cb.1.unwrap_or(cb.0);
+    let (top, right, bottom, left) = (resolve(top, height), resolve(right, cb.0), resolve(bottom, height), resolve(left, cb.0));
+    let (param, fixed) = match (style.width, left, right) {
+        (Len::Auto, Some(left), Some(right)) => ((cb.0 - left - right).max(0.), true),
+        (Len::Auto, ..) => {
+            let room = (cb.0 - left.unwrap_or(0.)).max(0.);
+            let (margin_left, margin_right) = (frame.px(style.margin[3], cb.0), frame.px(style.margin[1], cb.0));
+            (margin_left + max_content(block, frame, (room - margin_left - margin_right).max(0.), window) + margin_right, true)
+        }
+        _ => (cb.0, false),
+    };
+    div()
+        .absolute()
+        .map(|d| match (left, right) {
+            (Some(left), _) => d.left(px(left)),
+            (None, Some(right)) => d.right(px(right)),
+            (None, None) => d.left_0(),
+        })
+        .map(|d| match (top, bottom) {
+            (Some(top), _) => d.top(px(top)),
+            (None, Some(bottom)) => d.bottom(px(bottom)),
+            (None, None) => d.top_0(),
+        })
+        .when(fixed, |d| d.w(px(param)))
+        .child(render_block(block, frame, param, id, true, window, cx))
+        .into_any_element()
+}
+
+/// Blocks stacked with their margins collapsed between them.
+fn stack(blocks: &[Block], frame: &Frame, width: f32, id: &str, contained: bool, window: &mut Window, cx: &mut App) -> Div {
+    stack_parts(blocks, frame, Place { width, id, contained }, (true, true), window, cx)
+}
+
+/// `stack`, with or without the first block's top margin and the last one's bottom margin. A
+/// float takes the blocks that wrap around it; a box positioned in a containing block leaves the
+/// flow to it.
+fn stack_parts(blocks: &[Block], frame: &Frame, place: Place, (leading, trailing): (bool, bool), window: &mut Window, cx: &mut App) -> Div {
+    let Place { width, id, contained } = place;
+    let mut units: Vec<Unit> = Vec::new();
+    let mut index = 0;
+    while let Some(block) = blocks.get(index) {
+        if contained && block.style.position.out_of_flow() {
+            index += 1;
+            continue;
+        }
+        if block.style.float != Float::None {
+            let (group, next) = float_group(blocks, index, frame, place, window, cx);
+            units.extend(group);
+            index = next;
+            continue;
+        }
+        let (top, bottom) = margins(block, frame, width);
+        units.push((top, bottom, render_block(block, frame, width, &format!("{id}-{index}"), contained, window, cx)));
+        index += 1;
+    }
+    let mut column = v_flex().w_full().min_w_0();
+    let mut previous: Option<f32> = None;
+    for (top, bottom, element) in units {
+        let gap = match previous {
+            Some(previous) => previous.max(top),
+            None if leading => top,
+            None => 0.,
+        };
+        if gap > 0. {
+            column = column.child(div().h(px(gap)).flex_none());
+        }
+        column = column.child(element);
+        previous = Some(bottom);
+    }
+    if let Some(previous) = previous.filter(|p| *p > 0. && trailing) {
+        column = column.child(div().h(px(previous)).flex_none());
+    }
+    column
+}
+
+/// A block's box: its side margins, borders, padding and background around its content.
+fn render_block(block: &Block, frame: &Frame, width: f32, id: &str, contained: bool, window: &mut Window, cx: &mut App) -> AnyElement {
+    let style = &block.style;
+    let Widths { left, right, padding, borders, box_width, outer, inner } = widths(block, frame, width);
+    let border_width = |index: usize| borders[index].map_or(0., |(w, _)| w);
+    // A positioned box is the containing block of the absolutely positioned boxes inside it.
+    let holds = contained || style.position != Position::Static;
     let centered = style.margin[1] == Len::Auto && style.margin[3] == Len::Auto && box_width.is_some();
     let lit = frame.highlight.is_some_and(|active| block.ids.contains(&active));
     let content: AnyElement = match &block.content {
         Content::Text(inlines) => paragraph(block, inlines, frame, inner, id, window, cx),
-        Content::Blocks(children) => stack(children, frame, inner, id, window, cx).into_any_element(),
+        Content::Blocks(children) => stack(children, frame, inner, id, holds, window, cx).into_any_element(),
         Content::Rule => div().w_full().h_0().border_t_1().border_color(style.color.unwrap_or(rgb(0x808080).into())).into_any_element(),
         Content::Table(rows) => {
             let columns = rows.iter().map(|row| row.iter().map(|cell| cell.style.span).sum::<usize>()).max().unwrap_or(1).max(1);
@@ -487,7 +972,7 @@ fn render_block(block: &Block, frame: &Frame, width: f32, id: &str, window: &mut
                             .flex_grow(share)
                             .flex_basis(relative(share))
                             .min_w_0()
-                            .child(render_block(cell, frame, inner * share, &format!("{id}-{r}-{c}"), window, cx))
+                            .child(render_block(cell, frame, inner * share, &format!("{id}-{r}-{c}"), holds, window, cx))
                     }))
                 }))
                 .into_any_element()
@@ -528,8 +1013,19 @@ fn render_block(block: &Block, frame: &Frame, width: f32, id: &str, window: &mut
         .text_color(style.color.unwrap_or(frame.ink))
         .font_family(frame.family(style))
         .text_size(px(style.size * frame.zoom))
+        .when(style.position == Position::Relative, |d| {
+            let [top, right, bottom, left] = style.inset;
+            let x = if left != Len::Auto { frame.px(left, width) } else if right != Len::Auto { -frame.px(right, width) } else { 0. };
+            let y = if top != Len::Auto { frame.px(top, width) } else if bottom != Len::Auto { -frame.px(bottom, width) } else { 0. };
+            d.left(px(x)).top(px(y))
+        })
+        .when_some(block_height(block, frame, width), |d, height| d.h(px(height)))
         .children(marker)
         .child(content)
+        .when(style.position != Position::Static, |d| {
+            let cb = (outer - border_width(1) - border_width(3)).max(0.);
+            d.children(absolutes(block).into_iter().enumerate().map(|(at, child)| render_absolute(child, frame, (cb, None), &format!("{id}-abs-{at}"), window, cx)))
+        })
         .when(lit, |d| {
             d.child(div().absolute().top(px(-4.)).left(px(-4.)).right(px(-4.)).bottom(px(-4.)).border_2().border_color(narration_color()))
         })
@@ -623,6 +1119,9 @@ pub struct EpubView {
     faces: Rc<Faces>,
     registered: HashSet<String>,
     sounds: Rc<HashMap<usize, Entity<AudioPreview>>>,
+    videos: Rc<Vec<Option<Arc<MediaFile>>>>,
+    /// Each top-level block's float group, by the float's index.
+    groups: Rc<Vec<Option<usize>>>,
     rasters: Rc<Rasters>,
     narration: Narration,
     viewport: Rc<Cell<Size<Pixels>>>,
@@ -650,6 +1149,8 @@ impl EpubView {
             faces: Rc::default(),
             registered: HashSet::new(),
             sounds: Rc::default(),
+            videos: Rc::default(),
+            groups: Rc::default(),
             rasters: Rc::default(),
             narration: Narration::default(),
             viewport: Rc::default(),
@@ -684,14 +1185,24 @@ impl EpubView {
         self.error = None;
         let book = self.book.clone();
         self._load = Some(cx.spawn(async move |this, cx| {
-            let page = cx.background_executor().spawn(async move { book.page(index) }).await;
+            let page = cx
+                .background_executor()
+                .spawn(async move {
+                    let page = book.page(index)?;
+                    let videos: Vec<Option<Arc<MediaFile>>> = page.videos.iter().map(|video| MediaFile::write(&video.bytes, &video.name)).collect();
+                    Ok::<_, &'static str>((page, videos))
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 if this.index != index {
                     return;
                 }
                 this.loading = false;
                 match page {
-                    Ok(page) => this.set_page(page, cx),
+                    Ok((page, videos)) => {
+                        this.videos = Rc::new(videos);
+                        this.set_page(page, cx);
+                    }
                     Err(error) => this.error = Some(error.into()),
                 }
                 cx.notify();
@@ -724,7 +1235,12 @@ impl EpubView {
         }
         self.sounds = Rc::new(sounds);
         let (html, body, blocks) = body_of(&page);
-        self.anchors = anchor_blocks(&page, &blocks);
+        let groups = float_groups(&blocks);
+        self.anchors = anchor_blocks(&page, &blocks)
+            .into_iter()
+            .map(|(anchor, top)| (anchor, groups.get(top).copied().flatten().unwrap_or(top)))
+            .collect();
+        self.groups = Rc::new(groups);
         self.list.reset(blocks.len());
         self.blocks = Arc::new(blocks);
         self.html = html;
@@ -971,6 +1487,7 @@ impl EpubView {
             view_id: cx.entity_id(),
             page,
             sounds: self.sounds.clone(),
+            videos: self.videos.clone(),
             rasters: self.rasters.clone(),
             scale: window.scale_factor(),
         }
@@ -1031,9 +1548,18 @@ impl EpubView {
                     .pl(px(frame.px(body.margin[3], width)))
                     .pr(px(frame.px(body.margin[1], width)))
                     .when_some(body.background, |d, bg| d.bg(bg))
-                    .child(stack(&blocks, &frame, inner, "epub-fixed", window, cx))
+                    .child(stack(&blocks, &frame, inner, "epub-fixed", true, window, cx))
                     .into_any_element()
             };
+            // The page is the initial containing block of the boxes no positioned box holds.
+            let mut positioned = Vec::new();
+            absolutes_in(&self.blocks, &mut positioned);
+            let page_size = (fw * scale, Some(fh * scale));
+            let positioned: Vec<AnyElement> = positioned
+                .into_iter()
+                .enumerate()
+                .map(|(at, block)| render_absolute(block, &frame, page_size, &format!("epub-fixed-abs-{at}"), window, cx))
+                .collect();
             return div()
                 .relative()
                 .flex_1()
@@ -1046,13 +1572,15 @@ impl EpubView {
                         .overflow_scroll()
                         .child(
                             div()
+                                .relative()
                                 .mx_auto()
                                 .w(px(fw * scale))
                                 .h(px(fh * scale))
                                 .overflow_hidden()
                                 .bg(white())
                                 .debug_selector(|| "Book page".into())
-                                .child(content),
+                                .child(content)
+                                .children(positioned),
                         ),
                 )
                 .into_any_element();
@@ -1064,23 +1592,42 @@ impl EpubView {
         let html_bg = self.html.as_ref().and_then(|html| html.background);
         let background = body.background.or(html_bg).unwrap_or(paper);
         let count = blocks.len();
+        let groups = self.groups.clone();
         let list = list(self.list.clone(), move |index, window, cx| {
             let Some(block) = blocks.get(index) else { return div().into_any_element() };
+            // A float's group draws in the float's row; the blocks it took draw nothing.
+            let group = match groups.get(index).copied().flatten() {
+                Some(owner) if owner != index => return div().into_any_element(),
+                Some(_) => Some(index + 1 + groups[index + 1..].iter().take_while(|owner| **owner == Some(index)).count()),
+                None => None,
+            };
             let width = f32::from(window.viewport_size().width).min(f32::MAX);
             let pane = frame.view.upgrade().map_or(width, |view| f32::from(view.read(cx).viewport.get().width));
             let left = frame.px(body.margin[3], pane) + frame.px(body.padding[3], pane);
             let right = frame.px(body.margin[1], pane) + frame.px(body.padding[1], pane);
             let inner = (pane - left - right).max(0.);
-            let (top, _) = margins(block, &frame, inner);
+            let last = group.map_or(index, |end| end - 1);
+            let top = match group {
+                Some(_) => blocks.get(index + 1).map_or(0., |next| margins(next, &frame, inner).0),
+                None => margins(block, &frame, inner).0,
+            };
             let gap = if index == 0 {
                 frame.px(body.margin[0], pane) + frame.px(body.padding[0], pane) + top
             } else {
                 margins(&blocks[index - 1], &frame, inner).1.max(top)
             };
-            let bottom = if index + 1 == count {
-                margins(block, &frame, inner).1 + frame.px(body.margin[2], pane) + frame.px(body.padding[2], pane)
+            let bottom = if last + 1 == count {
+                margins(&blocks[last], &frame, inner).1 + frame.px(body.margin[2], pane) + frame.px(body.padding[2], pane)
             } else {
                 0.
+            };
+            let content = match group {
+                Some(end) => {
+                    let id = format!("epub-{index}");
+                    let place = Place { width: inner, id: &id, contained: false };
+                    stack_parts(&blocks[index..end], &frame, place, (false, false), window, cx).into_any_element()
+                }
+                None => render_block(block, &frame, inner, &format!("epub-{index}"), false, window, cx),
             };
             div()
                 .w_full()
@@ -1090,7 +1637,7 @@ impl EpubView {
                 .pb(px(bottom))
                 .text_color(body.color.unwrap_or(frame.ink))
                 .font_family(frame.family(&body))
-                .child(render_block(block, &frame, inner, &format!("epub-{index}"), window, cx))
+                .child(content)
                 .into_any_element()
         })
         .flex_1()
@@ -1214,5 +1761,29 @@ impl Render for EpubView {
             .child(reading)
             .children(narration)
             .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{WRAP_SPAN, float_groups};
+    use crate::ui::right_panel::preview::epub_doc::{Block, Content, Float, Style};
+    use std::sync::Arc;
+
+    fn block(float: Float, clear: (bool, bool)) -> Block {
+        Block { style: Arc::new(Style { float, clear, ..Style::default() }), content: Content::Text(Vec::new()), marker: None, ids: Vec::new() }
+    }
+
+    #[test]
+    fn top_level_floats_take_the_blocks_they_may_wrap() {
+        let plain = || block(Float::None, (false, false));
+        let blocks = vec![plain(), block(Float::Left, (false, false)), plain(), plain(), block(Float::None, (true, false)), plain()];
+        assert_eq!(float_groups(&blocks), [None, Some(1), Some(1), Some(1), None, None]);
+        // A right float is not cleared by `clear: left`.
+        let blocks = vec![block(Float::Right, (false, false)), block(Float::None, (true, false)), block(Float::None, (false, true))];
+        assert_eq!(float_groups(&blocks), [Some(0), Some(0), None]);
+        let long: Vec<Block> = std::iter::once(block(Float::Left, (false, false))).chain((0..20).map(|_| plain())).collect();
+        let groups = float_groups(&long);
+        assert_eq!(groups.iter().filter(|owner| **owner == Some(0)).count(), WRAP_SPAN + 1);
     }
 }

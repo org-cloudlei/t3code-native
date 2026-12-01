@@ -33,6 +33,7 @@ pub mod stretch;
 pub mod table;
 pub mod text_layer;
 pub mod woff2;
+pub mod word;
 pub mod xml;
 
 use crate::i18n::t_jsx;

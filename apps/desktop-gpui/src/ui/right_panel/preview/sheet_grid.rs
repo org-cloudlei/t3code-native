@@ -194,6 +194,142 @@ pub fn place(start: f32, next: f32, current: f32, visible: f32) -> f32 {
     }
 }
 
+/// `frozenSize`: where a frame's frozen panes end, its columns' then its rows', as the offset of
+/// the first track past them. Without panes the first track can start before the frame.
+pub fn frozen_size(tracks: &Tracks, frozen: Frozen) -> (f32, f32) {
+    let pane = |list: &[(u32, f32, f32)], count: u32| {
+        if count == 0 {
+            return 0.;
+        }
+        let edge = list.iter().find(|(index, ..)| *index >= count).map(|track| track.1);
+        edge.or(list.last().map(|track| track.2)).unwrap_or(0.).max(0.)
+    };
+    (pane(&tracks.columns, frozen.cols), pane(&tracks.rows, frozen.rows))
+}
+
+/// A sheet's frozen rows and columns.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Frozen {
+    pub rows: u32,
+    pub cols: u32,
+}
+
+/// One side of `shiftGrid`: the tracks past the panes move by `by`, never under the panes; without
+/// panes every track moves.
+fn shift_axis(list: &[(u32, f32, f32)], count: u32, edge: f32, by: f32) -> Vec<(u32, f32, f32)> {
+    let fixed = (count > 0).then(|| list.iter().position(|(index, ..)| *index >= count));
+    let at = |position: usize, offset: f32| match fixed {
+        None => offset + by,
+        Some(None) => offset,
+        Some(Some(fixed)) if position <= fixed => offset,
+        Some(Some(_)) => edge.max(offset + by),
+    };
+    list.iter().enumerate().map(|(position, (index, start, end))| (*index, at(position, *start), at(position + 1, *end))).collect()
+}
+
+/// `shiftGrid`: a frame's tracks at another scroll position, `shift` from where it was painted, as
+/// its cells move on screen: the frozen panes stay put and the tracks past them follow the scroll.
+pub fn shift_tracks(tracks: &Tracks, frozen: Frozen, panes: (f32, f32), shift: (f32, f32)) -> Tracks {
+    if shift == (0., 0.) {
+        return tracks.clone();
+    }
+    Tracks {
+        columns: shift_axis(&tracks.columns, frozen.cols, panes.0, shift.0),
+        rows: shift_axis(&tracks.rows, frozen.rows, panes.1, shift.1),
+        links: tracks.links.clone(),
+    }
+}
+
+/// `hit` over a shifted frame: nothing in the gap a frame moved back leaves past the panes.
+pub fn hit_shifted(shifted: &Tracks, x: f32, y: f32, size: (f32, f32), panes: (f32, f32), shift: (f32, f32)) -> Option<Hit> {
+    if (x >= panes.0 && x < panes.0 + shift.0) || (y >= panes.1 && y < panes.1 + shift.1) {
+        return None;
+    }
+    hit(shifted, x, y, size, (0., 0.))
+}
+
+/// Which way a header edge resizes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Axis {
+    Row,
+    Column,
+}
+
+/// `resizeHit`: the track whose far edge is within 4px of a point over the headers, from the
+/// cells' corner, and where that edge is.
+pub fn resize_hit(tracks: &Tracks, x: f32, y: f32) -> Option<(Axis, u32, f32)> {
+    let (axis, list, at) = match (x >= 0., y >= 0.) {
+        (true, false) => (Axis::Column, &tracks.columns, x),
+        (false, true) => (Axis::Row, &tracks.rows, y),
+        _ => return None,
+    };
+    list.iter()
+        .find(|(_, start, end)| *end > 0. && end - start > 0. && (at - end).abs() <= 4.)
+        .map(|(index, _, end)| (axis, *index, *end))
+}
+
+/// `sheet-sizing`: the narrowest a resized track gets, the widest column in digits, and the
+/// tallest row in pixels.
+const MINIMUM_TRACK: f64 = 16.;
+const MAXIMUM_COLUMN: f64 = 255.;
+const MAXIMUM_ROW: f64 = 409.5 * 4. / 3.;
+
+/// `columnDigitWidth`: the default cell font's widest digit, in CSS pixels, as BetterOffice's
+/// screen geometry advances digits at 96 DPI.
+pub fn column_digit_width(family: Option<&str>, points: Option<f64>) -> f64 {
+    let advance = match family.unwrap_or_default().trim().to_lowercase().as_str() {
+        "arial" | "helvetica" | "liberation sans" | "arimo" => 0.5562,
+        "times new roman" | "liberation serif" | "tinos" => 0.5,
+        "courier new" | "liberation mono" | "cousine" => 0.6001,
+        "cambria" | "caladea" | "century gothic" => 0.554,
+        "aptos" => 0.534,
+        "verdana" => 0.6362,
+        "tahoma" => 0.5464,
+        "trebuchet ms" => 0.524,
+        "arial narrow" => 0.456,
+        "consolas" => 0.5498,
+        _ => 1038. / 2048.,
+    };
+    let size = points.filter(|points| points.is_finite() && *points > 0.).unwrap_or(11.);
+    (advance * size * (4. / 3.)).round().max(1.)
+}
+
+/// The worker's `resize`: a track `current` pixels long made `delta` longer, within its limits,
+/// as the width in digits or the height in points the workbook stores; `None` for a delta that
+/// is not a number.
+pub fn resized(axis: Axis, current: f64, delta: f64, digit: f64) -> Option<f64> {
+    if !delta.is_finite() {
+        return None;
+    }
+    let target = current + delta;
+    Some(match axis {
+        Axis::Column => MINIMUM_TRACK.max((MAXIMUM_COLUMN * digit).min(target.round())) / digit,
+        Axis::Row => MINIMUM_TRACK.max(MAXIMUM_ROW.min(target)) * 0.75,
+    })
+}
+
+/// Office Open XML's `_xHHHH_` escapes in a name.
+pub fn unescape_name(name: &str) -> String {
+    let mut out = String::new();
+    let mut rest = name;
+    while let Some(at) = rest.find("_x") {
+        let code = rest.get(at + 2..at + 6).filter(|hex| hex.chars().all(|c| c.is_ascii_hexdigit()));
+        match code.filter(|_| rest.as_bytes().get(at + 6) == Some(&b'_')).and_then(|hex| u32::from_str_radix(hex, 16).ok()).and_then(char::from_u32) {
+            Some(c) => {
+                out.push_str(&rest[..at]);
+                out.push(c);
+                rest = &rest[at + 7..];
+            }
+            None => {
+                out.push_str(&rest[..at + 2]);
+                rest = &rest[at + 2..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// The link a click on `cell` follows: a web address, or a cell on this or another sheet.
 pub enum Follow {
     Web(String),
@@ -211,7 +347,7 @@ pub fn link_at(tracks: &Tracks, cell: Addr, sheet_name: &str) -> Option<Follow> 
 
 #[cfg(test)]
 mod tests {
-    use super::{Follow, Header, Tracks, drag_to, hit, link_at, place, press, range_rect};
+    use super::{Axis, Follow, Frozen, Header, Tracks, column_digit_width, drag_to, frozen_size, hit, hit_shifted, link_at, place, press, range_rect, resize_hit, resized, shift_tracks, unescape_name};
     use crate::ui::right_panel::preview::sheet::{self, Addr, Range};
 
     fn tracks() -> Tracks {
@@ -258,5 +394,61 @@ mod tests {
         assert_eq!(place(60., 90., 50., 100.), 50.);
         assert!(matches!(link_at(&tracks, Addr { row: 5, col: 1 }, "Sheet1"), Some(Follow::Web(url)) if url == "https://example.com/"));
         assert!(link_at(&tracks, Addr { row: 4, col: 1 }, "Sheet1").is_none());
+    }
+
+    #[test]
+    fn frozen_panes_stay_while_the_cells_past_them_follow_the_scroll() {
+        // Column A and row 1 frozen; the cells past them from C5.
+        let tracks = Tracks {
+            columns: vec![(0, 0., 64.), (2, 64., 128.), (3, 128., 192.)],
+            rows: vec![(0, 0., 20.), (4, 20., 40.), (5, 40., 60.)],
+            links: Vec::new(),
+        };
+        let frozen = Frozen { rows: 1, cols: 1 };
+        let panes = frozen_size(&tracks, frozen);
+        assert_eq!(panes, (64., 20.));
+        assert_eq!(frozen_size(&tracks, Frozen::default()), (0., 0.));
+        assert_eq!(frozen_size(&tracks, Frozen { rows: 9, cols: 9 }), (192., 60.));
+        // Scrolled 10px further on: the panes stay, the tracks past them move back under them.
+        let shifted = shift_tracks(&tracks, frozen, panes, (-10., -30.));
+        assert_eq!(shifted.columns, vec![(0, 0., 64.), (2, 64., 118.), (3, 118., 182.)]);
+        assert_eq!(shifted.rows, vec![(0, 0., 20.), (4, 20., 20.), (5, 20., 30.)]);
+        // Scrolled back: the frame's first scrolling track stretches over the gap, which takes no
+        // clicks.
+        let back = shift_tracks(&tracks, frozen, panes, (16., 0.));
+        assert_eq!(back.columns, vec![(0, 0., 64.), (2, 64., 144.), (3, 144., 208.)]);
+        assert!(hit_shifted(&back, 70., 30., (300., 100.), panes, (16., 0.)).is_none());
+        assert_eq!(hit_shifted(&back, 90., 30., (300., 100.), panes, (16., 0.)).unwrap().cell.col, 2);
+        assert_eq!(hit_shifted(&back, 30., 30., (300., 100.), panes, (16., 0.)).unwrap().cell.col, 0);
+        // Without panes every track moves.
+        let all = shift_tracks(&tracks, Frozen::default(), (0., 0.), (5., 0.));
+        assert_eq!(all.columns[0], (0, 5., 69.));
+    }
+
+    #[test]
+    fn header_edges_resize_their_track() {
+        let tracks = Tracks {
+            columns: vec![(0, 0., 64.), (2, 64., 128.)],
+            rows: vec![(4, 0., 20.), (5, 20., 40.)],
+            links: Vec::new(),
+        };
+        assert_eq!(resize_hit(&tracks, 61., -5.), Some((Axis::Column, 0, 64.)));
+        assert_eq!(resize_hit(&tracks, 131., -5.), Some((Axis::Column, 2, 128.)));
+        assert_eq!(resize_hit(&tracks, 90., -5.), None);
+        assert_eq!(resize_hit(&tracks, -5., 22.), Some((Axis::Row, 4, 20.)));
+        assert_eq!(resize_hit(&tracks, -5., -5.), None);
+        assert_eq!(resize_hit(&tracks, 64., 10.), None);
+        // `resizes a column in pixels using the workbook's default font`.
+        assert_eq!(column_digit_width(Some("Calibri"), Some(22.)), 15.);
+        assert_eq!(column_digit_width(Some(&unescape_name("_x0056_erdana")), Some(22.)), 19.);
+        assert_eq!(column_digit_width(None, None), 7.);
+        let digit = 15.;
+        assert_eq!(resized(Axis::Column, 450., 35., digit), Some(485. / 15.));
+        assert_eq!(resized(Axis::Column, 485., 10_000., digit), Some(255.));
+        assert_eq!(resized(Axis::Column, 485., -10_000., digit), Some(16. / 15.));
+        assert_eq!(resized(Axis::Row, 20., 40., digit), Some(45.));
+        assert_eq!(resized(Axis::Row, 20., -10_000., digit), Some(12.));
+        assert_eq!(resized(Axis::Row, 20., f64::NAN, digit), None);
+        assert_eq!(unescape_name("A_x0020_B_x00zz_"), "A B_x00zz_");
     }
 }

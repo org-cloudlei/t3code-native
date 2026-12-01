@@ -1,7 +1,7 @@
 //! A book chapter as the reading frame lays it out (`epubPreview`'s `page` and the iframe's
 //! cascade): the browser's default sheet, then the book's own sheets and `style` attributes,
 //! computed into blocks of styled text with the chapter's pictures, inline SVG, MathML, sound and
-//! links. What the page renderer cannot draw (floats, generated content, positioned boxes)
+//! links, floats and positioned boxes. What the page renderer cannot draw (generated content)
 //! falls back to the flow.
 
 use super::css::{self, Context, Declaration, Owned, Sheet};
@@ -112,6 +112,32 @@ impl Len {
     }
 }
 
+/// `float`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Float {
+    #[default]
+    None,
+    Left,
+    Right,
+}
+
+/// `position`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Position {
+    #[default]
+    Static,
+    Relative,
+    Absolute,
+    Fixed,
+}
+
+impl Position {
+    /// Absolutely positioned: out of the flow, placed in its containing block.
+    pub fn out_of_flow(self) -> bool {
+        matches!(self, Position::Absolute | Position::Fixed)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Display {
     None,
@@ -156,6 +182,12 @@ pub struct Style {
     pub max_width: Len,
     pub raised: i8,
     pub span: usize,
+    pub float: Float,
+    /// `clear`: below the left floats, the right ones.
+    pub clear: (bool, bool),
+    pub position: Position,
+    /// `top`, `right`, `bottom`, `left`.
+    pub inset: [Len; 4],
 }
 
 impl Default for Style {
@@ -187,6 +219,10 @@ impl Default for Style {
             max_width: Len::Auto,
             raised: 0,
             span: 1,
+            float: Float::None,
+            clear: (false, false),
+            position: Position::Static,
+            inset: [Len::Auto; 4],
         }
     }
 }
@@ -561,10 +597,48 @@ fn compute(parent: &Style, declarations: &[&Declaration], rem: f32) -> Style {
                     _ => 0,
                 }
             }
+            "float" => {
+                style.float = match lower.as_str() {
+                    "left" | "inline-start" => Float::Left,
+                    "right" | "inline-end" => Float::Right,
+                    _ => Float::None,
+                }
+            }
+            "clear" => {
+                style.clear = match lower.as_str() {
+                    "left" | "inline-start" => (true, false),
+                    "right" | "inline-end" => (false, true),
+                    "both" => (true, true),
+                    _ => (false, false),
+                }
+            }
+            "position" => {
+                style.position = match lower.as_str() {
+                    "relative" | "sticky" => Position::Relative,
+                    "absolute" => Position::Absolute,
+                    "fixed" => Position::Fixed,
+                    _ => Position::Static,
+                }
+            }
+            "top" => style.inset[0] = length(&lower, em, rem).unwrap_or(Len::Auto),
+            "right" => style.inset[1] = length(&lower, em, rem).unwrap_or(Len::Auto),
+            "bottom" => style.inset[2] = length(&lower, em, rem).unwrap_or(Len::Auto),
+            "left" => style.inset[3] = length(&lower, em, rem).unwrap_or(Len::Auto),
             _ => {}
         }
     }
+    blockify(&mut style);
     style
+}
+
+/// An absolutely positioned box does not float, and a float or one so positioned is a block.
+fn blockify(style: &mut Style) {
+    if style.position.out_of_flow() {
+        style.float = Float::None;
+    }
+    if (style.float != Float::None || style.position.out_of_flow()) && style.display == Display::Inline {
+        style.display = Display::Block;
+    }
 }
 
 /// Where a link in a chapter leads.
@@ -592,8 +666,20 @@ pub enum Inline {
     Math { tex: String, display: bool },
     /// An `<audio>`, by its index in the page's sounds.
     Audio(usize),
-    /// A `<video>`: its poster, drawn where the media agent's player would go.
-    Video(Option<Picture>),
+    /// A `<video>`, which plays in the app's player.
+    Video(Video),
+}
+
+/// A `<video>`: its poster, its media by its index in the page's videos, and the size its element
+/// asks for.
+#[derive(Clone, Debug)]
+pub struct Video {
+    pub poster: Option<Picture>,
+    pub media: Option<usize>,
+    pub title: Option<String>,
+    pub width: Len,
+    pub height: Len,
+    pub max_width: Len,
 }
 
 #[derive(Clone)]
@@ -653,6 +739,8 @@ pub struct Page {
     pub ids: Vec<String>,
     pub links: Vec<Link>,
     pub sounds: Vec<Sound>,
+    /// The `<video>` media the page plays.
+    pub videos: Vec<Sound>,
     pub narration: Vec<Cue>,
     /// The book's faces: CSS family, bold, italic and the font's bytes.
     pub fonts: Vec<(String, bool, bool, Arc<Vec<u8>>)>,
@@ -709,6 +797,7 @@ struct Builder<'a> {
     ids: Vec<String>,
     links: Vec<Link>,
     sounds: Vec<Sound>,
+    videos: Vec<Sound>,
     ancestors: Vec<Owned>,
     /// Ids opened by the inline elements around the current text.
     anchors: Vec<usize>,
@@ -738,12 +827,25 @@ impl Builder<'_> {
             style.height = height;
         }
         if let Some(align) = node.attr("align") {
-            style.align = match align.to_ascii_lowercase().as_str() {
-                "center" => Align::Center,
-                "right" => Align::End,
-                "justify" => Align::Justify,
-                _ => style.align,
-            };
+            let align = align.to_ascii_lowercase();
+            // `align` floats a picture or a table, as Chromium's presentational hints do.
+            if matches!(element.name.as_str(), "img" | "table" | "object" | "video") {
+                if style.float == Float::None && !style.position.out_of_flow() {
+                    style.float = match align.as_str() {
+                        "left" => Float::Left,
+                        "right" => Float::Right,
+                        _ => Float::None,
+                    };
+                    blockify(&mut style);
+                }
+            } else {
+                style.align = match align.as_str() {
+                    "center" => Align::Center,
+                    "right" => Align::End,
+                    "justify" => Align::Justify,
+                    _ => style.align,
+                };
+            }
         }
         if let Some(span) = node.attr("colspan").and_then(|s| s.trim().parse().ok()) {
             style.span = usize::clamp(span, 1, 1000);
@@ -831,6 +933,18 @@ impl Builder<'_> {
             "img" | "image" | "input" => {
                 let href = node.attr("src").or_else(|| node.attr("href")).or_else(|| node.attr("xlink:href")).unwrap_or("").trim();
                 match self.picture(href, &style) {
+                    // A floated or positioned picture is a box of its own.
+                    Some(mut picture) if style.float != Float::None || style.position != Position::Static => {
+                        // The box takes the element's width; the picture fills it.
+                        picture.width = if style.width == Len::Auto { Len::Auto } else { Len::Percent(100.) };
+                        picture.max_width = Len::Auto;
+                        out.push(Item::Block(Block {
+                            content: Content::Text(vec![Inline::Picture(picture)]),
+                            style: Arc::new(style),
+                            marker: None,
+                            ids: id.into_iter().collect(),
+                        }));
+                    }
                     Some(picture) => out.push(Item::Inline(Inline::Picture(picture))),
                     None if name == "img" => {
                         if let Some(alt) = node.attr("alt").filter(|alt| !alt.is_empty()) {
@@ -854,7 +968,20 @@ impl Builder<'_> {
                 let path = src.and_then(|src| self.source.resolve(&self.base, src.split('#').next().unwrap_or(&src)));
                 if name == "video" {
                     let poster = node.attr("poster").and_then(|poster| self.picture(poster, &style));
-                    return out.push(Item::Inline(Inline::Video(poster)));
+                    let media = path.as_ref().and_then(|path| Some((path, self.source.bytes(path)?))).map(|(path, bytes)| {
+                        let file = path.rsplit('/').next().unwrap_or("video").to_owned();
+                        self.videos.push(Sound { bytes, name: file });
+                        self.videos.len() - 1
+                    });
+                    let title = node.attr("title").or_else(|| node.attr("aria-label")).filter(|title| !title.is_empty()).map(str::to_owned);
+                    return out.push(Item::Inline(Inline::Video(Video {
+                        poster,
+                        media,
+                        title,
+                        width: style.width,
+                        height: style.height,
+                        max_width: style.max_width,
+                    })));
                 }
                 if let Some(bytes) = path.as_ref().and_then(|path| self.source.bytes(path)) {
                     let file = path.as_deref().and_then(|p| p.rsplit('/').next()).unwrap_or("audio").to_owned();
@@ -1173,6 +1300,7 @@ pub fn build(root: &XmlNode, base: &str, sheets: Vec<Sheet>, source: &dyn Source
         ids: Vec::new(),
         links: Vec::new(),
         sounds: Vec::new(),
+        videos: Vec::new(),
         ancestors: Vec::new(),
         anchors: Vec::new(),
         link: None,
@@ -1208,6 +1336,7 @@ pub fn build(root: &XmlNode, base: &str, sheets: Vec<Sheet>, source: &dyn Source
         ids: builder.ids,
         links: builder.links,
         sounds: builder.sounds,
+        videos: builder.videos,
         styled,
         ..Page::default()
     }
@@ -1215,15 +1344,26 @@ pub fn build(root: &XmlNode, base: &str, sheets: Vec<Sheet>, source: &dyn Source
 
 #[cfg(test)]
 mod tests {
-    use super::{Content, Display, Inline, Len, Link, Source, build, color, length};
+    use super::{Block, Content, Display, Float, Inline, Len, Link, Position, Source, build, color, length};
     use crate::ui::right_panel::preview::css;
     use std::sync::Arc;
 
     struct Book;
 
+    /// A 2x1 PNG.
+    fn png() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        image::DynamicImage::new_rgba8(2, 1).write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+        bytes
+    }
+
     impl Source for Book {
-        fn bytes(&self, _: &str) -> Option<Arc<Vec<u8>>> {
-            None
+        fn bytes(&self, path: &str) -> Option<Arc<Vec<u8>>> {
+            match path {
+                "fig.png" => Some(Arc::new(png())),
+                "clip.mp4" => Some(Arc::new(b"video".to_vec())),
+                _ => None,
+            }
         }
         fn resolve(&self, _: &str, href: &str) -> Option<String> {
             Some(href.to_owned())
@@ -1267,5 +1407,71 @@ mod tests {
         assert_eq!(length("1.5em", 10., 16.), Some(Len::Px(15.)));
         assert_eq!(length("12pt", 10., 16.), Some(Len::Px(16.)));
         assert_eq!(color("#fff"), color("white"));
+    }
+
+    /// The body's blocks of `body`, styled by `css`.
+    fn body(body: &str, css_text: &str) -> Vec<Block> {
+        let source = format!(r#"<html xmlns="http://www.w3.org/1999/xhtml"><body>{body}</body></html>"#);
+        let root = crate::ui::right_panel::preview::xml::parse(&source).unwrap();
+        let page = build(&root, "one.xhtml", vec![css::parse(css_text)], &Book);
+        let Content::Blocks(html) = page.root.unwrap().content else { panic!("no html") };
+        let Content::Blocks(blocks) = html[0].content.clone() else { panic!("no body") };
+        blocks
+    }
+
+    #[test]
+    fn floats_and_positioned_boxes_are_blocks_of_their_own() {
+        // A drop cap: the floated letter is a box beside the paragraph's text.
+        let blocks = body(r#"<p><span class="cap">O</span>nce upon a time.</p>"#, ".cap { float: left; font-size: 3em; line-height: 1 }");
+        let Content::Blocks(parts) = &blocks[0].content else { panic!("{:?}", blocks[0].content) };
+        assert_eq!(parts[0].style.float, Float::Left);
+        assert_eq!(parts[0].style.display, Display::Block);
+        assert!(matches!(&parts[1].content, Content::Text(text) if matches!(&text[0], Inline::Text { text, .. } if text == "nce upon a time.")));
+        // `align` floats a picture, which becomes a box that fills its width.
+        let blocks = body(r#"<p><img src="fig.png" align="right" width="40%"/>Text.</p>"#, "");
+        let Content::Blocks(parts) = &blocks[0].content else { panic!() };
+        assert_eq!(parts[0].style.float, Float::Right);
+        assert_eq!(parts[0].style.width, Len::Percent(40.));
+        let Content::Text(inlines) = &parts[0].content else { panic!() };
+        assert!(matches!(&inlines[0], Inline::Picture(picture) if picture.width == Len::Percent(100.)));
+        // Absolute positioning wins over a float, and keeps its offsets.
+        let blocks = body(
+            r#"<div class="box"><span class="badge">new</span>Box</div><p class="after">After</p>"#,
+            ".box { position: relative; top: 2px } .badge { position: absolute; float: left; right: 8px; bottom: 10% } .after { clear: both }",
+        );
+        assert_eq!(blocks[0].style.position, Position::Relative);
+        assert_eq!(blocks[0].style.inset[0], Len::Px(2.));
+        let Content::Blocks(parts) = &blocks[0].content else { panic!() };
+        assert_eq!(parts[0].style.position, Position::Absolute);
+        assert_eq!(parts[0].style.float, Float::None);
+        assert_eq!(parts[0].style.inset, [Len::Auto, Len::Px(8.), Len::Percent(10.), Len::Auto]);
+        assert_eq!(blocks[1].style.clear, (true, true));
+    }
+
+    #[test]
+    fn videos_keep_their_media_poster_and_size() {
+        let source = r#"<html xmlns="http://www.w3.org/1999/xhtml"><body><p><video src="clip.mp4" poster="fig.png" width="320" title="The mill"/><video src="missing.mp4"/></p></body></html>"#;
+        let root = crate::ui::right_panel::preview::xml::parse(source).unwrap();
+        let page = build(&root, "one.xhtml", Vec::new(), &Book);
+        assert_eq!(page.videos.len(), 1);
+        assert_eq!(page.videos[0].name, "clip.mp4");
+        let mut videos = Vec::new();
+        fn walk(block: &Block, out: &mut Vec<super::Video>) {
+            match &block.content {
+                Content::Blocks(children) => children.iter().for_each(|child| walk(child, out)),
+                Content::Text(inlines) => out.extend(inlines.iter().filter_map(|inline| match inline {
+                    Inline::Video(video) => Some(video.clone()),
+                    _ => None,
+                })),
+                _ => {}
+            }
+        }
+        walk(page.root.as_ref().unwrap(), &mut videos);
+        assert_eq!(videos.len(), 2);
+        assert_eq!(videos[0].media, Some(0));
+        assert_eq!(videos[0].title.as_deref(), Some("The mill"));
+        assert_eq!(videos[0].width, Len::Px(320.));
+        assert_eq!(videos[0].poster.as_ref().map(|poster| poster.size), Some((2., 1.)));
+        assert_eq!(videos[1].media, None);
     }
 }

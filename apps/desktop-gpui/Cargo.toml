@@ -35,6 +35,13 @@ betteroffice-xlsx = { version = "0.6", default-features = false, features = [
   "raster",
   "fonts-latin",
 ] }
+# Word pages' layout, text and links: the engine session, display list and raster the facade
+# drives, held open as the web's `word-document.ts` holds them (all already built by the facade).
+betteroffice-docx-edit = "0.6"
+betteroffice-docx-layout = "0.6"
+betteroffice-docx-parse = "0.6"
+betteroffice-docx-raster = "0.6"
+betteroffice-ooxml-text = "0.6"
 # The file editor hands its edits to gpui-kit's tree-sitter highlighter; the version it builds.
 tree-sitter = "0.26"
 tokio = { version = "1", features = [
