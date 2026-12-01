@@ -5,6 +5,8 @@
 //! kind has (`preview`). One view per workspace serves the explorer tab and every file tab, so
 //! the tree keeps its folders open and an unsaved edit outlives its tab.
 
+mod comments;
+
 use super::editor::{self, Next, Save};
 use super::preview::{self, Target};
 use crate::model::file_preview::{self as kinds, Kind};
@@ -306,6 +308,9 @@ pub struct FilesView {
     revealed: HashMap<String, u32>,
     /// Editors whose file changed on disk while they had no unsaved edits.
     outdated: HashSet<String>,
+    /// Each editable file's line comments, and the composer watched while any show.
+    comments: HashMap<String, comments::Comments>,
+    composer_watch: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -379,6 +384,8 @@ impl FilesView {
             reveal: None,
             revealed: HashMap::new(),
             outdated: HashSet::new(),
+            comments: HashMap::new(),
+            composer_watch: None,
             _subscriptions: subscriptions,
         };
         this.load("", cx);
@@ -813,6 +820,7 @@ impl FilesView {
 
     /// `handleEditChange`: the newest contents, written after the debounce.
     fn edited(&mut self, path: &str, contents: String, cx: &mut Context<Self>) {
+        self.remap_comments(path, &contents, cx);
         let current = match self.saves.get(path) {
             Some(save) if save.pending() => Some(save.latest.as_str()),
             _ => match self.contents.get(path) {
@@ -1737,7 +1745,7 @@ impl FilesView {
                 self.revealed.insert(path.to_owned(), request);
                 self.reveal = None;
             }
-            return editor::render(&editor, cx);
+            return self.render_commentable_editor(path, &editor, cx);
         }
         if file.truncated
             && let Some((Large::Failed(error), _)) = self.large.get(path)

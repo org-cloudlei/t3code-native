@@ -401,7 +401,7 @@ impl PullRequestDetailView {
 
     /// `PullRequestCheckoutMenu`'s trigger, on a page's panel.
     pub(super) fn render_checkout_trigger(&self, detail: &Detail, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.placement.thread_id.is_none() || detail.workspace_root.is_empty() {
+        if self.in_thread(cx) || self.checkout_root(detail, cx).is_empty() {
             return None;
         }
         let theme = cx.theme().clone();
@@ -433,7 +433,7 @@ impl PullRequestDetailView {
         )
     }
 
-    pub(super) fn render_checkout_menu(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_checkout_menu(&self, detail: &Detail, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
         let row = |id: &'static str, icon: Lucide, title: &'static str, hint: &'static str, cx: &App| {
             crate::ui::pages::item(id, false, true, cx)
@@ -455,6 +455,7 @@ impl PullRequestDetailView {
                 row("pr-checkout-local", Lucide::FolderGit2, "In this repository", "Switches the branch you are working in.", cx)
                     .on_click(cx.listener(|this, _, window, cx| this.checkout("local", window, cx))),
             )
+            .children(self.render_acting_picker(detail, cx))
     }
 
     /// `supportsStackActions`: the host merges and rebases native stacks.

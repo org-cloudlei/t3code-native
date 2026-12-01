@@ -387,6 +387,12 @@ pub enum Selection {
     Commit { sha: String, base: Option<String> },
     /// A turn's checkpoint diff.
     Turn { run_id: String },
+    /// One tool call's recorded change (`kind: "tool-call"`), read again when its revision moves.
+    ToolCall {
+        thread_id: String,
+        item_id: String,
+        revision: String,
+    },
 }
 
 impl Default for Selection {
@@ -397,7 +403,7 @@ impl Default for Selection {
 
 impl Selection {
     pub fn is_git(&self) -> bool {
-        !matches!(self, Selection::Turn { .. })
+        !matches!(self, Selection::Turn { .. } | Selection::ToolCall { .. })
     }
 
     /// The comparison target the branch scopes keep (`branchBaseRefByThreadKey`).
@@ -442,6 +448,146 @@ pub fn turn_summaries(checkpoints: &[Value]) -> Vec<TurnSummary> {
     let mut seen = HashSet::new();
     turns.retain(|turn| seen.insert(turn.run_id.clone()));
     turns
+}
+
+/// One patch of a turn diff (`TurnDiffSection`): the thread folder's own, or a tracked
+/// repository's, whose file paths are relative to `relative_path`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TurnSection {
+    pub key: String,
+    pub name: String,
+    pub repository_path: Option<String>,
+    pub relative_path: String,
+    pub diff: String,
+}
+
+/// `turnDiffSections`: the thread folder's patch first, then each repository's; empty patches
+/// are left out.
+pub fn turn_sections(diff: &Value, root_name: &str) -> Vec<TurnSection> {
+    let text = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+    let mut sections = Vec::new();
+    let own = text(diff, "diff");
+    if !own.trim().is_empty() {
+        sections.push(TurnSection {
+            key: ".".into(),
+            name: root_name.to_owned(),
+            repository_path: None,
+            relative_path: String::new(),
+            diff: own,
+        });
+    }
+    for repository in diff.get("repositories").and_then(Value::as_array).into_iter().flatten() {
+        let patch = text(repository, "diff");
+        let path = text(repository, "repositoryPath");
+        if patch.trim().is_empty() || path.is_empty() {
+            continue;
+        }
+        sections.push(TurnSection {
+            key: path.clone(),
+            name: text(repository, "name"),
+            repository_path: Some(path),
+            relative_path: text(repository, "relativePath"),
+            diff: patch,
+        });
+    }
+    sections
+}
+
+/// `repositoryFilePath`.
+pub fn repository_file_path(relative_path: &str, path: &str) -> String {
+    if relative_path.is_empty() || relative_path == "." {
+        path.to_owned()
+    } else {
+        format!("{relative_path}/{path}")
+    }
+}
+
+/// `repositorySectionForPath`: the innermost repository a thread-relative path is in, and the
+/// path inside it; `None` for the thread folder's own files.
+pub fn section_for_path<'a>(sections: &'a [TurnSection], path: &str) -> Option<(&'a TurnSection, String)> {
+    let mut found: Option<(&TurnSection, String)> = None;
+    for section in sections {
+        if section.repository_path.is_none() || section.relative_path.is_empty() {
+            continue;
+        }
+        let Some(rest) = path.strip_prefix(&format!("{}/", section.relative_path)) else { continue };
+        if found.as_ref().is_none_or(|(f, _)| section.relative_path.len() > f.relative_path.len()) {
+            found = Some((section, rest.to_owned()));
+        }
+    }
+    found
+}
+
+impl DiffPreview {
+    /// `getRenderablePatchSections`: each section's files, named from the thread's folder.
+    /// Truncated when the last section's patch was cut (`CHECKPOINT_DIFF_TRUNCATED_MARKER`).
+    pub fn from_sections(sections: &[&TurnSection]) -> Self {
+        let truncated = sections.last().is_some_and(|s| s.diff.ends_with(TRUNCATED_MARKER));
+        let mut preview = Self { truncated, ..Default::default() };
+        for section in sections {
+            let part = Self::from_patch(section.diff.trim_end_matches(TRUNCATED_MARKER), false);
+            let named = |path: String| repository_file_path(&section.relative_path, &path);
+            preview.files.extend(part.files.into_iter().map(|f| FileStat { path: named(f.path), ..f }));
+            preview.patches.extend(part.patches.into_iter().map(|(path, patch)| (named(path), patch)));
+        }
+        preview
+    }
+}
+
+/// A repository whose uncommitted and branch changes the panel can read (`ThreadGitRepository`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitRepository {
+    pub repository_path: String,
+    pub name: String,
+    pub cwd: String,
+}
+
+/// `threadGitRepositories`: the repositories the thread changed first, then the rest of its
+/// task folder's worktrees, or of the project's tracked Git folders when it runs in place. A
+/// changed repository takes the folder it is reached in now.
+pub fn git_repositories(changed: Vec<GitRepository>, reached: Vec<GitRepository>) -> Vec<GitRepository> {
+    if reached.is_empty() {
+        return changed;
+    }
+    let listed: HashSet<String> = changed.iter().map(|r| r.repository_path.clone()).collect();
+    let mut out: Vec<GitRepository> = changed
+        .into_iter()
+        .map(|r| reached.iter().find(|x| x.repository_path == r.repository_path).cloned().unwrap_or(r))
+        .collect();
+    out.extend(reached.into_iter().filter(|r| !listed.contains(&r.repository_path)));
+    out
+}
+
+/// What a thread reaches besides what it changed: its task folder's worktrees
+/// (`workspace.taskFolder`), else the project's tracked Git folders (`workspace.listFolders`)
+/// but the thread's own.
+pub fn reached_repositories(task_folder: Option<&Value>, folders: Option<&Value>, thread_cwd: Option<&str>) -> Vec<GitRepository> {
+    let text = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
+    if let Some(task) = task_folder.filter(|t| !t.is_null()) {
+        return task
+            .get("repositories")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|r| {
+                Some(GitRepository {
+                    repository_path: text(r, "repositoryPath")?,
+                    name: text(r, "name")?,
+                    cwd: text(r, "worktreePath")?,
+                })
+            })
+            .collect();
+    }
+    folders
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|f| f.get("state").and_then(Value::as_str) == Some("git"))
+        .filter_map(|f| {
+            let path = text(f, "path")?;
+            (Some(path.as_str()) != thread_cwd).then(|| GitRepository { name: text(f, "name").unwrap_or_default(), cwd: path.clone(), repository_path: path })
+        })
+        .collect()
 }
 
 /// One of the branch's commits (`ReviewBranchCommitsResult`).
@@ -688,6 +834,77 @@ fn split_patches(diff: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sections() -> Vec<TurnSection> {
+        turn_sections(
+            &serde_json::json!({
+                "diff": "diff --git a/README.md b/README.md\n",
+                "repositories": [
+                    {"name": "api", "repositoryPath": "/work/api", "relativePath": "api", "diff": "diff api\n"},
+                    {"name": "empty", "repositoryPath": "/work/empty", "relativePath": "empty", "diff": ""},
+                    {"name": "api-client", "repositoryPath": "/work/api/client", "relativePath": "api/client", "diff": "diff client\n"},
+                    {"name": "shared", "repositoryPath": "/shared", "relativePath": "../shared", "diff": "diff s\n"},
+                ],
+            }),
+            "wrapper",
+        )
+    }
+
+    #[test]
+    fn turn_sections_put_the_thread_folder_first_and_drop_empty_patches() {
+        let rows: Vec<(String, String, String)> =
+            sections().into_iter().map(|s| (s.key, s.name, s.relative_path)).collect();
+        let expected = [(".", "wrapper", ""), ("/work/api", "api", "api"), ("/work/api/client", "api-client", "api/client"), ("/shared", "shared", "../shared")];
+        assert_eq!(rows, expected.map(|(a, b, c)| (a.to_owned(), b.to_owned(), c.to_owned())));
+        assert!(turn_sections(&serde_json::json!({"diff": ""}), "wrapper").is_empty());
+        assert!(turn_sections(&serde_json::json!({"diff": "", "repositories": []}), "wrapper").is_empty());
+    }
+
+    #[test]
+    fn a_thread_relative_path_maps_to_the_innermost_repository() {
+        assert_eq!(repository_file_path("api/client", "src/a.ts"), "api/client/src/a.ts");
+        assert_eq!(repository_file_path("", "src/a.ts"), "src/a.ts");
+        let sections = sections();
+        let (section, path) = section_for_path(&sections, "api/client/src/a.ts").unwrap();
+        assert_eq!((section.name.as_str(), path.as_str()), ("api-client", "src/a.ts"));
+        assert_eq!(section_for_path(&sections, "../shared/x.ts").unwrap().1, "x.ts");
+        assert!(section_for_path(&sections, "README.md").is_none());
+        assert!(section_for_path(&sections, "apiary/x.ts").is_none());
+    }
+
+    #[test]
+    fn section_files_are_named_from_the_thread_folder() {
+        let api = TurnSection {
+            key: "/w/api".into(),
+            name: "api".into(),
+            repository_path: Some("/w/api".into()),
+            relative_path: "api".into(),
+            diff: "diff --git a/src/x.ts b/src/x.ts\n--- a/src/x.ts\n+++ b/src/x.ts\n@@ -1 +1 @@\n-a\n+b\n".into(),
+        };
+        let preview = DiffPreview::from_sections(&[&api]);
+        assert_eq!(preview.files[0].path, "api/src/x.ts");
+        assert_eq!(preview.patches[0].0, "api/src/x.ts");
+        assert!(!preview.truncated);
+    }
+
+    #[test]
+    fn git_repositories_are_the_changed_ones_then_the_rest_reached() {
+        let repo = |path: &str, name: &str, cwd: &str| GitRepository { repository_path: path.into(), name: name.into(), cwd: cwd.into() };
+        let changed = vec![repo("/work/web", "web", "/work/web")];
+        let folders = serde_json::json!([
+            {"path": "/work", "name": "work", "state": "git"},
+            {"path": "/work/api", "name": "api", "state": "git"},
+            {"path": "/work/web", "name": "web", "state": "git"},
+            {"path": "/work/notes", "name": "notes", "state": "plain"},
+        ]);
+        let reached = reached_repositories(None, Some(&folders), Some("/work"));
+        assert_eq!(git_repositories(changed.clone(), reached), [changed[0].clone(), repo("/work/api", "api", "/work/api")]);
+        // A worktree thread reads its own checkouts, never the shared ones.
+        let task = serde_json::json!({"repositories": [{"repositoryPath": "/work/api", "worktreePath": "/wt/api", "name": "api"}]});
+        let reached = reached_repositories(Some(&task), Some(&folders), Some("/wt"));
+        assert_eq!(git_repositories(vec![repo("/work/api", "api", "/work/api")], reached), [repo("/work/api", "api", "/wt/api")]);
+        assert_eq!(git_repositories(changed.clone(), Vec::new()), changed);
+    }
     use serde_json::json;
 
     const DIFF: &str = "diff --git a/src/a.ts b/src/a.ts\nindex 1..2 100644\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,2 +1,2 @@\n keep\n-old\n+new\ndiff --git a/README.md b/README.md\nnew file mode 100644\n--- /dev/null\n+++ b/README.md\n@@ -0,0 +1 @@\n+# demo\n";

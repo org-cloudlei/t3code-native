@@ -44,7 +44,7 @@ impl PullRequestDetailView {
             self.stores.show_toast(Toast::success("Added to the composer").description(description), cx);
             return;
         }
-        let route = Route::Draft { project_id: Some(detail.project_id.clone()) };
+        let route = Route::Draft { project_id: Some(self.acting_project(&detail, cx)) };
         self.stores.navigate(route.clone(), cx);
         if self.write_to_composer(route, &handoff, window, cx) {
             self.stores.show_toast(Toast::success("Asked in a thread").description(description), cx);
@@ -69,7 +69,7 @@ impl PullRequestDetailView {
 
     /// `canFixFindings`: a composer beside the panel, or a checkout to prepare.
     pub(super) fn can_fix(&self, cx: &App) -> bool {
-        self.attach_target(cx).is_some() || self.detail(cx).is_some_and(|d| !d.workspace_root.is_empty())
+        self.attach_target(cx).is_some() || self.detail(cx).is_some_and(|d| !self.checkout_root(&d, cx).is_empty())
     }
 
     pub(super) fn fix_findings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -121,7 +121,8 @@ impl PullRequestDetailView {
             );
             return;
         }
-        if detail.workspace_root.is_empty() {
+        let checkout_root = self.checkout_root(&detail, cx);
+        if checkout_root.is_empty() {
             return;
         }
         let term = crate::model::change_request::term(&detail.provider);
@@ -129,11 +130,13 @@ impl PullRequestDetailView {
         let loading = self
             .stores
             .show_toast(Toast::loading(format!("Preparing the {} checkout...", term.singular)).sticky(), cx);
-        let project_id = detail.project_id.clone();
-        let input = json!({"cwd": detail.workspace_root, "reference": detail.url, "mode": mode});
+        let project_id = self.acting_project(&detail, cx);
+        let env = self.acting_env_id(&detail, cx);
+        let input = json!({"cwd": checkout_root, "reference": detail.url, "mode": mode});
         let view = cx.entity().downgrade();
         let handle = window.window_handle();
-        super::store::call(
+        super::store::call_on(
+            &env,
             "git.preparePullRequestThread",
             input,
             move |result, cx| {

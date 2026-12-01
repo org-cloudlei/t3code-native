@@ -40,6 +40,9 @@ pub struct Project {
     pub project_icon: Option<Value>,
     #[serde(default)]
     pub favicon_path: Option<String>,
+    /// `ProjectTrackedFolders`: other repositories the project's threads reach.
+    #[serde(default)]
+    pub tracked_folders: Vec<Value>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

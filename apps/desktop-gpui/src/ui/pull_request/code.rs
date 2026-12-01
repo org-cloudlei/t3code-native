@@ -10,7 +10,7 @@ use super::textarea::{self, CompletingTextarea, Frame, TextareaEvent};
 use super::{PullRequestDetailView, parts};
 use crate::model::change_request::{Detail, ReviewThread, ThreadComment};
 use crate::model::diff::{DiffLine, DiffPreview, FileStat};
-use crate::model::pr_review::{self as logic, CodeRow, LineMeta, PendingComment};
+use crate::model::pr_review::{self as logic, CodeRow, LineMeta, PendingComment, RowPoint, RowSide};
 use crate::state::{Stores, Toast};
 use crate::ui::dialog::Variant;
 use crate::ui::widgets::{Typography, lucide, tip};
@@ -53,6 +53,8 @@ pub enum Place {
 /// `DraftAnchor`: the line a comment is being written on, and its text.
 pub struct Draft {
     pub meta: LineMeta,
+    /// A ranged comment's first line (`startPosition`).
+    pub start_position: Option<Value>,
     pub place: Place,
     pub field: Entity<CompletingTextarea>,
     _subscription: Subscription,
@@ -158,6 +160,7 @@ impl PullRequestDetailView {
         }
         self.commit_scope = oid.clone();
         self.draft = None;
+        self.line_selection.clear();
         if let Some(oid) = oid {
             let reference = self.reference.clone();
             self.store.update(cx, |store, cx| store.ensure_commit_diff(&reference, &oid, cx));
@@ -184,12 +187,52 @@ impl PullRequestDetailView {
             },
         );
         field.update(cx, |field, cx| field.focus(window, cx));
-        self.draft = Some(Draft { meta, place, field, _subscription: subscription });
+        self.draft = Some(Draft { meta, start_position: None, place, field, _subscription: subscription });
         self.rebuild(cx);
+    }
+
+    /// A press on a line's comment button (the gutter utility); dragging extends it.
+    fn press_line(&mut self, point: RowPoint, path: String, cx: &mut Context<Self>) {
+        if self.selection_path.as_deref() != Some(path.as_str()) {
+            self.line_selection.clear();
+        }
+        self.selection_path = Some(path);
+        self.line_selection.press_utility(point);
+        cx.notify();
+    }
+
+    fn drag_line(&mut self, point: RowPoint, path: &str, cx: &mut Context<Self>) {
+        // A selection stays in its file, as Pierre's does.
+        if self.line_selection.active() && self.selection_path.as_deref() == Some(path) && self.line_selection.drag(point) {
+            cx.notify();
+        }
+    }
+
+    /// The press ended: `beginComment` on the selected lines.
+    fn release_lines(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.line_selection.active() {
+            return;
+        }
+        self.line_selection.release();
+        let ranged = self.detail(cx).is_some_and(|d| d.capabilities.review.range_comment == Some(true));
+        let anchor = self
+            .line_selection
+            .range
+            .and_then(|(start, end)| logic::range_anchor(&self.code_rows, start, end, ranged));
+        let Some(anchor) = anchor else {
+            self.line_selection.clear();
+            cx.notify();
+            return;
+        };
+        self.begin_comment(anchor.meta, Place::Code, window, cx);
+        if let Some(draft) = self.draft.as_mut() {
+            draft.start_position = anchor.start_position;
+        }
     }
 
     pub(super) fn cancel_draft(&mut self, cx: &mut Context<Self>) {
         self.draft = None;
+        self.line_selection.clear();
         self.rebuild(cx);
     }
 
@@ -206,12 +249,13 @@ impl PullRequestDetailView {
             path: draft.meta.path.clone(),
             old_path: None,
             position,
-            start_position: None,
+            start_position: draft.start_position.clone(),
             body,
         };
         let key = self.review_key();
         self.drafts.update(cx, |drafts, cx| drafts.add(&key, comment, cx));
         self.draft = None;
+        self.line_selection.clear();
         self.rebuild(cx);
     }
 
@@ -280,6 +324,7 @@ impl PullRequestDetailView {
             })
         };
         let stats: Rc<Vec<FileStat>> = Rc::new(diff.files.clone());
+        let split_view = split(&self.stores, cx);
         let can_comment = detail.capabilities.review.inline_comment && self.commit_scope.is_none() && self.draft.is_none();
         let viewed_enabled = detail.capabilities.viewed_files.is_some();
         let detail = Rc::new(detail.clone());
@@ -303,7 +348,17 @@ impl PullRequestDetailView {
                         return view.update(cx, |this, cx| this.render_file_header(header, &stat.path, index, cx));
                     }
                     let file = |i: usize, _: &App| stats.get(i).cloned();
-                    let line = crate::ui::diff::DiffView::render_line(&row.line, index, wrap, &file, toggle.clone(), cx);
+                    let (left, right) = view.read(cx).selected_halves(index, split_view);
+                    let tint = crate::ui::diff::selection_tint(cx);
+                    let line = crate::ui::diff::DiffView::render_line_tinted(
+                        &row.line,
+                        index,
+                        wrap,
+                        &file,
+                        toggle.clone(),
+                        (left.then_some(tint), right.then_some(tint)),
+                        cx,
+                    );
                     if !can_comment || (row.left.is_none() && row.right.is_none()) {
                         return line;
                     }
@@ -327,6 +382,8 @@ impl PullRequestDetailView {
                     .relative()
                     .flex_1()
                     .min_h_0()
+                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, window, cx| this.release_lines(window, cx)))
+                    .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, window, cx| this.release_lines(window, cx)))
                     .child(body)
                     .child(crate::ui::widgets::scrollbar("pr-code-scrollbar", &self.code_list, cx)),
             )
@@ -594,16 +651,19 @@ impl PullRequestDetailView {
             .into_any_element()
     }
 
-    /// A code line with its comment button at the start of each side (the gutter utility).
+    /// A code line with its comment button at the start of each side (the gutter utility); a
+    /// press there selects the line and dragging over others extends the selection.
     fn render_commentable(&mut self, line: AnyElement, row: &CodeRow, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let group = SharedString::from(format!("pr-line-{index}"));
         let split = matches!(row.line, DiffLine::Pair { .. });
-        let button = |side: &'static str, meta: LineMeta, cx: &mut Context<Self>| {
+        let path = row.left.as_ref().or(row.right.as_ref()).map(|m| m.path.clone()).unwrap_or_default();
+        let button = |name: &'static str, side: RowSide, cx: &mut Context<Self>| {
             let primary = theme.primary;
             let fg = theme.primary_foreground;
+            let path = path.clone();
             div()
-                .id(SharedString::from(format!("pr-line-comment-{index}-{side}")))
+                .id(SharedString::from(format!("pr-line-comment-{index}-{name}")))
                 .absolute()
                 .top(px(2.))
                 .size(px(16.))
@@ -616,20 +676,52 @@ impl PullRequestDetailView {
                 .group_hover(group.clone(), move |s| s.bg(primary).text_color(fg))
                 .child(lucide(Lucide::Plus).size(px(12.)))
                 .tooltip(tip("Comment on this line"))
-                .on_click(cx.listener(move |this, _, window, cx| this.begin_comment(meta.clone(), Place::Code, window, cx)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.press_line((index, side), path.clone(), cx);
+                    }),
+                )
+        };
+        let half = |side: RowSide, cx: &mut Context<Self>| {
+            let path = path.clone();
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .w(relative(0.5))
+                .on_mouse_move(cx.listener(move |this, _, _, cx| this.drag_line((index, side), &path, cx)))
         };
         let mut wrapper = div().id(("pr-code-line", index)).relative().w_full().group(group.clone()).child(line);
         if split {
-            if let Some(meta) = row.left.clone() {
-                wrapper = wrapper.child(button("left", meta, cx).left(px(1.)));
+            wrapper = wrapper.child(half(RowSide::Left, cx).left_0()).child(half(RowSide::Right, cx).left(relative(0.5)));
+            if row.left.is_some() {
+                wrapper = wrapper.child(button("left", RowSide::Left, cx).left(px(1.)));
             }
-            if let Some(meta) = row.right.clone() {
-                wrapper = wrapper.child(button("right", meta, cx).left(relative(0.5)).ml(px(1.)));
+            if row.right.is_some() {
+                wrapper = wrapper.child(button("right", RowSide::Right, cx).left(relative(0.5)).ml(px(1.)));
             }
-        } else if let Some(meta) = row.right.clone().or_else(|| row.left.clone()) {
-            wrapper = wrapper.child(button("unified", meta, cx).left(px(1.)));
+        } else if row.right.is_some() || row.left.is_some() {
+            let drag_path = path.clone();
+            wrapper = wrapper
+                .on_mouse_move(cx.listener(move |this, _, _, cx| this.drag_line((index, RowSide::Right), &drag_path, cx)))
+                .child(button("unified", RowSide::Right, cx).left(px(1.)));
         }
         wrapper.into_any_element()
+    }
+
+    /// Which halves of a row the selected lines cover (`data-selected-line`).
+    fn selected_halves(&self, index: usize, split: bool) -> (bool, bool) {
+        let Some(((low, low_side), (high, high_side))) = self.line_selection.ordered() else { return (false, false) };
+        if index < low || index > high {
+            return (false, false);
+        }
+        if !split {
+            return (true, true);
+        }
+        let on = |side| low_side == side || high_side == side;
+        (on(RowSide::Left), on(RowSide::Right))
     }
 
     /// The notes under a line: its conversations, pending comments and the draft.

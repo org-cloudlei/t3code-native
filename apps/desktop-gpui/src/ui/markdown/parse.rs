@@ -179,6 +179,8 @@ pub struct List {
 #[derive(Debug)]
 pub struct Item {
     pub checked: Option<bool>,
+    /// A task item's `[ ]` in the source, which ticking it rewrites.
+    pub marker: Option<usize>,
     pub blocks: Vec<Block>,
 }
 
@@ -269,6 +271,7 @@ fn parse_with(source: &str, user: Option<&UserChips>, math: bool) -> Document {
                 .into_iter()
                 .map(|(_, blocks)| Item {
                     checked: None,
+                    marker: None,
                     blocks,
                 })
                 .collect(),
@@ -669,8 +672,13 @@ impl Cx<'_> {
                         }
                     }
                 }
+                let marker = item
+                    .checked
+                    .and(item.position.as_ref())
+                    .and_then(|at| super::tasks::marker_offset(self.source, at.start.offset));
                 Item {
                     checked: item.checked,
+                    marker,
                     blocks,
                 }
             })

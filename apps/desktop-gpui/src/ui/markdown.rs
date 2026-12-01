@@ -11,6 +11,7 @@ mod media;
 mod mermaid;
 mod parse;
 pub(crate) mod syntax;
+pub mod tasks;
 
 pub use find::{FindColors, FindMarks, FindProbe};
 pub use flow::Painted;
@@ -72,6 +73,7 @@ pub fn markdown(id: impl Into<SharedString>, text: &str) -> Markdown {
         find: None,
         place: Place::default(),
         streaming: false,
+        on_task: None,
     }
 }
 
@@ -91,8 +93,12 @@ pub fn user_markdown(id: impl Into<SharedString>, text: &str, chips: &UserChips)
         find: None,
         place: Place::default(),
         streaming: false,
+        on_task: None,
     }
 }
+
+/// Ticks or clears the task whose `[ ]` is at the offset (`onTaskListChange`).
+pub type TaskHandler = Rc<dyn Fn(usize, bool, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct Markdown {
@@ -101,6 +107,7 @@ pub struct Markdown {
     find: Option<FindMarks>,
     place: Place,
     streaming: bool,
+    on_task: Option<TaskHandler>,
 }
 
 impl Markdown {
@@ -119,6 +126,12 @@ impl Markdown {
     /// The message is still streaming: its last open fence shows as code.
     pub fn streaming(mut self, streaming: bool) -> Self {
         self.streaming = streaming;
+        self
+    }
+
+    /// Task checkboxes can be ticked, each press reporting its marker and the new state.
+    pub fn on_task(mut self, handler: TaskHandler) -> Self {
+        self.on_task = Some(handler);
         self
     }
 }
@@ -274,6 +287,7 @@ impl RenderOnce for Markdown {
             find: self.find,
             find_flow: Cell::new(0),
             find_next: Cell::new(0),
+            on_task: self.on_task,
         };
         let child = renderer
             .blocks(&doc.blocks, &Ctx::default(), px(0.), window, cx)
@@ -390,6 +404,7 @@ struct Renderer {
     /// The next searchable flow's index, and its first match's place among the message's.
     find_flow: Cell<usize>,
     find_next: Cell<usize>,
+    on_task: Option<TaskHandler>,
 }
 
 /// The collapsed `(top, bottom)` margins of a block: a container without padding or a border on
@@ -905,7 +920,10 @@ impl Renderer {
             let item_gap = below.map_or(px(0.), |below| self.snap(below.max(top)));
             below = Some(bottom);
             let marker: AnyElement = match item.checked {
-                Some(checked) => self.checkbox(checked).into_any_element(),
+                Some(checked) => match (item.marker, self.on_task.clone()) {
+                    (Some(marker), Some(on_task)) => self.task_checkbox(checked, marker, on_task),
+                    _ => self.checkbox(checked).into_any_element(),
+                },
                 None if list.ordered => {
                     let number = list.start as usize + index;
                     let label = match ctx.ol_depth {
@@ -993,6 +1011,43 @@ impl Renderer {
                     .child(lucide(Lucide::Check).size(px(10.)))
             })
             .when(!checked, |d| d.bg(pal.background))
+    }
+
+    /// An enabled `input[type=checkbox]`, as Chromium draws one, that ticks its task.
+    fn task_checkbox(&self, checked: bool, marker: usize, on_task: TaskHandler) -> AnyElement {
+        let dark = self.pal.dark;
+        let (border, fill, hover, tick) = if dark {
+            (rgb(0x858585), rgb(0x3b3b3b), rgb(0xacacac), rgb(0x99c8ff))
+        } else {
+            (rgb(0x767676), rgb(0xffffff), rgb(0x4f4f4f), rgb(0x0075ff))
+        };
+        let (checked_hover, mark) = if dark { (rgb(0xd1e6ff), rgb(0x3b3b3b)) } else { (rgb(0x005cc8), rgb(0xffffff)) };
+        div()
+            .id(("markdown-task", marker))
+            .absolute()
+            .left_0()
+            .top(px(5.5))
+            .size(px(13.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(2.5))
+            .cursor_default()
+            .map(|d| {
+                if checked {
+                    d.bg(tick)
+                        .hover(move |d| d.bg(checked_hover))
+                        .text_color(mark)
+                        .child(lucide(Lucide::Check).size(px(10.)))
+                } else {
+                    d.border_1().border_color(border).bg(fill).hover(move |d| d.border_color(hover))
+                }
+            })
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                on_task(marker, !checked, window, cx);
+            })
+            .into_any_element()
     }
 
     fn copied(&self, kind: Copied, index: usize) -> bool {

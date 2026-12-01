@@ -53,6 +53,8 @@ jiff = { version = "1", default-features = false, features = [
 markdown = "1.0.0"
 unicode-linebreak = "0.1.5"
 unicode-segmentation = "1.13"
+# Tool call diffs from recorded before and after text; gpui-component already builds it.
+similar = "2.7"
 # `\p{L}`, `\p{M}`, `\p{N}` and `\p{Ps}` in the composer's `#` trigger; rustybuzz builds it.
 unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
 # The decoders GPUI already builds, for small composer thumbnails.

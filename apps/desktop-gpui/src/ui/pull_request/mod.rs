@@ -6,6 +6,7 @@
 //! Code tabs, and the floating composer (`PullRequestComposer`). It shows in the pull requests
 //! page's panel, in a thread's right panel, and from the details card's pull request row.
 
+mod acting;
 mod code;
 pub mod editing;
 mod guide;
@@ -128,6 +129,9 @@ pub struct PullRequestDetailView {
     commit_scope: Option<String>,
     commit_menu_shown: usize,
     draft: Option<code::Draft>,
+    /// The lines pressed or dragged over in the gutter, and the file they are in.
+    line_selection: crate::model::line_comments::LineSelection<crate::model::pr_review::RowPoint>,
+    selection_path: Option<String>,
     /// Resolved conversations on a line the reader opened (`InlineReviewThreads`).
     shown_threads: HashSet<String>,
     code_thread_open: HashMap<String, bool>,
@@ -143,6 +147,8 @@ pub struct PullRequestDetailView {
     title_failed: Option<String>,
     description_editor: Option<(Entity<MarkdownEditor>, Subscription)>,
     description_saving: Option<String>,
+    /// Task boxes ticked in the description, saved one body at a time.
+    description_draft: Option<crate::model::pr_review::DescriptionDraft>,
     comment_editor: Option<(String, Entity<MarkdownEditor>, Subscription)>,
     reactions: ReactionState,
     resolving: HashSet<String>,
@@ -153,6 +159,8 @@ pub struct PullRequestDetailView {
     stack_pending: bool,
     /// The hand-off in flight (`handoff`), by kind.
     handoff: Option<String>,
+    /// `actingScope`: the environment picked to act on a pull request, by its URL.
+    acting_env: Option<(String, crate::environment::EnvId)>,
     // Guide.
     guide_scroll: ScrollHandle,
     guide_focus: FocusHandle,
@@ -247,6 +255,8 @@ impl PullRequestDetailView {
             commit_scope: None,
             commit_menu_shown: 0,
             draft: None,
+            line_selection: Default::default(),
+            selection_path: None,
             shown_threads: HashSet::new(),
             code_thread_open: HashMap::new(),
             replying: None,
@@ -259,6 +269,7 @@ impl PullRequestDetailView {
             title_failed: None,
             description_editor: None,
             description_saving: None,
+            description_draft: None,
             comment_editor: None,
             reactions: ReactionState::default(),
             resolving: HashSet::new(),
@@ -267,6 +278,7 @@ impl PullRequestDetailView {
             _freshness_close: None,
             stack_pending: false,
             handoff: None,
+            acting_env: None,
             guide_scroll: ScrollHandle::new(),
             guide_focus: cx.focus_handle(),
             guide_width: Rc::new(Cell::new(px(0.))),
@@ -506,7 +518,7 @@ impl PullRequestDetailView {
     /// `saveDescription`: the new body shows while the host takes it; a refusal keeps the
     /// editor open with what was typed.
     fn save_description(&mut self, body: String, editor: Entity<MarkdownEditor>, cx: &mut Context<Self>) {
-        if self.description_saving.is_some() {
+        if self.description_saving.is_some() || self.description_draft.as_ref().is_some_and(|d| d.saves > 0) {
             return;
         }
         self.description_saving = Some(body.clone());
@@ -531,6 +543,52 @@ impl PullRequestDetailView {
             },
             cx,
         );
+    }
+
+    /// `toggleTask`: a ticked task box rewrites its marker and saves the description.
+    fn toggle_task(&mut self, marker: usize, checked: bool, cx: &mut Context<Self>) {
+        let Some(detail) = self.detail(cx) else { return };
+        let description = self.shown_description(&detail);
+        let body = crate::ui::markdown::tasks::set_checked(&description, marker, checked);
+        if body == description {
+            return;
+        }
+        let key = detail.url.clone();
+        self.description_draft = Some(crate::model::pr_review::start_description_save(
+            self.description_draft.as_ref(),
+            &key,
+            detail.observed_at,
+            body.clone(),
+        ));
+        let view = cx.entity().downgrade();
+        store::call(
+            "pullRequests.update",
+            self.reference.with(json!({"body": body})),
+            move |result, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    let saved = result.is_ok();
+                    this.description_draft =
+                        crate::model::pr_review::settle_description_save(this.description_draft.take(), &key, saved);
+                    if !saved {
+                        this.stores.show_toast(Toast::error("Could not save the description"), cx);
+                    }
+                    if this.description_draft.as_ref().is_none_or(|d| d.saves == 0) {
+                        this.refresh_activity(cx);
+                    }
+                    cx.notify();
+                });
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// The description as this client last wrote it, else the host's.
+    fn shown_description(&self, detail: &Detail) -> String {
+        self.description_saving
+            .clone()
+            .or_else(|| self.description_draft.as_ref().and_then(|d| d.body.clone()))
+            .unwrap_or_else(|| detail.body.clone())
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -998,6 +1056,7 @@ impl PullRequestDetailView {
                 }),
             );
         }
+        panel = panel.children(self.render_acting_picker(detail, cx));
         panel = panel.child(popup::separator(cx));
         if detail.state == "open" {
             if shows_draft_toggle {
@@ -1691,7 +1750,7 @@ impl PullRequestDetailView {
             "pr-checks" => (self.render_checks_popover(checks.unwrap_or("pending"), cx).into_any_element(), false),
             "pr-comment-filter" => (self.render_comment_filter(cx).into_any_element(), true),
             "pr-reviewers" | "pr-labels" => (self.render_picker(window, cx).into_any_element(), false),
-            "pr-checkout" => (self.render_checkout_menu(cx).into_any_element(), true),
+            "pr-checkout" => (self.render_checkout_menu(detail, cx).into_any_element(), true),
             "pr-stack" => (self.render_stack_menu(detail, cx).into_any_element(), false),
             "pr-commit-scope" => (self.render_commit_menu(cx).into_any_element(), false),
             _ => return None,

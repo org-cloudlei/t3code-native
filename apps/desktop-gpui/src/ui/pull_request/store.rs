@@ -724,6 +724,26 @@ pub fn readable_failure(error: &str, hint: &str) -> String {
 /// One RPC whose answer goes to `done`; for writes the panel settles itself.
 pub fn call(tag: &'static str, input: Value, done: impl FnOnce(Result<Value, String>, &mut App) + 'static, cx: &mut App) {
     let reply = Stores::get(cx).client.call_with_reply(tag, input);
+    answer(reply, done, cx);
+}
+
+/// `call` on one environment, whatever the input names.
+pub fn call_on(
+    env: &crate::environment::EnvId,
+    tag: &'static str,
+    input: Value,
+    done: impl FnOnce(Result<Value, String>, &mut App) + 'static,
+    cx: &mut App,
+) {
+    let reply = Stores::get(cx).client.on(env).call_with_reply(tag, input);
+    answer(reply, done, cx);
+}
+
+fn answer(
+    reply: async_channel::Receiver<Result<Value, String>>,
+    done: impl FnOnce(Result<Value, String>, &mut App) + 'static,
+    cx: &mut App,
+) {
     cx.spawn(async move |cx| {
         let result = reply.recv().await.unwrap_or_else(|_| Err("The server did not answer.".into()));
         cx.update(|cx| done(result, cx));

@@ -8,10 +8,12 @@
 use super::right_panel::{MenuState, dropdown};
 use super::widgets::{Typography, lucide, tip};
 use crate::model::diff::{
-    Change, Commit, DiffLine, DiffPreview, FILE_BATCH, FilePatch, FileStat, Ref, RefChoice,
-    Selection, TRUNCATED_MARKER, TurnSummary, filter_choices, is_test_file, pair_lines,
-    parse_commits, ref_choices, sort_files, turn_summaries,
+    Change, Commit, DiffLine, DiffPreview, FILE_BATCH, FilePatch, FileStat, GitRepository, Ref,
+    RefChoice, Selection, TRUNCATED_MARKER, TurnSection, TurnSummary, filter_choices,
+    git_repositories, is_test_file, pair_lines, parse_commits, reached_repositories, ref_choices,
+    section_for_path, sort_files, turn_sections, turn_summaries,
 };
+use crate::model::tool_diff::{parse_patch, tool_call_diff};
 use crate::state::Stores;
 use crate::theme;
 use gpui_kit::assets::IconName as Lucide;
@@ -105,6 +107,18 @@ pub struct DiffView {
     ref_task: Option<Task<()>>,
     /// The thread and checkpoint count the turns were last read from.
     checkpoints_seen: (Option<String>, usize),
+    /// A tool call's recorded file content without a diff, and how many files it changed.
+    tool_call: Option<(Vec<(String, String)>, usize)>,
+    /// The last turn diff read, which the repository filter narrows without reading again.
+    turn_diff: Option<Value>,
+    /// `selectTurnRepository`: per panel, the turn and the repository section it shows.
+    turn_repository: HashMap<String, (String, String)>,
+    /// The repository the Git scopes read (`gitRepositoryPath`); `None` is the thread's folder.
+    git_repository: Option<String>,
+    /// The tracked repositories the thread reaches besides what it changed, by what was asked.
+    reached: Option<(String, Vec<GitRepository>)>,
+    repository_menu: MenuState,
+    section_menu: MenuState,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -119,13 +133,17 @@ impl DiffView {
             cx.observe(&stores.streams, |this, _, cx| this.sync(cx)),
             // Only a new checkpoint changes the turns; streamed text leaves the panel alone.
             cx.observe(&stores.thread, |this, store, cx| {
-                let store = store.read(cx);
-                let seen = (store.thread_id.clone(), store.detail.entities.checkpoints.len());
+                let seen = {
+                    let store = store.read(cx);
+                    (store.thread_id.clone(), store.detail.entities.checkpoints.len())
+                };
                 if this.checkpoints_seen != seen {
                     this.checkpoints_seen = seen;
                     cx.notify();
                 }
+                this.follow_tool_call(cx);
             }),
+            cx.observe_global::<DiffRequest>(|this, cx| this.take_request(cx)),
         ];
         let mut this = Self {
             stores,
@@ -158,9 +176,17 @@ impl DiffView {
             ref_query: None,
             ref_task: None,
             checkpoints_seen: (None, 0),
+            tool_call: None,
+            turn_diff: None,
+            turn_repository: HashMap::new(),
+            git_repository: None,
+            reached: None,
+            repository_menu: MenuState::default(),
+            section_menu: MenuState::default(),
             _subscriptions: subscriptions,
         };
         this.sync(cx);
+        this.take_request(cx);
         this
     }
 
@@ -252,6 +278,8 @@ impl DiffView {
             self.queue.clear();
             self.commits = None;
             self.refs = None;
+            self.git_repository = None;
+            self.turn_diff = None;
             self.stale = true;
         } else if changed && self.selection().is_git() {
             self.stale = true;
@@ -304,6 +332,7 @@ impl DiffView {
             Selection::Unstaged => "unstaged".to_owned(),
             Selection::Commit { sha, .. } => format!("commit:{sha}"),
             Selection::Turn { run_id } => format!("turn:{run_id}"),
+            Selection::ToolCall { thread_id, item_id, .. } => format!("tool-call:{thread_id}:{item_id}"),
         };
         format!("{key}:{section}")
     }
@@ -319,6 +348,10 @@ impl DiffView {
         self.loading = true;
         self.error = None;
         let reply = match &selection {
+            Selection::ToolCall { thread_id, item_id, revision } => self.stores.client.call_with_reply(
+                "orchestration.getTurnItem",
+                json!({"threadId": thread_id, "itemId": item_id, "revision": revision}),
+            ),
             Selection::Turn { run_id } => {
                 let turns = self.turns(cx);
                 let (Some(thread_id), Some(turn)) = (
@@ -344,7 +377,7 @@ impl DiffView {
                 )
             }
             git => {
-                let Some(cwd) = context.cwd.clone() else {
+                let Some(cwd) = self.git_cwd(cx) else {
                     self.loading = false;
                     cx.notify();
                     return;
@@ -396,30 +429,22 @@ impl DiffView {
         value: &Value,
         cx: &mut Context<Self>,
     ) {
+        self.tool_call = None;
         let preview = match selection {
-            Selection::Turn { .. } => {
-                // `turnDiffSections`: the folder's own patch, then each tracked repository's.
-                let mut diff = value
-                    .get("diff")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
-                for repository in value
-                    .get("repositories")
+            Selection::ToolCall { .. } => {
+                let item = value.get("item").filter(|item| item.get("type").and_then(Value::as_str) == Some("file_change"));
+                let cwd = self.context.as_ref().and_then(|c| c.cwd.clone());
+                let diff = item.map(|item| tool_call_diff(item, cwd.as_deref())).unwrap_or_default();
+                let recorded = item
+                    .and_then(|item| item.get("changes"))
                     .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    if let Some(patch) = repository.get("diff").and_then(Value::as_str) {
-                        if !diff.is_empty() {
-                            diff.push('\n');
-                        }
-                        diff.push_str(patch);
-                    }
-                }
-                let truncated = diff.ends_with(TRUNCATED_MARKER);
-                let diff = diff.trim_end_matches(TRUNCATED_MARKER);
-                DiffPreview::from_patch(diff, truncated)
+                    .map_or(0, Vec::len);
+                self.tool_call = Some((diff.content, recorded));
+                DiffPreview::from_files(parse_patch(diff.patch.as_deref().unwrap_or("")), diff.truncated)
+            }
+            Selection::Turn { .. } => {
+                self.turn_diff = Some(value.clone());
+                self.turn_preview(cx)
             }
             git => {
                 let kind = match git {
@@ -588,9 +613,43 @@ impl DiffView {
         self.rebuild(cx);
     }
 
-    /// `diffFilesCollapsed` seeds each scope; the scope remembers what was toggled.
+    /// `diffFilesCollapsed` seeds each scope but a tool call's; the scope remembers what was
+    /// toggled.
     fn collapsed_by_default(&self, cx: &App) -> bool {
-        self.client_bool("diffFilesCollapsed", true, cx)
+        !matches!(self.selection(), Selection::ToolCall { .. }) && self.client_bool("diffFilesCollapsed", true, cx)
+    }
+
+    /// `selectToolCall` from a timeline row, once this panel follows that row's thread.
+    fn take_request(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.context.as_ref().map(|c| c.key.clone()) else {
+            return;
+        };
+        let request = cx.try_global::<DiffRequest>().and_then(|r| r.0.clone());
+        if let Some((request_key, selection)) = request
+            && request_key == key
+        {
+            cx.set_global(DiffRequest(None));
+            self.select(selection, cx);
+        }
+    }
+
+    /// `resolveToolCallDiffTarget`: the item changed since it was opened, so read it again.
+    fn follow_tool_call(&mut self, cx: &mut Context<Self>) {
+        let Selection::ToolCall { thread_id, item_id, revision } = self.selection() else {
+            return;
+        };
+        let current = {
+            let store = self.stores.thread.read(cx);
+            store
+                .detail
+                .items
+                .iter()
+                .find(|item| item.id == item_id && item.kind == "file_change")
+                .map(tool_call_revision)
+        };
+        if let Some(current) = current.filter(|current| *current != revision) {
+            self.select(Selection::ToolCall { thread_id, item_id, revision: current }, cx);
+        }
     }
 
     fn expanded(&self, cx: &App) -> HashSet<String> {
@@ -728,7 +787,7 @@ impl DiffView {
 
     /// The branch's commits for the Commits submenu (`review.getBranchCommits`).
     fn load_commits(&mut self, cx: &mut Context<Self>) {
-        let Some(cwd) = self.context.as_ref().and_then(|c| c.cwd.clone()) else {
+        let Some(cwd) = self.git_cwd(cx) else {
             return;
         };
         let key = self.context.as_ref().map(|c| c.key.clone()).unwrap_or_default();
@@ -760,7 +819,7 @@ impl DiffView {
             .preview
             .as_ref()
             .and_then(|p| p.source.cwd.clone())
-            .or_else(|| self.context.as_ref().and_then(|c| c.cwd.clone()))
+            .or_else(|| self.git_cwd(cx))
         else {
             return;
         };
@@ -1013,6 +1072,20 @@ impl DiffView {
         toggle: Toggle,
         cx: &mut App,
     ) -> AnyElement {
+        Self::render_line_tinted(line, index, wrap, file, toggle, (None, None), cx)
+    }
+
+    /// A line whose old or new half is selected (`data-selected-line`), its tint replacing the
+    /// change's.
+    pub(crate) fn render_line_tinted(
+        line: &DiffLine,
+        index: usize,
+        wrap: bool,
+        file: &dyn Fn(usize, &App) -> Option<FileStat>,
+        toggle: Toggle,
+        (old_tint, new_tint): (Option<Hsla>, Option<Hsla>),
+        cx: &mut App,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         let extra = theme::extra(cx);
         let mono = theme.mono_font_family.clone();
@@ -1074,14 +1147,16 @@ impl DiffView {
                 .text_color(theme.foreground.opacity(0.5))
                 .child(div().truncate().child(text.clone()))
                 .into_any_element(),
-            DiffLine::Added(text) => {
-                row(half(Some(text.clone()), Some(added), theme.foreground, "+").into_any_element())
-            }
+            DiffLine::Added(text) => row(
+                half(Some(text.clone()), new_tint.or(Some(added)), theme.foreground, "+")
+                    .into_any_element(),
+            ),
             DiffLine::Removed(text) => row(
-                half(Some(text.clone()), Some(removed), theme.foreground, "-").into_any_element(),
+                half(Some(text.clone()), new_tint.or(Some(removed)), theme.foreground, "-")
+                    .into_any_element(),
             ),
             DiffLine::Context(text) => row(
-                half(Some(text.clone()), None, theme.foreground.opacity(0.85), "")
+                half(Some(text.clone()), new_tint, theme.foreground.opacity(0.85), "")
                     .into_any_element(),
             ),
             DiffLine::Note(text) => div()
@@ -1107,9 +1182,9 @@ impl DiffView {
                 row(h_flex()
                     .w_full()
                     .items_stretch()
-                    .child(half(old.clone(), old_bg, fg, old_marker))
+                    .child(half(old.clone(), old_tint.or(old_bg), fg, old_marker))
                     .child(div().w(px(1.)).flex_none().bg(theme.border))
-                    .child(half(new.clone(), new_bg, fg, new_marker))
+                    .child(half(new.clone(), new_tint.or(new_bg), fg, new_marker))
                     .into_any_element())
             }
         }
@@ -1324,7 +1399,7 @@ impl DiffView {
         let theme = cx.theme().clone();
         let open = self.scope_menu.open;
         let selection = self.selection();
-        let turns_only = !self.is_repo(cx) && !turns.is_empty();
+        let turns_only = self.turn_diffs_only(cx);
         // `headerCommitSha !== null && "min-w-0 shrink"`: only a commit's subject gives way.
         let commit = matches!(selection, Selection::Commit { .. });
         let trigger = Self::menu_trigger("diff-scope", label.clone(), true, open, cx)
@@ -1713,6 +1788,7 @@ impl DiffView {
                 let count = turns.iter().find(|t| t.run_id == *run_id).map(|t| t.turn_count);
                 format!("Turn {}", count.map_or_else(|| "?".to_owned(), |c| c.to_string()))
             }
+            Selection::ToolCall { .. } => "Tool call".to_owned(),
         };
         let scope = self.render_scope(scope_label, turns, cx);
         let base_label = preview
@@ -1987,6 +2063,8 @@ impl DiffView {
                     .overflow_hidden()
                     .child(scope)
                     .children(sha_label)
+                    .children(self.render_repository_picker(cx))
+                    .children(self.render_section_picker(cx))
                     .children(refs),
             )
             .child(end)
@@ -2127,6 +2205,339 @@ impl DiffView {
             .into_any_element()
     }
 
+    /// The changed repositories of the panel's thread (`threadChangedRepositories`).
+    fn changed_repositories(&self, cx: &App) -> Vec<GitRepository> {
+        let Some(thread_id) = self.context.as_ref().and_then(|c| c.thread_id.clone()) else {
+            return Vec::new();
+        };
+        let store = self.stores.thread.read(cx);
+        if store.thread_id.as_deref() != Some(thread_id.as_str()) {
+            return Vec::new();
+        }
+        super::details::repositories::changed(&store.detail)
+            .into_iter()
+            .map(|s| GitRepository { repository_path: s.key, name: s.name, cwd: s.cwd })
+            .collect()
+    }
+
+    /// `threadGitRepositories`.
+    fn git_repositories(&self, cx: &App) -> Vec<GitRepository> {
+        let reached = self.reached.as_ref().map(|(_, r)| r.clone()).unwrap_or_default();
+        git_repositories(self.changed_repositories(cx), reached)
+    }
+
+    /// The repository picked for the Git scopes; a thread folder that is no repository starts
+    /// on the latest one changed.
+    fn git_repository(&self, cx: &App) -> Option<GitRepository> {
+        let repositories = self.git_repositories(cx);
+        repositories
+            .iter()
+            .find(|r| Some(&r.repository_path) == self.git_repository.as_ref())
+            .cloned()
+            .or_else(|| (!self.is_repo(cx)).then(|| repositories.into_iter().next()).flatten())
+    }
+
+    /// `gitCwd`: the folder the Git scopes read.
+    fn git_cwd(&self, cx: &App) -> Option<String> {
+        self.git_repository(cx)
+            .map(|r| r.cwd)
+            .or_else(|| self.context.as_ref().and_then(|c| c.cwd.clone()))
+    }
+
+    /// `hasRepositoryChanges`: a turn changed a tracked repository.
+    fn has_repository_changes(&self, cx: &App) -> bool {
+        let Some(thread_id) = self.context.as_ref().and_then(|c| c.thread_id.clone()) else {
+            return false;
+        };
+        let store = self.stores.thread.read(cx);
+        if store.thread_id.as_deref() != Some(thread_id.as_str()) {
+            return false;
+        }
+        let entities = &store.detail.entities;
+        let repository_scopes: HashSet<&str> = entities
+            .checkpoint_scopes
+            .iter()
+            .filter(|scope| scope.get("repositoryPath").is_some_and(Value::is_string))
+            .filter_map(|scope| scope.get("id").and_then(Value::as_str))
+            .collect();
+        !repository_scopes.is_empty()
+            && entities.checkpoints.iter().any(|c| {
+                c.get("scopeId").and_then(Value::as_str).is_some_and(|id| repository_scopes.contains(id))
+                    && c.get("runId").is_some_and(|r| !r.is_null())
+                    && c.get("status").and_then(Value::as_str) == Some("ready")
+                    && c.get("files").and_then(Value::as_array).is_some_and(|f| !f.is_empty())
+            })
+    }
+
+    /// `turnDiffsOnly`: a plain folder holding tracked repositories has no branch or working
+    /// tree of its own.
+    fn turn_diffs_only(&self, cx: &App) -> bool {
+        !self.is_repo(cx) && self.git_repository(cx).is_none() && self.has_repository_changes(cx)
+    }
+
+    /// The project's tracked folders, from its worktree's task folder or the project itself;
+    /// read when the panel shows a thread whose project tracks any.
+    fn load_reached(&mut self, cx: &mut Context<Self>) {
+        let Some(thread_id) = self.context.as_ref().and_then(|c| c.thread_id.clone()) else {
+            return;
+        };
+        let (worktree, project_id, tracks) = {
+            let shell = &self.stores.shell.read(cx).shell;
+            let Some(thread) = shell.thread(&thread_id) else { return };
+            let tracks = shell.project(&thread.project_id).is_some_and(|p| !p.tracked_folders.is_empty());
+            (thread.worktree_path.clone(), thread.project_id.clone(), tracks)
+        };
+        if !tracks || !self.visible(cx) {
+            return;
+        }
+        let (key, tag, input) = match &worktree {
+            Some(worktree) => (format!("task:{worktree}"), "workspace.taskFolder", json!({"worktreePath": worktree})),
+            None => (format!("folders:{project_id}"), "workspace.listFolders", json!({"projectId": project_id})),
+        };
+        if self.reached.as_ref().is_some_and(|(asked, _)| *asked == key) {
+            return;
+        }
+        self.reached = Some((key.clone(), Vec::new()));
+        let thread_cwd = self.context.as_ref().and_then(|c| c.cwd.clone());
+        let reply = self.stores.client.call_with_reply(tag, input);
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(value)) = reply.recv().await else { return };
+            let _ = this.update(cx, |this, cx| {
+                if this.reached.as_ref().is_none_or(|(asked, _)| *asked != key) {
+                    return;
+                }
+                let reached = reached_repositories(value.get("taskFolder"), value.get("folders"), thread_cwd.as_deref());
+                this.reached = Some((key, reached));
+                if this.selection().is_git() {
+                    this.fetch(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// `selectGitRepository`: a commit or a base of the repository being left means nothing in
+    /// the next one.
+    fn select_git_repository(&mut self, path: Option<String>, cx: &mut Context<Self>) {
+        self.repository_menu.dismiss();
+        if path == self.git_repository(cx).map(|r| r.repository_path) {
+            cx.notify();
+            return;
+        }
+        self.git_repository = path;
+        self.refs = None;
+        self.commits = None;
+        let key = self.context.as_ref().map(|c| c.key.clone()).unwrap_or_default();
+        let remembered = self.bases.get(&key).cloned().flatten();
+        match self.selection() {
+            Selection::Commit { .. } => self.select(Selection::Branch { base: None }, cx),
+            Selection::Branch { .. } if remembered.is_some() => self.select(Selection::Branch { base: None }, cx),
+            _ => self.fetch(cx),
+        }
+    }
+
+    /// `turnDiffSections` of the last turn read, when a tracked repository changed.
+    fn repository_sections(&self) -> Vec<TurnSection> {
+        let root = self
+            .context
+            .as_ref()
+            .map(|c| c.project_name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "Project folder".into());
+        let sections = self.turn_diff.as_ref().map(|d| turn_sections(d, &root)).unwrap_or_default();
+        if sections.iter().any(|s| s.repository_path.is_some()) { sections } else { Vec::new() }
+    }
+
+    /// The section a turn is narrowed to (`diffSelection.repository`).
+    fn section_filter(&self) -> Option<String> {
+        let Selection::Turn { run_id } = self.selection() else { return None };
+        let key = self.context.as_ref().map(|c| c.key.as_str())?;
+        self.turn_repository.get(key).filter(|(run, _)| *run == run_id).map(|(_, section)| section.clone())
+    }
+
+    /// The turn's patch: the shown repository sections named from the thread's folder, else
+    /// its one patch.
+    fn turn_preview(&self, _: &App) -> DiffPreview {
+        let sections = self.repository_sections();
+        let filter = self.section_filter();
+        let shown: Vec<&TurnSection> = match sections.iter().find(|s| Some(&s.key) == filter.as_ref()) {
+            Some(section) => vec![section],
+            None => sections.iter().collect(),
+        };
+        if !shown.is_empty() {
+            return DiffPreview::from_sections(&shown);
+        }
+        let diff = self
+            .turn_diff
+            .as_ref()
+            .and_then(|d| d.get("diff"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let truncated = diff.ends_with(TRUNCATED_MARKER);
+        DiffPreview::from_patch(diff.trim_end_matches(TRUNCATED_MARKER), truncated)
+    }
+
+    /// `selectTurnRepository`.
+    fn select_section(&mut self, section: Option<String>, cx: &mut Context<Self>) {
+        self.section_menu.dismiss();
+        let (Some(key), Selection::Turn { run_id }) = (self.context.as_ref().map(|c| c.key.clone()), self.selection()) else {
+            return;
+        };
+        match section {
+            Some(section) => self.turn_repository.insert(key, (run_id, section)),
+            None => self.turn_repository.remove(&key),
+        };
+        self.preview = Some(Rc::new(self.turn_preview(cx)));
+        self.rebuild(cx);
+    }
+
+    /// A ghost-muted picker of the toolbar and its radio menu.
+    fn picker(
+        &mut self,
+        id: &'static str,
+        label: String,
+        menu: fn(&mut Self) -> &mut MenuState,
+        rows: Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = menu(self).open;
+        let trigger = Self::menu_trigger(id, label, false, open, cx)
+            .min_w(px(56.))
+            .max_w(px(192.))
+            .flex_shrink(1.)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                menu(this).toggle();
+                cx.notify();
+            }));
+        let popup = open.then(|| {
+            let list = super::popup::menu(cx)
+                .id(SharedString::from(format!("{id}-list")))
+                .max_w(px(288.))
+                .max_h(px(320.))
+                .overflow_y_scroll()
+                .children(rows);
+            let view = cx.entity().downgrade();
+            dropdown(SharedString::from(format!("{id}-menu")), 28., false, list, move |_, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    menu(this).dismiss();
+                    cx.notify();
+                });
+            })
+        });
+        div().relative().min_w(px(56.)).flex_shrink(1.).child(trigger).children(popup).into_any_element()
+    }
+
+    /// The Git scopes' repository: the thread's folder, or a tracked repository.
+    fn render_repository_picker(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.selection().is_git() {
+            return None;
+        }
+        let repositories = self.git_repositories(cx);
+        if repositories.is_empty() {
+            return None;
+        }
+        let folder = self
+            .context
+            .as_ref()
+            .map(|c| c.project_name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "Project folder".into());
+        let current = self.git_repository(cx);
+        let mut rows = Vec::new();
+        if self.is_repo(cx) {
+            rows.push(
+                Self::radio("diff-repository-folder", current.is_none(), cx)
+                    .child(div().min_w_0().truncate().child(folder.clone()))
+                    .on_click(cx.listener(|this, _, _, cx| this.select_git_repository(None, cx)))
+                    .into_any_element(),
+            );
+        }
+        for (index, repository) in repositories.into_iter().enumerate() {
+            let path = repository.repository_path.clone();
+            let checked = current.as_ref().is_some_and(|c| c.repository_path == path);
+            rows.push(
+                Self::radio(("diff-repository", index), checked, cx)
+                    .child(div().min_w_0().truncate().child(repository.name))
+                    .on_click(cx.listener(move |this, _, _, cx| this.select_git_repository(Some(path.clone()), cx)))
+                    .into_any_element(),
+            );
+        }
+        let label = current.map_or(folder, |r| r.name);
+        Some(self.picker("diff-repository", label, |this| &mut this.repository_menu, rows, cx))
+    }
+
+    /// A turn's repository sections: all of them, or one.
+    fn render_section_picker(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !matches!(self.selection(), Selection::Turn { .. }) {
+            return None;
+        }
+        let sections = self.repository_sections();
+        if sections.is_empty() {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let filter = self.section_filter();
+        let selected = sections.iter().find(|s| Some(&s.key) == filter.as_ref()).cloned();
+        let mut rows = vec![
+            Self::radio("diff-section-all", selected.is_none(), cx)
+                .child("All repositories")
+                .on_click(cx.listener(|this, _, _, cx| this.select_section(None, cx)))
+                .into_any_element(),
+        ];
+        for (index, section) in sections.into_iter().enumerate() {
+            let key = section.key.clone();
+            let checked = selected.as_ref().is_some_and(|s| s.key == key);
+            let place = (!section.relative_path.is_empty() && section.relative_path != section.name)
+                .then(|| section.relative_path.clone());
+            rows.push(
+                Self::radio(("diff-section", index), checked, cx)
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_3()
+                            .child(div().min_w_0().truncate().child(section.name))
+                            .children(place.map(|place| {
+                                div().ml_auto().min_w_0().truncate().tw_xs().text_color(theme.muted_foreground).child(place)
+                            })),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.select_section(Some(key.clone()), cx)))
+                    .into_any_element(),
+            );
+        }
+        let label = selected.map_or_else(|| "All repositories".to_owned(), |s| s.name);
+        Some(self.picker("diff-section", label, |this| &mut this.section_menu, rows, cx))
+    }
+
+    /// A tool call's recorded content, each part under its label.
+    fn render_recorded_content(&self, content: Vec<(String, String)>, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let wrap = self.wrap(cx);
+        v_flex()
+            .id("diff-recorded-content")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_3()
+            .gap_3()
+            .tw_xs()
+            .child(div().text_color(theme.muted_foreground).child("The provider recorded file content without a diff."))
+            .children(content.into_iter().map(|(label, text)| {
+                v_flex()
+                    .gap_1()
+                    .child(div().text_color(theme.muted_foreground).child(label))
+                    .child(
+                        div()
+                            .font_family(theme.mono_font_family.clone())
+                            .tw_2xs()
+                            .map(|d| if wrap { d } else { d.whitespace_nowrap() })
+                            .child(if text.is_empty() { "Empty content.".to_owned() } else { text }),
+                    )
+            }))
+            .into_any_element()
+    }
+
     fn render_notices(&self, cx: &App) -> Vec<AnyElement> {
         let theme = cx.theme();
         let strip = |text: &'static str| {
@@ -2160,8 +2571,86 @@ impl DiffView {
                 "This preview exceeds the size limit. Changes shown are incomplete."
             }));
         }
+        if let Some((_, recorded)) = &self.tool_call
+            && !preview.files.is_empty()
+            && *recorded > preview.files.len()
+        {
+            let text = format!(
+                "This tool call changed {recorded} files. The recorded patch omits {} of them.",
+                recorded - preview.files.len()
+            );
+            notices.push(
+                div()
+                    .flex_none()
+                    .border_b_1()
+                    .border_color(theme.border.opacity(0.7))
+                    .bg(theme.muted.opacity(0.4))
+                    .px_3()
+                    .py(px(6.))
+                    .tw_2xs()
+                    .text_color(theme.muted_foreground)
+                    .child(text)
+                    .into_any_element(),
+            );
+        }
         notices
     }
+}
+
+/// `openInPreferredEditor`: the last editor picked while it is installed, else the first.
+fn open_in_editor(stores: &Stores, path: &str, cx: &mut App) {
+    let available: Vec<String> = stores
+        .config
+        .read(cx)
+        .config
+        .raw
+        .get("availableEditors")
+        .and_then(Value::as_array)
+        .map(|e| e.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+        .unwrap_or_default();
+    let last = stores.prefs.read(cx).prefs.last_editor.clone();
+    if let Some(editor) = super::details::preferred_editor(last.as_deref(), &available) {
+        stores.client.call("shell.openInEditor", json!({"cwd": path, "editor": editor}));
+    }
+}
+
+/// The Diff panel's pending `selectToolCall`, by panel key.
+#[derive(Default)]
+pub(crate) struct DiffRequest(Option<(String, Selection)>);
+
+impl Global for DiffRequest {}
+
+/// `turnItemDetailRevision`: a running item keeps one key, so it is read once while it streams.
+pub(crate) fn tool_call_revision(item: &crate::model::thread::TurnItem) -> String {
+    match item.status.as_str() {
+        "idle" | "pending" | "running" | "waiting" => "live".to_owned(),
+        _ => item.raw.get("updatedAt").and_then(Value::as_str).unwrap_or_default().to_owned(),
+    }
+}
+
+/// `onOpenToolDiff`: the Diff panel opens on one tool call's change.
+pub fn open_tool_call(stores: &Stores, item: &crate::model::thread::TurnItem, thread_id: &str, cx: &mut App) {
+    let Some(key) = super::right_panel::panel_key(stores, cx) else {
+        return;
+    };
+    let selection = Selection::ToolCall {
+        thread_id: item.source_thread.clone().unwrap_or_else(|| thread_id.to_owned()),
+        item_id: item.id.clone(),
+        revision: tool_call_revision(item),
+    };
+    cx.set_global(DiffRequest(Some((key, selection))));
+    super::right_panel::open_diff(stores, cx);
+}
+
+/// `--diffs-modified-base`, which selected lines mix toward.
+pub(crate) fn modified_base(cx: &App) -> Hsla {
+    rgb(if cx.theme().is_dark() { 0x69b1ff } else { 0x009fff }).into()
+}
+
+/// A selected diff line (`StyledDiffCodeView`'s `[data-selected-line]`): the code background
+/// with 6% of the modified blue, in both themes.
+pub(crate) fn selection_tint(cx: &App) -> Hsla {
+    cx.theme().background.blend(modified_base(cx).opacity(0.06))
 }
 
 /// `ui/switch.tsx` at `--thumb-size: 12px`.
@@ -2227,6 +2716,14 @@ impl Render for DiffView {
             let latest = turns[0].run_id.clone();
             self.select(Selection::Turn { run_id: latest }, cx);
         }
+        // A plain folder holding tracked repositories lands on its latest turn every way in.
+        if self.selection().is_git()
+            && self.turn_diffs_only(cx)
+            && let Some(latest) = turns.first()
+        {
+            self.select(Selection::Turn { run_id: latest.run_id.clone() }, cx);
+        }
+        self.load_reached(cx);
         let selection = self.selection();
         let is_repo = self.is_repo(cx);
         let width = super::right_panel::inline_width(&self.stores, window, cx).max(360.);
@@ -2244,6 +2741,13 @@ impl Render for DiffView {
                 .into_any_element()
         };
         let no_folder = self.context.as_ref().is_none_or(|c| c.cwd.is_none());
+        let tool_call = matches!(selection, Selection::ToolCall { .. });
+        // `The provider recorded file content without a diff.`
+        let recorded_content = self
+            .tool_call
+            .as_ref()
+            .filter(|(content, _)| !content.is_empty() && self.preview.as_ref().is_some_and(|p| p.files.is_empty()))
+            .map(|(content, _)| content.clone());
         let shown = self.shown_files();
         let test_count = self
             .preview
@@ -2251,10 +2755,12 @@ impl Render for DiffView {
             .map_or(0, |p| p.files.iter().filter(|f| is_test_file(&f.path)).count());
         let body: AnyElement = if no_folder {
             message("Select a thread to inspect turn diffs.".into())
-        } else if !is_repo && turns.is_empty() {
+        } else if !is_repo && self.git_repositories(cx).is_empty() && !self.has_repository_changes(cx) && !tool_call {
             message("Turn diffs are unavailable because this project is not a git repository.".into())
-        } else if !selection.is_git() && turns.is_empty() {
+        } else if matches!(selection, Selection::Turn { .. }) && turns.is_empty() {
             message("No completed turns yet.".into())
+        } else if let Some(content) = recorded_content {
+            self.render_recorded_content(content, cx)
         } else if self.preview.is_none() {
             match (&self.error, self.loading) {
                 (Some(error), false) => div()
@@ -2269,6 +2775,7 @@ impl Render for DiffView {
                     .into_any_element(),
                 _ => message(
                     match &selection {
+                        Selection::ToolCall { .. } => "Loading tool call diff...",
                         Selection::Turn { .. } => "Loading checkpoint diff...",
                         Selection::Unstaged => "Loading uncommitted changes...",
                         Selection::Commit { .. } => "Loading commit...",
@@ -2329,11 +2836,28 @@ impl Render for DiffView {
                     let _ = view.update(cx, |this, cx| this.retry(path, cx));
                 })
             };
-            // `openDiffFilePrimaryAction`: a turn's or the branch's file opens in the Files tab.
+            // `openDiffFilePrimaryAction`: a turn's or the branch's file opens in the Files tab; a
+            // tracked repository's outside the thread's folder opens in the editor
+            // (`repositoryFileTarget`).
             let open: Toggle = {
                 let stores = self.stores.clone();
+                let git_repository = self.git_repository(cx).filter(|_| self.selection().is_git());
+                let sections = self.repository_sections();
+                let thread_cwd = self.context.as_ref().and_then(|c| c.cwd.clone());
                 Rc::new(move |path: &str, cx: &mut App| {
-                    super::right_panel::open_file(&stores, path, cx);
+                    let outside = match &git_repository {
+                        Some(repository) => Some(format!("{}/{path}", repository.cwd.trim_end_matches('/'))),
+                        None => section_for_path(&sections, path)
+                            .filter(|(section, _)| section.relative_path == ".." || section.relative_path.starts_with("../"))
+                            .and_then(|(section, inner)| {
+                                let cwd = thread_cwd.as_deref()?;
+                                Some(format!("{}/{}/{inner}", cwd.trim_end_matches('/'), section.relative_path))
+                            }),
+                    };
+                    match outside {
+                        Some(absolute) => open_in_editor(&stores, &absolute, cx),
+                        None => super::right_panel::open_file(&stores, path, cx),
+                    }
                 })
             };
             let list = list(self.list.clone(), move |index, _, cx| {

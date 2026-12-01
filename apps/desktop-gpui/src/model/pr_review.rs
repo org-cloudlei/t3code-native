@@ -300,6 +300,105 @@ fn same_login(one: Option<&str>, other: Option<&str>) -> bool {
 }
 
 /// `canEditPullRequestChangeRequest`.
+/// `PickableEnvironment`: an environment with a copy of the pull request's repository, which
+/// can check it out and start threads on it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pickable {
+    pub env: crate::environment::EnvId,
+    pub project_id: String,
+    pub workspace_root: String,
+    pub label: String,
+    pub machine: &'static str,
+}
+
+fn repository_key(project: &super::shell::Project) -> Option<String> {
+    project
+        .repository_identity
+        .as_ref()?
+        .get("canonicalKey")?
+        .as_str()
+        .map(str::to_lowercase)
+        .filter(|key| !key.is_empty())
+}
+
+/// `resolvePickableEnvironments`: the pull request's own environment first, then each other
+/// one holding a project of the same repository; nothing when no other one does.
+pub fn pickable_environments(
+    current: (&crate::environment::EnvId, &str),
+    projects: &[super::shell::Project],
+    environments: &[(crate::environment::EnvId, String, &'static str)],
+) -> Vec<Pickable> {
+    let (env, project_id) = current;
+    let Some(own) = projects.iter().find(|p| &p.environment_id == env && p.id == project_id) else { return Vec::new() };
+    let Some(key) = repository_key(own) else { return Vec::new() };
+    let Some((_, own_label, own_machine)) = environments.iter().find(|(id, _, _)| id == env) else { return Vec::new() };
+    let others: Vec<Pickable> = environments
+        .iter()
+        .filter(|(id, _, _)| id != env)
+        .filter_map(|(id, label, machine)| {
+            let copy = projects.iter().find(|p| &p.environment_id == id && repository_key(p).as_deref() == Some(key.as_str()))?;
+            Some(Pickable {
+                env: id.clone(),
+                project_id: copy.id.clone(),
+                workspace_root: copy.workspace_root.clone(),
+                label: label.clone(),
+                machine,
+            })
+        })
+        .collect();
+    if others.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec![Pickable {
+        env: env.clone(),
+        project_id: own.id.clone(),
+        workspace_root: own.workspace_root.clone(),
+        label: own_label.clone(),
+        machine: own_machine,
+    }];
+    out.extend(others);
+    out
+}
+
+/// `DescriptionDraft`: a description written from this client, shown in place of the host's
+/// copy until the first host reading after its saves.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DescriptionDraft {
+    pub key: String,
+    pub observed_at: Option<f64>,
+    /// `None` once the last save failed: until a host reading, nobody knows which saves landed.
+    pub body: Option<String>,
+    /// Saves still running; the host applies them in order, so the last one is `body`.
+    pub saves: usize,
+}
+
+/// `descriptionDraftInForce` (`maintainerEditsChoiceInForce`).
+pub fn description_draft_in_force(draft: Option<DescriptionDraft>, key: &str, observed_at: Option<f64>) -> Option<DescriptionDraft> {
+    let draft = draft.filter(|d| d.key == key)?;
+    if draft.saves > 0 {
+        return Some(DescriptionDraft { observed_at, ..draft });
+    }
+    (observed_at.is_some() && draft.observed_at == observed_at).then_some(draft)
+}
+
+/// `startDescriptionSave`.
+pub fn start_description_save(draft: Option<&DescriptionDraft>, key: &str, observed_at: Option<f64>, body: String) -> DescriptionDraft {
+    let saves = draft.filter(|d| d.key == key).map_or(0, |d| d.saves);
+    DescriptionDraft { key: key.to_owned(), observed_at, body: Some(body), saves: saves + 1 }
+}
+
+/// `settleDescriptionSave`: each save writes the whole body, so a failure only loses it when no
+/// later save is running.
+pub fn settle_description_save(draft: Option<DescriptionDraft>, key: &str, saved: bool) -> Option<DescriptionDraft> {
+    match draft {
+        Some(draft) if draft.key == key && draft.saves > 0 => {
+            let saves = draft.saves - 1;
+            Some(DescriptionDraft { body: if saved || saves > 0 { draft.body } else { None }, saves, ..draft })
+        }
+        other => other,
+    }
+}
+
 pub fn can_edit_change_request(detail: &Detail) -> bool {
     if !detail.capabilities.edit.as_ref().is_some_and(|e| e.change_request) {
         return false;
@@ -589,6 +688,76 @@ pub fn code_rows(lines: &[DiffLine], paths: &[String], split: bool) -> Vec<CodeR
     }
     flush(&mut out, &mut removed, &mut added);
     out
+}
+
+/// Which half of a Code tab row a press was on; a unified row answers on the new side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RowSide {
+    Left,
+    Right,
+}
+
+/// A Code tab line: its row and the half pressed.
+pub type RowPoint = (usize, RowSide);
+
+impl CodeRow {
+    /// The line a press on `side` answers to; a one-sided row answers on either.
+    pub fn meta_on(&self, side: RowSide) -> Option<&LineMeta> {
+        match side {
+            RowSide::Left => self.left.as_ref().or(self.right.as_ref()),
+            RowSide::Right => self.right.as_ref().or(self.left.as_ref()),
+        }
+    }
+}
+
+/// `resolveDiffReviewPosition`: a context line pressed on the old side answers on the left.
+fn position_on(meta: &LineMeta, side: RowSide) -> Option<Value> {
+    let mut position = meta.position()?;
+    if meta.kind == LineKind::Context && side == RowSide::Left {
+        position["side"] = json!("left");
+    }
+    Some(position)
+}
+
+fn hunk_of(rows: &[CodeRow], index: usize) -> Option<usize> {
+    let at = rows
+        .get(..=index)?
+        .iter()
+        .rposition(|r| matches!(r.line, DiffLine::Hunk(_) | DiffLine::File { .. }))?;
+    matches!(rows[at].line, DiffLine::Hunk(_)).then_some(at)
+}
+
+/// Where a comment on selected lines is anchored (`resolveDiffReviewAnchor`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RangeAnchor {
+    pub meta: LineMeta,
+    pub position: Value,
+    pub start_position: Option<Value>,
+}
+
+/// `resolveDiffReviewAnchor` over the Code tab's rows: the comment sits on the line the
+/// selection ended on, and on a host with ranged comments a selection inside one hunk keeps its
+/// first line, in diff order, as `startPosition`, since hosts refuse ranges across hunks.
+pub fn range_anchor(rows: &[CodeRow], start: RowPoint, end: RowPoint, ranged: bool) -> Option<RangeAnchor> {
+    let line = |(row, side): RowPoint| {
+        let meta = rows.get(row)?.meta_on(side)?;
+        Some((meta.clone(), position_on(meta, side)?))
+    };
+    let (meta, position) = line(end)?;
+    let single = RangeAnchor { meta, position, start_position: None };
+    let Some((first_meta, first)) = line(start).filter(|_| ranged) else { return Some(single) };
+    let (low, high) = (start.0.min(end.0), start.0.max(end.0));
+    if low == high || first_meta.path != single.meta.path {
+        return Some(single);
+    }
+    match hunk_of(rows, high) {
+        Some(hunk) if hunk_of(rows, low) == Some(hunk) => Some(if start.0 < end.0 {
+            RangeAnchor { start_position: Some(first), ..single }
+        } else {
+            RangeAnchor { meta: first_meta, position: first, start_position: Some(single.position) }
+        }),
+        _ => Some(single),
+    }
 }
 
 // Header state.
@@ -1542,6 +1711,91 @@ mod tests {
         assert_eq!(split[3].line, DiffLine::Pair { old: Some("b".into()), new: Some("c".into()), context: false });
         assert_eq!(split[3].anchors(), [("src/x.rs".to_owned(), 11, "left"), ("src/x.rs".to_owned(), 11, "right")]);
         assert_eq!(position_anchor(&json!({"kind": "deleted", "oldLine": 4})), Some((4, "left")));
+    }
+
+    #[test]
+    fn environments_with_a_copy_of_the_repository_can_act() {
+        use crate::environment::EnvId;
+        let project = |env: &str, id: &str, key: Option<&str>, root: &str| {
+            let mut project: crate::model::shell::Project = serde_json::from_value(json!({
+                "id": id, "title": id, "workspaceRoot": root,
+                "repositoryIdentity": key.map(|k| json!({"canonicalKey": k})),
+            }))
+            .unwrap();
+            project.environment_id = EnvId::new(env);
+            project
+        };
+        let projects = vec![
+            project("primary", "p1", Some("github.com/Org/App"), "/w/app"),
+            project("laptop", "q1", Some("github.com/org/app"), "/home/me/app"),
+            project("laptop", "q2", Some("github.com/org/other"), "/home/me/other"),
+            project("server", "r1", None, "/srv/app"),
+        ];
+        let environments = vec![
+            (EnvId::primary(), "This Mac".to_owned(), "desktop"),
+            (EnvId::new("laptop"), "Laptop".to_owned(), "laptop"),
+            (EnvId::new("server"), "Server".to_owned(), "server"),
+        ];
+        let picked = pickable_environments((&EnvId::primary(), "p1"), &projects, &environments);
+        let rows: Vec<(&str, &str, &str)> =
+            picked.iter().map(|p| (p.label.as_str(), p.project_id.as_str(), p.workspace_root.as_str())).collect();
+        assert_eq!(rows, [("This Mac", "p1", "/w/app"), ("Laptop", "q1", "/home/me/app")]);
+        // Alone with its repository, or without one, there is nothing to pick.
+        assert!(pickable_environments((&EnvId::new("laptop"), "q2"), &projects, &environments).is_empty());
+        assert!(pickable_environments((&EnvId::new("server"), "r1"), &projects, &environments).is_empty());
+    }
+
+    #[test]
+    fn a_description_draft_lasts_until_the_host_reads_after_its_saves() {
+        let first = start_description_save(None, "pr", Some(1.), "a".into());
+        let second = start_description_save(Some(&first), "pr", Some(1.), "b".into());
+        assert_eq!((second.saves, second.body.as_deref()), (2, Some("b")));
+        // A failure with a later save running keeps the body; the last one's failure drops it.
+        let settled = settle_description_save(Some(second), "pr", false).unwrap();
+        assert_eq!((settled.saves, settled.body.as_deref()), (1, Some("b")));
+        let failed = settle_description_save(Some(settled.clone()), "pr", false).unwrap();
+        assert_eq!(failed.body, None);
+        let saved = settle_description_save(Some(settled), "pr", true).unwrap();
+        assert_eq!((saved.saves, saved.body.as_deref()), (0, Some("b")));
+        // In force while the reading it started from is the latest, gone after a newer one.
+        assert!(description_draft_in_force(Some(saved.clone()), "pr", Some(1.)).is_some());
+        assert!(description_draft_in_force(Some(saved.clone()), "pr", Some(2.)).is_none());
+        assert!(description_draft_in_force(Some(saved), "other", Some(1.)).is_none());
+        let running = start_description_save(None, "pr", Some(1.), "c".into());
+        assert_eq!(description_draft_in_force(Some(running), "pr", Some(2.)).unwrap().observed_at, Some(2.));
+    }
+
+    #[test]
+    fn a_range_keeps_its_first_line_only_on_a_ranged_host_within_one_hunk() {
+        let lines = vec![
+            DiffLine::File { index: 0, expanded: true },
+            DiffLine::Hunk("@@ -1,3 +1,4 @@".into()),
+            DiffLine::Context("one".into()),
+            DiffLine::Added("two".into()),
+            DiffLine::Context("three".into()),
+            DiffLine::Context("four".into()),
+            DiffLine::Hunk("@@ -20,2 +21,3 @@".into()),
+            DiffLine::Context("twenty".into()),
+            DiffLine::Added("twenty-one".into()),
+            DiffLine::Context("twenty-two".into()),
+        ];
+        let rows = code_rows(&lines, &["src/app.ts".into()], false);
+        let right = |row| (row, RowSide::Right);
+        let context = |old: u64, new: u64| json!({"kind": "context", "oldLine": old, "newLine": new, "side": "right"});
+        // Dragged upward from `three` to `one`.
+        let upward = range_anchor(&rows, right(4), right(2), false).unwrap();
+        assert_eq!((upward.position, upward.start_position), (context(1, 1), None));
+        let ranged = range_anchor(&rows, right(4), right(2), true).unwrap();
+        assert_eq!((ranged.position, ranged.start_position), (context(2, 3), Some(context(1, 1))));
+        assert_eq!(ranged.meta.new, Some(3));
+        // Across hunks the comment sits on the line the selection ended on.
+        let across = range_anchor(&rows, right(3), right(8), true).unwrap();
+        assert_eq!((across.position, across.start_position), (json!({"kind": "added", "newLine": 22}), None));
+        // A context line pressed on the old side answers on the left.
+        let split = code_rows(&lines, &["src/app.ts".into()], true);
+        let left = range_anchor(&split, (2, RowSide::Left), (2, RowSide::Left), true).unwrap();
+        assert_eq!(left.position, json!({"kind": "context", "oldLine": 1, "newLine": 1, "side": "left"}));
+        assert!(range_anchor(&rows, right(1), right(1), true).is_none());
     }
 
     #[test]

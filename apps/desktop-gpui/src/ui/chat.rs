@@ -1076,7 +1076,9 @@ impl ChatView {
             let room = self.lane_width.get() - px(if nested { 28. } else { 0. }) - px(34.);
             label > room
         };
-        let expandable = if notice { cut_off } else { entry.detail.is_some() };
+        // `V2ItemInspector`: a file change opens its diff from its details.
+        let file_change = turn.filter(|t| t.kind == "file_change").cloned();
+        let expandable = if notice { cut_off } else { entry.detail.is_some() || file_change.is_some() };
         let label_color = notice_color.unwrap_or(if kind == "reasoning" || kind == "todo_list" {
             theme.foreground.opacity(0.8)
         } else {
@@ -1159,7 +1161,22 @@ impl ChatView {
                 .child(detail)
         });
         let _ = nested;
-        v_flex().child(line).children(body).into_any_element()
+        let open_diff = file_change.filter(|_| expanded).map(|item| {
+            let stores = self.stores.clone();
+            let thread_id = self.thread.read(cx).thread_id.clone().unwrap_or_default();
+            h_flex().ml(px(28.)).mb_1().child(
+                crate::ui::pull_request::parts::xs_button(
+                    SharedString::from(format!("entry-open-diff-{}", entry.item)),
+                    None,
+                    "Open diff",
+                    crate::ui::dialog::Variant::Outline,
+                    true,
+                    cx,
+                )
+                .on_click(move |_, _, cx| crate::ui::diff::open_tool_call(&stores, &item, &thread_id, cx)),
+            )
+        });
+        v_flex().child(line).children(body).children(open_diff).into_any_element()
     }
 
     fn render_row(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

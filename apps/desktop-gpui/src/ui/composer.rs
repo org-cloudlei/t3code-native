@@ -11,6 +11,7 @@ mod citation;
 mod pull_requests;
 mod reply;
 mod resume;
+mod review;
 mod search;
 mod subagent_bar;
 pub(crate) mod stash;

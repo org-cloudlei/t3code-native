@@ -355,9 +355,17 @@ impl PullRequestDetailView {
             .child(Self::meta_row(Lucide::Users, "Reviewers", reviewer_value, cx))
             .children(labels_row);
 
-        let description = self.description_saving.clone().unwrap_or_else(|| detail.body.clone());
+        self.description_draft =
+            crate::model::pr_review::description_draft_in_force(self.description_draft.take(), &detail.url, detail.observed_at);
+        let description = self.shown_description(detail);
         let description_id = format!("pr-body:{}", detail.url);
         let can_edit_description = crate::model::pr_review::can_edit_change_request(detail);
+        let on_task: Option<crate::ui::markdown::TaskHandler> = can_edit_description.then(|| {
+            let view = cx.entity().downgrade();
+            std::rc::Rc::new(move |marker: usize, checked: bool, _: &mut Window, cx: &mut App| {
+                let _ = view.update(cx, |this, cx| this.toggle_task(marker, checked, cx));
+            }) as crate::ui::markdown::TaskHandler
+        });
         let editor = self.description_editor.as_ref().map(|(e, _)| e.clone());
         let description_body = self.is_open("description").then(|| match editor {
             Some(editor) => div().w_full().child(editor).into_any_element(),
@@ -373,7 +381,13 @@ impl PullRequestDetailView {
                     .group("pr-description")
                     .items_start()
                     .gap_1()
-                    .child(div().min_w_0().flex_1().tw_sm().child(crate::ui::markdown::markdown(description_id, &text)))
+                    .child(div().min_w_0().flex_1().tw_sm().child({
+                        let markdown = crate::ui::markdown::markdown(description_id, &text);
+                        match on_task.clone() {
+                            Some(on_task) => markdown.on_task(on_task),
+                            None => markdown,
+                        }
+                    }))
                     .when(can_edit_description, |d| {
                         d.child(
                             super::editing::edit_button("pr-description-edit", "pr-description", "Edit description", cx)
