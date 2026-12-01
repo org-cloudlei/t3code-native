@@ -299,7 +299,7 @@ pub fn joined_toggles(
 
 /// A label and description beside a switch (`flex items-center justify-between gap-4`).
 pub fn switch_row(
-    title: &'static str,
+    title: impl Into<SharedString>,
     description: impl Into<SharedString>,
     control: impl IntoElement,
     cx: &App,

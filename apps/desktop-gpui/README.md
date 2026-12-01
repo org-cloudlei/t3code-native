@@ -96,7 +96,8 @@ manifest) and an empty `stitched_shaders.metal` in gpui-pre-apple's `OUT_DIR`.
   source licenses), the server's keybindings (custom bindings, `when`
   clauses, recording them, every shortcut label), light and dark themes, the theme editor,
   fonts, the Appearance options (interface size as a page zoom, contrast, chat width and the
-  rest), custom theme CSS (the custom properties it sets), the toast stack, and thread
+  rest), custom theme CSS (the custom properties it sets), the web's 11 languages (its own gt
+  catalogs, looked up by gt's message hashes, with CLDR plurals), the toast stack, and thread
   notifications (sounds, in-app toasts, system notifications in the background, the dock,
   launcher or taskbar badge).
 
@@ -114,7 +115,8 @@ manifest) and an empty `stitched_shaders.metal` in gpui-pre-apple's `OUT_DIR`.
   API keys; switching the update track only saves it (the native app has no updater yet).
 - **Files:** an EPUB's own styles, fonts and media, Excel cell selection, PowerPoint notes, links
   inside Office files, PDF text selection.
-- **Everything else:** auto-update and installers, and translations.
+- **Everything else:** auto-update and installers; dates, times and language names are still
+  written the English way instead of in the system locale's format.
 
 ## Performance
 

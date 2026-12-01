@@ -2,6 +2,8 @@
 //! `AboutVersionTitle.tsx`, `MobileAppSettingsRow.tsx`): this app's version and updates, the
 //! mobile apps, the Welcome page, and the legal notices.
 
+use crate::i18n::t;
+use crate::ui::settings::kit::jsx;
 use super::SettingsView;
 use super::kit;
 use super::panes::{pretty, sm_outline};
@@ -40,7 +42,7 @@ impl SettingsView {
         let theme = cx.theme().clone();
         let version = env!("T3_APP_VERSION");
         let (muted, foreground) = (theme.muted_foreground, theme.foreground);
-        let title = h_flex().items_baseline().gap_2().child("Version").child(
+        let title = h_flex().items_baseline().gap_2().child(t("Version")).child(
             div()
                 .id("about-copy-version")
                 .font_family(theme.mono_font_family.clone())
@@ -49,14 +51,14 @@ impl SettingsView {
                 .text_color(muted)
                 .cursor_pointer()
                 .hover(move |s| s.text_color(foreground).underline())
-                .tooltip(tip("Copy version"))
+                .tooltip(tip(jsx("Copy version")))
                 .on_click(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(version.to_owned()));
                 })
                 .child(version),
         );
-        let check = sm_outline("about-check-updates", "Check for Updates", false, cx)
-            .tooltip(tip("Up to date"));
+        let check = sm_outline("about-check-updates", t("Check for Updates"), false, cx)
+            .tooltip(tip(t("Up to date")));
         let track = self.render_update_track_row(cx);
         let mobile = h_flex()
             .gap_2()
@@ -75,7 +77,8 @@ impl SettingsView {
                         .mx(px(-2.))
                         .text_color(theme.muted_foreground),
                 )
-                .child(tracked(*label, 0.));
+                // `stores`: only "iPhone and iPad" is a message; "Android" is a name.
+                .child(tracked(if *label == "Android" { (*label).to_owned() } else { t(label) }, 0.));
                 let (store, url) = (*store, *url);
                 Popover::new(SharedString::from(format!("mobile-app-popover-{store}")))
                     .anchor(Anchor::TopRight)
@@ -97,7 +100,7 @@ impl SettingsView {
                                     div()
                                         .tw_xs()
                                         .text_color(theme.muted_foreground)
-                                        .child("Scan with your phone camera."),
+                                        .child(jsx("Scan with your phone camera.")),
                                 )
                                 .child(
                                     div()
@@ -109,7 +112,7 @@ impl SettingsView {
                                 .child(
                                     sm_outline(
                                         SharedString::from(format!("open-store-{store}")),
-                                        format!("Open {store}"),
+                                        crate::i18n::t_text("Open {1}", &[store], None),
                                         true,
                                         cx,
                                     )
@@ -118,13 +121,13 @@ impl SettingsView {
                         )
                     })
             }));
-        let privacy = sm_outline("about-privacy-policy", "View policy", true, cx)
+        let privacy = sm_outline("about-privacy-policy", jsx("View policy"), true, cx)
             .on_click(|_, _, cx| cx.open_url(PRIVACY_POLICY_URL));
-        let licenses = sm_outline("about-licenses", "View licenses", true, cx).on_click(
+        let licenses = sm_outline("about-licenses", jsx("View licenses"), true, cx).on_click(
             cx.listener(|this, _, window, cx| this.select(super::Pane::Licenses, window, cx)),
         );
         let stores = self.stores.clone();
-        let welcome = sm_outline("about-welcome", "Open", true, cx).on_click(move |_, _, cx| {
+        let welcome = sm_outline("about-welcome", jsx("Open"), true, cx).on_click(move |_, _, cx| {
             stores.navigate(
                 crate::state::Route::Page(crate::state::Page::Welcome {
                     review_projects: false,
@@ -132,36 +135,36 @@ impl SettingsView {
                 cx,
             )
         });
-        let mut app = kit::section("App").child(
+        let mut app = kit::section(t("App")).child(
             kit::row("app-version", title)
                 .desc(pretty(NO_FEED))
                 .control(check),
         );
         app = app.child(track).child(
-            kit::row("mobile-app", "Mobile app")
-                .desc(pretty("Connect to your server from your phone or tablet."))
+            kit::row("mobile-app", t("Mobile app"))
+                .desc(pretty(t("Connect to your server from your phone or tablet.")))
                 .control(mobile),
         );
         if !self.stores.config.read(cx).config.raw.is_null() {
             app = app.child(
-                kit::row("welcome-page", "Welcome page")
+                kit::row("welcome-page", t("Welcome page"))
                     .desc(pretty(
-                        "See your agents, import projects, and set up your phone.",
+                        t("See your agents, import projects, and set up your phone."),
                     ))
                     .control(welcome),
             );
         }
         vec![
             app.into_any_element(),
-            kit::section("Legal")
+            kit::section(t("Legal"))
                 .child(
-                    kit::row("privacy-policy", "Privacy policy")
-                        .desc(pretty("How we handle your data, including the pseudonymous product usage data T3 Code collects."))
+                    kit::row("privacy-policy", t("Privacy policy"))
+                        .desc(pretty(t("How we handle your data, including the pseudonymous product usage data T3 Code collects.")))
                         .control(privacy),
                 )
                 .child(
-                    kit::row("open-source-licenses", "Open source licenses")
-                        .desc(pretty("Notices for dependencies, assets, and optional tools used by T3 Code."))
+                    kit::row("open-source-licenses", t("Open source licenses"))
+                        .desc(pretty(t("Notices for dependencies, assets, and optional tools used by T3 Code.")))
                         .control(licenses),
                 )
                 .into_any_element(),

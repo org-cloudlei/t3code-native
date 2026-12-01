@@ -2,6 +2,7 @@
 //! (`scheduled-task-webhook`, `scheduled-task-time-zone`, `scheduled-task-worktree`,
 //! `webhook-address`): the editor's draft, how it becomes a schedule, and the labels rows show.
 
+use crate::i18n::{t, t_ctx, t_with};
 use crate::model::str_field;
 use jiff::Timestamp;
 use jiff::civil::DateTime;
@@ -211,7 +212,7 @@ fn valid_filter_path(path: &str) -> bool {
 /// `parseWebhookFilterDrafts`: each row checked as the server's schema would.
 pub fn parse_filters(drafts: &[FilterDraft]) -> Result<Vec<Value>, String> {
     if drafts.len() > MAX_FILTERS {
-        return Err(format!("Use at most {MAX_FILTERS} filters."));
+        return Err(t_with("Use at most {max} filters.", &[("max", &MAX_FILTERS.to_string())]));
     }
     drafts
         .iter()
@@ -222,8 +223,9 @@ pub fn parse_filters(drafts: &[FilterDraft]) -> Result<Vec<Value>, String> {
             let path_ok = !path.is_empty() && valid_filter_path(path);
             match draft.op {
                 FilterOp::Exists if path_ok => Ok(json!({"path": path, "op": "exists"})),
-                FilterOp::Exists => Err(format!(
-                    "Filter {number} needs a path under body, headers or query."
+                FilterOp::Exists => Err(t_with(
+                    "Filter {number} needs a path under body, headers or query.",
+                    &[("number", &number.to_string())],
                 )),
                 FilterOp::In => {
                     let values: Vec<&str> = draft
@@ -235,14 +237,16 @@ pub fn parse_filters(drafts: &[FilterDraft]) -> Result<Vec<Value>, String> {
                     if path_ok && !values.is_empty() {
                         Ok(json!({"path": path, "op": "in", "value": values}))
                     } else {
-                        Err(format!(
-                            "Filter {number} needs a path under body, headers or query, and at least one value."
+                        Err(t_with(
+                            "Filter {number} needs a path under body, headers or query, and at least one value.",
+                            &[("number", &number.to_string())],
                         ))
                     }
                 }
                 op if path_ok => Ok(json!({"path": path, "op": op.as_str(), "value": draft.value})),
-                _ => Err(format!(
-                    "Filter {number} needs a path under body, headers or query, and a value."
+                _ => Err(t_with(
+                    "Filter {number} needs a path under body, headers or query, and a value.",
+                    &[("number", &number.to_string())],
                 )),
             }
         })
@@ -565,7 +569,7 @@ pub type Problem = (String, String);
 
 /// `scheduleDraftErrors`.
 pub fn schedule_errors(draft: &Draft, tz: &TimeZone) -> Vec<Problem> {
-    let invalid_run_time = |description: &str| vec![("Invalid run time".into(), description.into())];
+    let invalid_run_time = |description: &str| vec![(t("Invalid run time"), t(description))];
     match draft.schedule_mode {
         ScheduleMode::Once => match from_datetime_local(&draft.run_at, tz) {
             None => invalid_run_time("Pick a date and time."),
@@ -579,9 +583,10 @@ pub fn schedule_errors(draft: &Draft, tz: &TimeZone) -> Vec<Problem> {
         ScheduleMode::Webhook => {
             if parse_max_delivery_age(&draft.max_delivery_age_minutes).is_err() {
                 return vec![(
-                    "Invalid age limit".into(),
-                    format!(
-                        "Enter whole minutes from 1 to {MAX_DELIVERY_AGE_MINUTES}, or leave it blank."
+                    t("Invalid age limit"),
+                    t_with(
+                        "Enter whole minutes from 1 to {max}, or leave it blank.",
+                        &[("max", &crate::i18n::number(MAX_DELIVERY_AGE_MINUTES))],
                     ),
                 )];
             }
@@ -598,15 +603,15 @@ pub fn schedule_errors(draft: &Draft, tz: &TimeZone) -> Vec<Problem> {
             ] {
                 let value = value.trim();
                 if !value.is_empty() && !is_dedupe_template(value) {
-                    errors.push(("Invalid webhook settings".into(), description.into()));
+                    errors.push((t("Invalid webhook settings"), t(description)));
                 }
             }
             let window = draft.coalesce_window_seconds.trim();
             let seconds = js_number(window);
             if !window.is_empty() && (seconds.fract() != 0. || !(10. ..=3600.).contains(&seconds)) {
                 errors.push((
-                    "Invalid webhook settings".into(),
-                    "Coalesce window must be whole seconds from 10 to 3600.".into(),
+                    t("Invalid webhook settings"),
+                    t("Coalesce window must be whole seconds from 10 to 3600."),
                 ));
             }
             errors
@@ -932,18 +937,18 @@ pub fn schedule_label(
     tz: &TimeZone,
 ) -> String {
     match str_field(schedule, "type") {
-        Some("webhook") => "On webhook".into(),
-        Some("once") => format!(
-            "Once, {}",
-            format_date_time(str_field(schedule, "runAt").unwrap_or_default(), hour12, tz)
+        Some("webhook") => t("On webhook"),
+        Some("once") => t_with(
+            "Once, {time}",
+            &[("time", &format_date_time(str_field(schedule, "runAt").unwrap_or_default(), hour12, tz))],
         ),
         Some("interval") => {
             let ms = schedule.get("everyMs").and_then(Value::as_f64).unwrap_or(0.);
             let minutes = ms / 60_000.;
             if minutes.fract() == 0. {
-                format!("Every {} min", js_number_text(minutes))
+                t_with("Every {minutes} min", &[("minutes", &crate::i18n::number(js_number_text(minutes)))])
             } else {
-                format!("Every {} sec", (ms / 1000.).round())
+                t_with("Every {seconds} sec", &[("seconds", &crate::i18n::number((ms / 1000.).round()))])
             }
         }
         _ => {
@@ -953,17 +958,23 @@ pub fn schedule_label(
                 .map(|d| d.iter().filter_map(Value::as_u64).filter(|d| *d <= 6).collect())
                 .unwrap_or_default();
             let time = format_time_of_day(str_field(schedule, "timeOfDay").unwrap_or_default(), hour12);
-            let at = match time_zone_label(time_zone, run_at) {
-                Some(zone) => format!("{time} {zone}"),
-                None => time,
-            };
-            if days.is_empty() || days.len() == 7 {
-                format!("Daily at {at}")
+            let zone = time_zone_label(time_zone, run_at);
+            let (source, args): (&str, Vec<(&str, String)>) = if days.is_empty() || days.len() == 7 {
+                ("Daily at {time}", vec![])
             } else if days.len() == 5 && days.iter().all(|d| (1..=5).contains(d)) {
-                format!("Weekdays at {at}")
+                ("Weekdays at {time}", vec![])
             } else {
                 let names: Vec<&str> = days.iter().map(|d| WEEKDAY_NAMES[*d as usize]).collect();
-                format!("{} at {at}", names.join(", "))
+                ("{days} at {time}", vec![("days", names.join(", "))])
+            };
+            let mut args: Vec<(&str, &str)> = args.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            args.push(("time", &time));
+            match &zone {
+                Some(zone) => {
+                    args.push(("zone", zone));
+                    t_with(&format!("{} {{zone}}", source), &args)
+                }
+                None => t_with(source, &args),
             }
         }
     }
@@ -972,44 +983,44 @@ pub fn schedule_label(
 /// `relativeLabel`: upcoming runs read "in 5m"; past ones as the timeline does.
 pub fn relative_label(value: Option<&str>, now: Timestamp) -> String {
     let Some(at) = value.and_then(|v| v.parse::<Timestamp>().ok()) else {
-        return "Not scheduled".into();
+        return t("Not scheduled");
     };
     let diff_ms = at.as_millisecond() - now.as_millisecond();
     if diff_ms <= 0 {
         let label = super::super::kit::ago(value.unwrap_or_default());
         return if label.is_empty() {
-            "Not scheduled".into()
+            t("Not scheduled")
         } else {
             label
         };
     }
     let minutes = (diff_ms + 59_999) / 60_000;
     if minutes < 2 {
-        return "in under a minute".into();
+        return t("in under a minute");
     }
     if minutes < 60 {
-        return format!("in {minutes}m");
+        return t_with("in {minutes}m", &[("minutes", &crate::i18n::number(minutes))]);
     }
     let hours = (minutes as f64 / 60.).round();
     if hours < 24. {
-        return format!("in {hours}h");
+        return t_with("in {hours}h", &[("hours", &crate::i18n::number(hours))]);
     }
-    format!("in {}d", (hours / 24.).round())
+    t_with("in {days}d", &[("days", &crate::i18n::number((hours / 24.).round()))])
 }
 
 /// `webhookDeliveryLabel`.
 pub fn delivery_label(outcome: &str, pending_window: bool) -> String {
     match outcome {
-        "accepted" if pending_window => "Opened window".into(),
-        "accepted" => "Ran".into(),
-        "dispatch_failed" => "Run failed".into(),
-        "duplicate" => "Duplicate".into(),
-        "coalesced" => "Coalesced".into(),
-        "filtered" => "Filtered".into(),
-        "rejected_signature" => "Bad signature".into(),
-        "disabled" => "Task paused".into(),
-        "rate_limited" => "Rate limited".into(),
-        "expired" => "Too old".into(),
+        "accepted" if pending_window => t("Opened window"),
+        "accepted" => t_ctx("Ran", "webhook delivery outcome"),
+        "dispatch_failed" => t("Run failed"),
+        "duplicate" => t_ctx("Duplicate", "webhook delivery outcome"),
+        "coalesced" => t("Coalesced"),
+        "filtered" => t_ctx("Filtered", "webhook delivery outcome"),
+        "rejected_signature" => t("Bad signature"),
+        "disabled" => t("Task paused"),
+        "rate_limited" => t("Rate limited"),
+        "expired" => t("Too old"),
         other => other.replace('_', " "),
     }
 }

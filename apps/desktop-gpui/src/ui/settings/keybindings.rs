@@ -4,6 +4,8 @@
 //! through `server.upsertKeybinding` / `server.removeKeybinding`; the rows follow the
 //! `keybindingsUpdated` the server publishes after.
 
+use crate::i18n::{t, t_ctx, t_with};
+use crate::ui::settings::kit::jsx;
 use super::kit;
 use crate::model::keybinding_rows::{
     self as logic, Op, Row, Source, add_to_group, add_to_root, build_group, condition_parts,
@@ -293,7 +295,7 @@ impl KeybindingsPane {
         let text = self.draft(target).when_text();
         let input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Always")
+                .placeholder(t("Always"))
                 .default_value(text)
         });
         let owner = target.to_owned();
@@ -331,7 +333,7 @@ impl KeybindingsPane {
     }
 
     fn start_adding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t_ctx("Search", "search field placeholder")));
         let subscription = cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
             if let InputEvent::Change = event
                 && let Some(adding) = this.adding.as_mut()
@@ -361,7 +363,7 @@ impl KeybindingsPane {
         logic::command_options(&keys::rules(cx))
             .into_iter()
             .filter(|command| {
-                format!("{command} {}", logic::command_label(command))
+                format!("{command} {} {}", logic::command_label(command), command_text(command))
                     .to_lowercase()
                     .contains(&query)
             })
@@ -411,9 +413,9 @@ impl KeybindingsPane {
                     other => {
                         let error = match other {
                             Ok(Err(error)) => error,
-                            _ => "The keybinding was not saved.".into(),
+                            _ => t("The keybinding was not saved."),
                         };
-                        let toast = crate::state::Toast::error("Unable to save keybinding")
+                        let toast = crate::state::Toast::error(t("Unable to save keybinding"))
                             .error_description(error);
                         this.stores.show_toast(toast, cx);
                     }
@@ -438,9 +440,9 @@ impl KeybindingsPane {
                 if !matches!(result, Ok(Ok(_))) {
                     let error = match result {
                         Ok(Err(error)) => error,
-                        _ => "The keybinding was not removed.".into(),
+                        _ => t("The keybinding was not removed."),
                     };
-                    let toast = crate::state::Toast::error("Unable to remove keybinding")
+                    let toast = crate::state::Toast::error(t("Unable to remove keybinding"))
                         .error_description(error);
                     this.stores.show_toast(toast, cx);
                 }
@@ -513,7 +515,7 @@ fn short_id(id: &str) -> String {
 /// `Button size="sm"` (the default, primary variant).
 fn primary_button(
     id: impl Into<ElementId>,
-    label: &'static str,
+    label: String,
     enabled: bool,
     cx: &App,
 ) -> Stateful<Div> {
@@ -567,7 +569,7 @@ fn not_toggle(id: impl Into<ElementId>, pressed: bool, cx: &App) -> Stateful<Div
         })
         .cursor_pointer()
         .hover(move |s| s.bg(accent))
-        .child("Not")
+        .child(t_ctx("Not", "logical negation toggle"))
 }
 
 /// A 16px warning sign with its explanation on hover (`WarningTooltipIcon`).
@@ -588,16 +590,47 @@ fn warning(id: impl Into<ElementId>, label: String, size: f32, cx: &App) -> Stat
         .child(lucide(Lucide::TriangleAlert).size(px(14.)))
 }
 
+/// `commandLabel` in the active locale.
+fn command_text(command: &str) -> String {
+    if let Some(n) = command.strip_prefix("thread.jump.") {
+        return t_with("Thread: Jump: {n}", &[("n", n)]);
+    }
+    if let Some(n) = command.strip_prefix("modelPicker.jump.") {
+        return t_with("Model Picker: Jump: {n}", &[("n", n)]);
+    }
+    let label = logic::command_label(command);
+    match label.strip_prefix("Run Script: ") {
+        Some(name) if command.starts_with("script.") => t_with("Run Script: {name}", &[("name", name)]),
+        _ => t(&label),
+    }
+}
+
+/// The add-condition and add-group buttons.
+fn condition_button_label(group: bool) -> String {
+    if group {
+        t_ctx("Group", "button, adds a group of when-clause conditions")
+    } else {
+        t_ctx("Condition", "button, adds a when-clause condition")
+    }
+}
+
+/// `KEYBINDING_SOURCE_LABELS`.
+fn source_text(source: Source) -> String {
+    t_ctx(source.label(), "keybinding source badge")
+}
+
 /// `KeybindingConflictWarning`.
 fn conflict_warning(id: &str, labels: &[String], cx: &App) -> Option<Stateful<Div>> {
-    let description = match labels {
+    let labels: Vec<String> = labels.iter().map(|label| t(label)).collect();
+    let description = match labels.as_slice() {
         [] => return None,
-        [one] => format!("Conflicts with {one}."),
-        _ if labels.len() > 3 => format!("Conflicts with {}, and more.", labels[..3].join(", ")),
-        _ => format!("Conflicts with {}.", labels.join(", ")),
+        [one] => t_with("Conflicts with {command}.", &[("command", one)]),
+        _ if labels.len() > 3 => t_with("Conflicts with {commands}, and more.", &[("commands", &labels[..3].join(", "))]),
+        _ => t_with("Conflicts with {commands}.", &[("commands", &labels.join(", "))]),
     };
     let label = format!(
-        "{description} The most recent matching binding wins when both conditions can apply."
+        "{description} {}",
+        jsx("The most recent matching binding wins when both conditions can apply.")
     );
     Some(warning(
         SharedString::from(format!("conflict-{id}")),
@@ -611,11 +644,12 @@ fn conflict_warning(id: &str, labels: &[String], cx: &App) -> Option<Stateful<Di
 fn unknown_warning(id: impl Into<ElementId>, names: &[String], cx: &App) -> Option<Stateful<Div>> {
     let label = match names {
         [] => return None,
-        [one] => format!("Unknown condition: {one}"),
-        _ => format!("Unknown conditions: {}", names.join(", ")),
+        [one] => t_with("Unknown condition: {condition}", &[("condition", one)]),
+        _ => t_with("Unknown conditions: {conditions}", &[("conditions", &names.join(", "))]),
     };
     let label = format!(
-        "{label}. T3 Code does not recognize this condition yet. It can still be saved, but it may not match unless the runtime provides it."
+        "{label}. {}",
+        jsx("T3 Code does not recognize this condition yet. It can still be saved, but it may not match unless the runtime provides it.")
     );
     Some(warning(id, label, 18., cx))
 }
@@ -659,7 +693,7 @@ fn node_editor(
         let edit = edit.clone();
         let label = remove_label(node, path.len());
         kit::ghost_icon_button(id("remove"), Lucide::Minus, 28., 14., cx)
-            .tooltip(tip(label))
+            .tooltip(tip(t(label)))
             .on_click(move |_, window, cx| edit(Rc::new(|_| None), window, cx))
     });
     if let Some((name, negated)) = condition_parts(node) {
@@ -799,7 +833,10 @@ fn node_editor(
     };
     let operator = kit::select(
         id("operator"),
-        vec![kit::choice("and", "and"), kit::choice("or", "or")],
+        vec![
+            kit::choice("and", t_ctx("and", "logical operator in a when clause")),
+            kit::choice("or", t_ctx("or", "logical operator in a when clause")),
+        ],
         if op == Op::Or { "or" } else { "and" },
         set_op,
     )
@@ -809,7 +846,7 @@ fn node_editor(
         kit::outline_button(
             id(what),
             Some(Lucide::Plus),
-            if group { "Group" } else { "Condition" },
+            condition_button_label(group),
             true,
             cx,
         )
@@ -862,7 +899,7 @@ fn builder(pane: &Entity<KeybindingsPane>, target: &str, cx: &App) -> Div {
     };
     let root_add = |what: &'static str, group: bool, primary: bool| {
         let (pane, target) = (pane.clone(), target.to_owned());
-        let label = if group { "Group" } else { "Condition" };
+        let label = condition_button_label(group);
         let button = if primary {
             primary_button(
                 SharedString::from(format!("when-root-{what}")),
@@ -949,7 +986,7 @@ fn builder(pane: &Entity<KeybindingsPane>, target: &str, cx: &App) -> Div {
                         .tw_sm()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.foreground)
-                        .child("When"),
+                        .child(t("When")),
                 )
                 .child(
                     h_flex()
@@ -998,7 +1035,7 @@ fn builder(pane: &Entity<KeybindingsPane>, target: &str, cx: &App) -> Div {
                             .tw_xs()
                             .text_color(theme.danger)
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child("Fix the expression above to continue editing visually."),
+                            .child(jsx("Fix the expression above to continue editing visually.")),
                     )
                 }),
         )
@@ -1036,7 +1073,7 @@ impl KeybindingsPane {
                 move |s| s.bg(accent)
             })
             .child(div().min_w_0().truncate().child(if expression.is_empty() {
-                "Always".to_owned()
+                t("Always")
             } else {
                 expression
             }))
@@ -1091,7 +1128,7 @@ impl KeybindingsPane {
                 out.push(
                     primary_button(
                         SharedString::from(format!("save-{}", short_id(id))),
-                        if saving { "Saving" } else { "Save" },
+                        if saving { t("Saving") } else { t_ctx("Save", "verb") },
                         enabled,
                         cx,
                     )
@@ -1110,7 +1147,7 @@ impl KeybindingsPane {
                     div()
                         .tw_sm()
                         .text_color(theme.muted_foreground)
-                        .child("Unassigned")
+                        .child(t("Unassigned"))
                         .into_any_element()
                 } else {
                     pill(&row.rule.shortcut, cx).into_any_element()
@@ -1169,7 +1206,7 @@ impl KeybindingsPane {
                 div()
                     .truncate()
                     .text_color(theme.muted_foreground)
-                    .child(placeholder)
+                    .child(t(placeholder))
             } else {
                 div().truncate().text_color(theme.foreground).child(text)
             });
@@ -1223,7 +1260,7 @@ impl KeybindingsPane {
         .content(move |_, _, cx| {
             let popover = cx.entity();
             let danger = cx.theme().danger;
-            let item = |id: &'static str, label: &'static str, destructive: bool, cx: &App| {
+            let item = |id: &'static str, label: String, destructive: bool, cx: &App| {
                 popup::item(id, cx)
                     .when(destructive, |i| i.text_color(danger))
                     .when(saving, |i| i.opacity(0.64))
@@ -1240,13 +1277,19 @@ impl KeybindingsPane {
             };
             popup::menu(cx)
                 .when(can_reset, |m| {
-                    m.child(item("reset", "Reset to default", false, cx).on_click(act(Self::reset)))
+                    m.child(item("reset", jsx("Reset to default"), false, cx).on_click(act(Self::reset)))
                 })
                 .when(can_unassign, |m| {
-                    m.child(item("unassign", "Unassign", true, cx).on_click(act(Self::unassign)))
+                    m.child(
+                        item("unassign", t_ctx("Unassign", "verb, removes the key from a keyboard shortcut"), true, cx)
+                            .on_click(act(Self::unassign)),
+                    )
                 })
                 .when(can_remove, |m| {
-                    m.child(item("remove", "Remove", true, cx).on_click(act(Self::remove)))
+                    m.child(
+                        item("remove", t_ctx("Remove", "verb, removes a keybinding"), true, cx)
+                            .on_click(act(Self::remove)),
+                    )
                 })
         });
         Some(
@@ -1265,12 +1308,12 @@ impl KeybindingsPane {
         let theme = cx.theme().clone();
         let draft = self.draft(&row.id);
         let dirty = draft.key != row.key || draft.when_text() != row.when;
-        let label = logic::command_label(&row.command);
+        let label = command_text(&row.command);
         let row_key = short_id(&row.id);
         let badge = match row.source {
             Source::Default => None,
             source => Some(
-                kit::badge(source.label(), 10., theme.foreground, theme.background)
+                kit::badge(source_text(source), 10., theme.foreground, theme.background)
                     .border_1()
                     .border_color(theme.input),
             ),
@@ -1283,7 +1326,7 @@ impl KeybindingsPane {
             .children(badge);
         let description = if row.is_unassigned && !dirty {
             div()
-                .child("No keyboard shortcut assigned. Click Unassigned to set one.")
+                .child(jsx("No keyboard shortcut assigned. Click Unassigned to set one."))
                 .into_any_element()
         } else {
             h_flex()
@@ -1294,7 +1337,7 @@ impl KeybindingsPane {
                         .text_size(px(12.))
                         .line_height(px(12.))
                         .text_color(theme.muted_foreground.opacity(0.7))
-                        .child("When"),
+                        .child(t("When")),
                 )
                 .child(self.when_control(&row.id, cx))
                 .into_any_element()
@@ -1326,8 +1369,8 @@ impl KeybindingsPane {
         let label = adding
             .command
             .as_deref()
-            .map(logic::command_label)
-            .unwrap_or_else(|| "Command".into());
+            .map(command_text)
+            .unwrap_or_else(|| t("Command"));
         let trigger = h_flex()
             .id("new-keybinding-command")
             .w(px(224.))
@@ -1429,7 +1472,7 @@ impl KeybindingsPane {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(logic::command_label(command)),
+                                .child(command_text(command)),
                         )
                         .when(!chips.is_empty(), |i| {
                             i.child(v_flex().flex_none().items_end().gap_1().children(
@@ -1487,7 +1530,7 @@ impl KeybindingsPane {
                                         .text_center()
                                         .tw_sm()
                                         .text_color(theme.muted_foreground)
-                                        .child("No results found."),
+                                        .child(t("No results found.")),
                                 )
                             } else {
                                 d.children(items)
@@ -1518,14 +1561,14 @@ impl KeybindingsPane {
                     .text_size(px(12.))
                     .line_height(px(12.))
                     .text_color(theme.muted_foreground.opacity(0.7))
-                    .child("When"),
+                    .child(t("When")),
             )
             .child(self.when_control(NEW, cx));
         let picker = self.command_picker(cx);
         let field = self.key_control(NEW, None, window, cx);
         let save = primary_button(
             "new-keybinding-save",
-            if saving { "Saving" } else { "Save" },
+            if saving { t("Saving") } else { t_ctx("Save", "verb") },
             !saving && can_save,
             cx,
         )
@@ -1543,7 +1586,7 @@ impl KeybindingsPane {
             }))
         });
         let cancel = kit::ghost_icon_button("new-keybinding-cancel", Lucide::X, 28., 14., cx)
-            .tooltip(tip("Cancel"))
+            .tooltip(tip(t("Cancel")))
             .when(!saving, |b| {
                 b.on_click(cx.listener(|this, _, _, cx| {
                     this.adding = None;
@@ -1551,7 +1594,7 @@ impl KeybindingsPane {
                     cx.notify();
                 }))
             });
-        let row = kit::row("kb-new", "New keybinding")
+        let row = kit::row("kb-new", t("New keybinding"))
             .desc(description)
             .control(
                 h_flex()
@@ -1637,7 +1680,7 @@ impl KeybindingsPane {
                 kit::outline_button(
                     "add-keybinding",
                     Some(Lucide::Plus),
-                    "Add keybinding",
+                    jsx("Add keybinding"),
                     !adding,
                     cx,
                 )
@@ -1659,7 +1702,7 @@ impl KeybindingsPane {
                 .size(px(34.))
                 .px_0()
                 .justify_center()
-                .tooltip(tip("Open keybindings.json"))
+                .tooltip(tip(t("Open keybindings.json")))
                 .when(has_file, |b| {
                     b.on_click(
                         cx.listener(|this, _, _, cx| keys::open_keybindings_file(&this.stores, cx)),
@@ -1674,9 +1717,21 @@ impl Render for KeybindingsPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_rows(cx);
         let theme = cx.theme().clone();
-        let rows = logic::filter_rows(&self.rows, &self.query, MAC);
+        let query = self.query.trim().to_lowercase();
+        // `filterKeybindingRows` also matches the label and badge as shown, in the active locale.
+        let rows: Vec<Row> = self
+            .rows
+            .iter()
+            .filter(|row| {
+                query.is_empty()
+                    || !logic::filter_rows(std::slice::from_ref(*row), &self.query, MAC).is_empty()
+                    || command_text(&row.command).to_lowercase().contains(&query)
+                    || (row.source != Source::Default && source_text(row.source).to_lowercase().contains(&query))
+            })
+            .cloned()
+            .collect();
         let mut sections = vec![
-            kit::section("Keybindings")
+            kit::section(t("Keybindings"))
                 .child(self.render_toolbar(cx))
                 .into_any_element(),
         ];
@@ -1692,7 +1747,7 @@ impl Render for KeybindingsPane {
                             .text_center()
                             .tw_sm()
                             .text_color(theme.muted_foreground)
-                            .child("No keybindings match your search.")
+                            .child(jsx("No keybindings match your search."))
                             .into_any_element(),
                     ],
                     cx,
@@ -1705,6 +1760,7 @@ impl Render for KeybindingsPane {
                 .iter()
                 .map(|row| self.render_row(row, window, cx))
                 .collect();
+            let title = if title == "Other" { t_ctx(title, "keybinding group") } else { t(title) };
             sections.push(kit::section(title).children(rendered).into_any_element());
         }
         v_flex().gap_8().children(sections)

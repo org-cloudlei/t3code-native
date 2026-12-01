@@ -2,6 +2,8 @@
 //! `SidebarRowLayoutRow.tsx`): the card items menu, and the dialog that arranges what sidebar
 //! cards show on each line.
 
+use crate::i18n::{t, t_ctx, t_with};
+use crate::ui::settings::kit::jsx;
 use super::kit;
 use super::{SettingsView, set_client};
 use crate::model::row_layout::{self, Form, Item, Layout, Line, Token};
@@ -53,7 +55,11 @@ impl SettingsView {
         let trigger = kit::outline_button("thread-details-items", None, "", true, cx)
             .w(px(160.))
             .justify_between()
-            .child(format!("{enabled} of {total} on"))
+            .child(crate::i18n::t_text(
+                "{1} of {2} on",
+                &[&enabled.to_string(), &total.to_string()],
+                None,
+            ))
             .child(
                 lucide(Lucide::ChevronDown)
                     .size(px(16.))
@@ -63,8 +69,9 @@ impl SettingsView {
         let menu = Popover::new("thread-details-items-menu")
             .anchor(Anchor::TopRight)
             .appearance(false)
-            .trigger(popup::trigger(trigger).tooltip(format!(
-                "Thread details: {enabled} of {total} on"
+            .trigger(popup::trigger(trigger).tooltip(t_with(
+                "Thread details: {enabled} of {total} on",
+                &[("enabled", &crate::i18n::number(enabled)), ("total", &crate::i18n::number(total))],
             )))
             .content(move |_, _, cx| {
                 let popover = cx.entity();
@@ -76,8 +83,8 @@ impl SettingsView {
                     cx,
                 )
             });
-        kit::row("thread-details-items", "Thread details")
-            .desc("Choose what the thread details card shows. On the card, right-click for this list or drag an item to move it.")
+        kit::row("thread-details-items", t("Thread details"))
+            .desc(t("Choose what the thread details card shows. On the card, right-click for this list or drag an item to move it."))
             .reset(resettable, move |_, cx| {
                 reset.prefs.update(cx, |prefs, cx| prefs.update(items::reset, cx))
             })
@@ -90,8 +97,8 @@ impl SettingsView {
         let layout = current_layout(&self.stores, cx);
         let default = row_layout::is_default(&layout);
         let reset = self.stores.clone();
-        kit::row("sidebar-row-layout", "Sidebar thread rows")
-            .desc("Choose what sidebar thread cards show, and where.")
+        kit::row("sidebar-row-layout", t("Sidebar thread rows"))
+            .desc(t("Choose what sidebar thread cards show, and where."))
             .reset(!default, move |_, cx| {
                 save(&reset, &row_layout::resolve(&Value::Null), cx)
             })
@@ -99,7 +106,7 @@ impl SettingsView {
                 kit::outline_button("sidebar-row-layout-customize", None, "", true, cx)
                     .w(px(160.))
                     .justify_center()
-                    .child("Customize")
+                    .child(jsx("Customize"))
                     .on_click(|_, window, cx| open(window, cx)),
             )
             .into_any_element()
@@ -206,7 +213,7 @@ impl LayoutDialog {
             .absolute()
             .inset_0()
         };
-        let label: SharedString = token.item.label().into();
+        let label: SharedString = item_label(token.item).into();
         let drag = ChipDrag {
             key: token.key.clone(),
             label: label.clone(),
@@ -263,7 +270,7 @@ impl LayoutDialog {
                 div()
                     .flex_none()
                     .text_color(theme.muted_foreground.opacity(0.7))
-                    .child(form.label())
+                    .child(form_label(form))
             }));
         let chip = chip.tooltip(tip(label.clone()));
         if token.form.is_none() {
@@ -282,7 +289,7 @@ impl LayoutDialog {
         let menu_key = token.key.clone();
         let forms = token.item.forms();
         let current = token.form;
-        let menu_label = format!("Show {} as", token.item.label());
+        let menu_label = t_with("Show {item} as", &[("item", &item_label(token.item))]);
         let menu = Popover::new(SharedString::from(format!("layout-form-{}", token.key)))
             .anchor(Anchor::TopLeft)
             .appearance(false)
@@ -301,7 +308,7 @@ impl LayoutDialog {
                         let (stores, popover, key, form) =
                             (stores.clone(), popover.clone(), menu_key.clone(), *form);
                         popup::item(SharedString::from(format!("form-{}", form.id())), cx)
-                            .child(div().flex_1().child(form.label()))
+                            .child(div().flex_1().child(form_label(form)))
                             .child(div().size(px(14.)).flex_none().when(current == Some(form), |d| {
                                 d.child(lucide(Lucide::Check).size(px(14.)))
                             }))
@@ -365,7 +372,7 @@ impl LayoutDialog {
                 div()
                     .tw_xs()
                     .text_color(theme.muted_foreground.opacity(0.7))
-                    .child("Drop an item here to hide it.")
+                    .child(jsx("Drop an item here to hide it."))
                     .into_any_element(),
             );
         }
@@ -412,7 +419,7 @@ impl LayoutDialog {
                     .flex_none()
                     .tw_xs()
                     .text_color(theme.muted_foreground)
-                    .child(line.label()),
+                    .child(line_label(line)),
             )
             .child(h_flex().flex_1().min_w_0().flex_wrap().gap(px(6.)).children(nodes))
             .into_any_element()
@@ -433,7 +440,7 @@ impl LayoutDialog {
         let several = self.several.unwrap_or(false);
         let environment = self.stores.config.read(cx).config.environment_label();
         let samples = samples(self.seed);
-        let toggle = |value: bool, label: &'static str, cx: &mut Context<Self>| {
+        let toggle = |value: bool, label: String, cx: &mut Context<Self>| {
             let pressed = several == value;
             kit::ghost_button(
                 SharedString::from(format!("preview-environments-{value}")),
@@ -454,14 +461,20 @@ impl LayoutDialog {
             .gap_2()
             .tw_xs()
             .text_color(theme.muted_foreground)
-            .child("Preview")
+            .child(jsx("Preview"))
             .child(
                 h_flex()
                     .gap_1()
-                    .child(toggle(false, "One environment", cx))
-                    .child(toggle(true, "Multiple environments", cx))
+                    .child(toggle(false, t("One environment"), cx))
+                    .child(toggle(true, t("Multiple environments"), cx))
                     .child(
-                        kit::ghost_button("preview-randomize", Some(Lucide::Shuffle), 12., "Randomize", cx)
+                        kit::ghost_button(
+                            "preview-randomize",
+                            Some(Lucide::Shuffle),
+                            12.,
+                            kit::jsx_ctx("Randomize", "make a new random set of sample threads"),
+                            cx,
+                        )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.seed = this.seed.wrapping_add(0x9e37_79b9).max(1);
                                 cx.notify();
@@ -477,7 +490,7 @@ impl LayoutDialog {
             .enumerate()
             .map(|(index, sample)| {
                 let env_label = if several && sample.remote {
-                    "Studio Mac".to_owned()
+                    t_ctx("Studio Mac", "sample computer name")
                 } else {
                     environment.clone()
                 };
@@ -548,7 +561,7 @@ fn item_icon(item: Item) -> gpui_kit::component::Icon {
 
 /// `PreviewSpec`: a sample thread for the preview.
 struct Sample {
-    title: &'static str,
+    title: (&'static str, Option<&'static str>),
     status: Option<crate::model::shell::RowStatus>,
     project: usize,
     branch: Option<&'static str>,
@@ -560,15 +573,19 @@ struct Sample {
     pinned: bool,
 }
 
-const TITLES: [&str; 8] = [
-    "Add dynamic workflows to mobile",
-    "Quick question about the sidebar",
-    "Fix the flaky deploy check",
-    "Rename the settings sections",
-    "Speed up the build cache",
-    "Review the onboarding copy",
-    "Upgrade the editor to the new API",
-    "Find out why the sidebar jumps when the window is resized in split view",
+/// `SAMPLE_TITLES`, with the `$context` each has there.
+const TITLES: [(&str, Option<&str>); 8] = [
+    ("Add dynamic workflows to mobile", None),
+    ("Quick question about the sidebar", None),
+    ("Fix the flaky deploy check", Some("sample thread title")),
+    ("Rename the settings sections", Some("sample thread title")),
+    ("Speed up the build cache", Some("sample thread title")),
+    ("Review the onboarding copy", Some("sample thread title")),
+    ("Upgrade the editor to the new API", Some("sample thread title")),
+    (
+        "Find out why the sidebar jumps when the window is resized in split view",
+        Some("sample thread title, deliberately long"),
+    ),
 ];
 
 const BRANCHES: [&str; 5] = [
@@ -632,12 +649,42 @@ fn samples(seed: u32) -> Vec<Sample> {
         .collect()
 }
 
+/// `SIDEBAR_ROW_ITEMS`' labels (`packages/client-runtime/src/threadRowLayout.ts`).
+fn item_label(item: Item) -> String {
+    match item {
+        Item::Agents => t_ctx("Provider", "the AI provider running a thread, shown as its logo"),
+        Item::Time => t_ctx(
+            "Time and status",
+            "how long ago a thread was active, or its status such as Working",
+        ),
+        Item::Spacer => t_ctx("Spacer", "flexible empty space in a layout"),
+        item => t(item.label()),
+    }
+}
+
+/// `useItemFormLabel`.
+fn form_label(form: Form) -> String {
+    match form {
+        Form::Truncate => t_ctx("One line", "thread title stays on one line"),
+        Form::Wrap => t_ctx("Wrap to two lines", "thread title may wrap"),
+        form => t(form.label()),
+    }
+}
+
+fn line_label(line: Line) -> String {
+    match line {
+        Line::Hidden => t_ctx("Hidden", "sidebar row items that are not shown"),
+        line => t_ctx(line.label(), "sidebar row line"),
+    }
+}
+
 fn ago(minutes: u32) -> String {
+    let count = |n: u32| crate::i18n::number(n);
     match minutes {
-        0 => "just now".into(),
-        1..=59 => format!("{minutes}m ago"),
-        60..=1439 => format!("{}h ago", minutes / 60),
-        _ => format!("{}d ago", minutes / 1440),
+        0 => t("just now"),
+        1..=59 => t_with("{count}m ago", &[("count", &count(minutes))]),
+        60..=1439 => t_with("{count}h ago", &[("count", &count(minutes / 60))]),
+        _ => t_with("{count}d ago", &[("count", &count(minutes / 1440))]),
     }
 }
 
@@ -721,7 +768,10 @@ fn sample_card(layout: &Layout, sample: &Sample, environment: &str, selected: bo
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.foreground)
                     .map(|d| if wraps { d.line_clamp(2) } else { d.truncate() })
-                    .child(sample.title),
+                    .child(match sample.title {
+                        (source, Some(context)) => t_ctx(source, context),
+                        (source, None) => t(source),
+                    }),
             ),
             Item::Terminals => None,
         };
@@ -855,7 +905,7 @@ impl Render for LayoutDialog {
                             d.child(div().size(px(6.)).rounded_full().bg(theme.primary_foreground))
                         }),
                 )
-                .child(if choice_same { "Same height" } else { "Fit each thread" })
+                .child(t(if choice_same { "Same height" } else { "Fit each thread" }))
                 .on_click(move |_, _, cx| {
                     let layout = current_layout(&stores, cx);
                     save(&stores, &row_layout::set_same_height(&layout, choice_same), cx);
@@ -879,10 +929,10 @@ impl Render for LayoutDialog {
                                 div()
                                     .tw_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child("Layout · drag items to move them"),
+                                    .child(jsx("Layout · drag items to move them")),
                             )
                             .child(
-                                kit::ghost_button("layout-add-spacer", Some(Lucide::Plus), 14., "Spacer", cx)
+                                kit::ghost_button("layout-add-spacer", Some(Lucide::Plus), 14., t_ctx("Spacer", "flexible empty space in a layout"), cx)
                                     .on_click(move |_, _, cx| {
                                         let layout = current_layout(&spacer_stores, cx);
                                         save(
@@ -900,12 +950,12 @@ impl Render for LayoutDialog {
                     .mt(px(-12.))
                     .tw_xs()
                     .text_color(theme.muted_foreground)
-                    .child("A thread's status, such as Working or Done, shows in place of its time. With the time hidden, the status stays at the end of the top line."),
+                    .child(jsx("A thread's status, such as Working or Done, shows in place of its time. With the time hidden, the status stays at the end of the top line.")),
             )
             .child(
                 v_flex()
                     .gap_2()
-                    .child(div().tw_xs().text_color(theme.muted_foreground).child("Row height"))
+                    .child(div().tw_xs().text_color(theme.muted_foreground).child(jsx("Row height")))
                     .child(h_flex().gap_2().child(fit).child(same_choice)),
             );
         dialog::overlay("row-layout-dialog", cx)
@@ -928,8 +978,8 @@ impl Render for LayoutDialog {
                 dialog::popup("row-layout-popup", 768., cx)
                     .on_drop(cx.listener(|this, _: &ChipDrag, _, cx| this.drop(cx)))
                     .child(dialog::header(
-                        "Sidebar thread rows",
-                        Some("Choose what each thread row shows, and where.".into()),
+                        t("Sidebar thread rows"),
+                        Some(jsx("Choose what each thread row shows, and where.").into()),
                         cx,
                     ))
                     .child(dialog::close_button("row-layout-close", cx).on_click(|_, window, cx| overlay::close(window, cx)))
@@ -950,7 +1000,7 @@ impl Render for LayoutDialog {
                             .px_6()
                             .pb_6()
                             .child(
-                                dialog::button_with("row-layout-reset", None, "Reset", Variant::Ghost, !default, cx)
+                                dialog::button_with("row-layout-reset", None, jsx("Reset"), Variant::Ghost, !default, cx)
                                     .when(!default, |b| {
                                         b.on_click(move |_, _, cx| {
                                             save(&reset_stores, &row_layout::resolve(&Value::Null), cx)
@@ -958,7 +1008,7 @@ impl Render for LayoutDialog {
                                     }),
                             )
                             .child(
-                                dialog::button("row-layout-done", None, "Done", Variant::Primary, cx)
+                                dialog::button("row-layout-done", None, t("Done"), Variant::Primary, cx)
                                     .on_click(|_, window, cx| overlay::close(window, cx)),
                             ),
                     ),

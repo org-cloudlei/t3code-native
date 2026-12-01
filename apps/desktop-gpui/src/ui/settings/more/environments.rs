@@ -3,6 +3,8 @@
 //! (`EnvironmentsMap.tsx`) or a list (`SavedEnvironmentRows.tsx`, `EnvironmentRow.tsx`,
 //! `EnvironmentRoutesList.tsx`), and load balancing (`LoadBalancingSettings.tsx`).
 
+use crate::i18n::{t, t_ctx, t_with};
+use crate::ui::settings::kit::jsx;
 use super::super::kit;
 use super::map::MapState;
 use crate::environment::diagnosis::{self, Diagnosis, HopResult};
@@ -85,50 +87,49 @@ const SCOPES: &[(&str, &str)] = &[
 /// `savedBackendStatus`: the short status a row shows, and whether it reads as an error.
 pub(super) fn status_text(view: &EnvironmentView) -> (String, bool) {
     if !view.enabled && view.phase != Phase::Unsupported {
-        return ("Off".into(), false);
+        return (t("Off"), false);
     }
     let error = view.state.error().map(str::to_owned);
     match view.phase {
-        Phase::Connected => ("Connected".into(), false),
-        Phase::Connecting => ("Connecting".into(), false),
+        Phase::Connected => (t("Connected"), false),
+        Phase::Connecting => (t("Connecting"), false),
         Phase::Reconnecting if view.state.awaiting_approval() => (
-            error.unwrap_or_else(|| "Waiting for approval".into()),
+            error.unwrap_or_else(|| t("Waiting for approval")),
             false,
         ),
         Phase::Reconnecting => match error {
-            Some(error) => (format!("Reconnecting: {error}"), true),
-            None => ("Reconnecting".into(), true),
+            Some(error) => (t_with("Reconnecting: {error}", &[("error", &error)]), true),
+            None => (t("Reconnecting"), true),
         },
-        Phase::Unsupported => ("Client not supported".into(), false),
+        Phase::Unsupported => (t("Client not supported"), false),
         Phase::Error => match error {
-            Some(error) => (format!("Connection failed: {error}"), true),
-            None => ("Connection failed".into(), true),
+            Some(error) => (t_with("Connection failed: {error}", &[("error", &error)]), true),
+            None => (t("Connection failed"), true),
         },
-        Phase::Available => ("Not connected".into(), false),
+        Phase::Available => (t("Not connected"), false),
     }
 }
 
 /// `connectionStatusText`, the row's tooltip.
 fn status_tooltip(view: &EnvironmentView) -> String {
     if !view.enabled {
-        return "Switched off".into();
+        return t("Switched off");
     }
     let error = view.state.error();
     match view.phase {
-        Phase::Available => "Available".into(),
-        Phase::Connecting => "Connecting...".into(),
+        Phase::Available => t("Available"),
+        Phase::Connecting => t("Connecting..."),
         Phase::Reconnecting if view.state.awaiting_approval() => error
-            .unwrap_or("Waiting for approval on the host")
-            .to_owned(),
+            .map_or_else(|| t("Waiting for approval on the host"), str::to_owned),
         Phase::Reconnecting => match error {
-            Some(error) => format!("Failed to connect. Reconnecting... Reason: {error}"),
-            None => "Reconnecting...".into(),
+            Some(error) => t_with("Failed to connect. Reconnecting... Reason: {error}", &[("error", error)]),
+            None => t("Reconnecting..."),
         },
-        Phase::Connected => "Connected".into(),
-        Phase::Unsupported => "Client not supported".into(),
+        Phase::Connected => t("Connected"),
+        Phase::Unsupported => t("Client not supported"),
         Phase::Error => match error {
-            Some(error) => format!("Connection failed. Reason: {error}"),
-            None => "Connection failed".into(),
+            Some(error) => t_with("Connection failed. Reason: {error}", &[("error", error)]),
+            None => t("Connection failed"),
         },
     }
 }
@@ -136,25 +137,25 @@ fn status_tooltip(view: &EnvironmentView) -> String {
 /// `connectionStatusTitle`.
 pub(super) fn status_title(view: &EnvironmentView) -> String {
     if view.state.awaiting_approval() {
-        return "Waiting for approval".into();
+        return t("Waiting for approval");
     }
     if view.phase == Phase::Reconnecting && view.state.error().is_some() {
-        return "Failed to connect. Reconnecting...".into();
+        return t("Failed to connect. Reconnecting...");
     }
     match view.phase {
-        Phase::Available => "Available".into(),
-        Phase::Connecting => "Connecting...".into(),
-        Phase::Reconnecting => "Reconnecting...".into(),
-        Phase::Connected => "Connected".into(),
-        Phase::Unsupported => "Client not supported".into(),
-        Phase::Error => "Connection failed".into(),
+        Phase::Available => t("Available"),
+        Phase::Connecting => t("Connecting..."),
+        Phase::Reconnecting => t("Reconnecting..."),
+        Phase::Connected => t("Connected"),
+        Phase::Unsupported => t("Client not supported"),
+        Phase::Error => t("Connection failed"),
     }
 }
 
 /// `environmentTransportLabel`.
 pub(super) fn transport_label(view: &EnvironmentView) -> String {
     if view.is_primary() {
-        return "This machine".into();
+        return t("This machine");
     }
     let routes = view.routes();
     if routes.len() > 1 {
@@ -165,18 +166,18 @@ pub(super) fn transport_label(view: &EnvironmentView) -> String {
             .filter(|_| view.connected())
             .and_then(|id| routes.iter().find(|r| r.id() == id));
         return match active {
-            Some(route) => format!("via {}", route_label(route)),
+            Some(route) => t_with("via {route}", &[("route", &route_label(route))]),
             None => route_label(&routes[0]),
         };
     }
     if view.saved.as_ref().is_some_and(|s| s.relay_managed()) {
-        return "T3 Connect".into();
+        return t("T3 Connect");
     }
     routes
         .first()
         .and_then(|r| r.http_base_url())
         .map(str::to_owned)
-        .unwrap_or_else(|| "Remote link".into())
+        .unwrap_or_else(|| t("Remote link"))
 }
 
 /// `useConnectionDiagnosis`.
@@ -333,12 +334,12 @@ impl EnvironmentsPane {
     fn render_local(&self, cx: &mut Context<Self>) -> AnyElement {
         let enabled = self.stores.environments.read(cx).local_running;
         let stores = self.stores.clone();
-        kit::row("local-environment", "Local environment")
-            .desc(if enabled {
+        kit::row("local-environment", t("Local environment"))
+            .desc(t(if enabled {
                 "Run agents on this computer. Turn off to use T3 Code only with remote environments."
             } else {
                 "Turned off. Agents only run in remote environments."
-            })
+            }))
             .control(kit::switch(
                 "local-environment",
                 enabled,
@@ -351,7 +352,7 @@ impl EnvironmentsPane {
 
     fn render_toggle(&self, shown: Shown, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let segment = |id: &'static str, label: &'static str, value: Shown, cx: &mut Context<Self>| {
+        let segment = |id: &'static str, label: String, value: Shown, cx: &mut Context<Self>| {
             let selected = shown == value;
             let foreground = theme.foreground;
             div()
@@ -387,8 +388,8 @@ impl EnvironmentsPane {
             .gap_0p5()
             .rounded(px(8.))
             .bg(theme.input.opacity(0.4))
-            .child(segment("environments-map", "Map", Shown::Map, cx))
-            .child(segment("environments-list", "List", Shown::List, cx))
+            .child(segment("environments-map", t_ctx("Map", "view switch: show machines as a diagram"), Shown::Map, cx))
+            .child(segment("environments-list", t_ctx("List", "view switch: show items as a list"), Shown::List, cx))
             .into_any_element()
     }
 
@@ -458,9 +459,12 @@ impl EnvironmentsPane {
             .child(fold_button(
                 SharedString::from(format!("environment-routes-{env}")),
                 if route_count == 1 {
-                    "Routes".into()
+                    t("Routes")
                 } else {
-                    format!("{route_count} routes")
+                    t_with(
+                        "{count, plural, one {{count} route} other {{count} routes}}",
+                        &[("count", &crate::i18n::number(route_count))],
+                    )
                 },
                 routes_open,
                 Fold::Routes,
@@ -469,7 +473,7 @@ impl EnvironmentsPane {
             .child(div().flex_none().child("·"))
             .child(fold_button(
                 SharedString::from(format!("environment-permissions-{env}")),
-                "Permissions".into(),
+                t("Permissions"),
                 permissions_open,
                 Fold::Permissions,
                 cx,
@@ -491,7 +495,7 @@ impl EnvironmentsPane {
         let switch_env = env.clone();
         let switch = div()
             .id(SharedString::from(format!("environment-switch-tip-{env}")))
-            .tooltip(tip(if enabled { "Switch off" } else { "Switch on" }))
+            .tooltip(tip(t(if enabled { "Switch off" } else { "Switch on" })))
             .child(kit::switch(
                 SharedString::from(format!("environment-switch-{env}")),
                 enabled,
@@ -552,7 +556,7 @@ impl EnvironmentsPane {
                     items.push(
                         popup::item("environment-rename", cx)
                             .child(lucide(Lucide::Pencil).size(px(16.)))
-                            .child("Rename…")
+                            .child(jsx("Rename…"))
                             .on_click(move |_, window, cx| {
                                 close(window, cx);
                                 RenameDialog::open(&stores, &env, &label, window, cx);
@@ -565,7 +569,7 @@ impl EnvironmentsPane {
                     items.push(
                         popup::item("environment-routes", cx)
                             .child(lucide(Lucide::Route).size(px(16.)))
-                            .child(if routes_open { "Hide routes" } else { "Routes" })
+                            .child(t(if routes_open { "Hide routes" } else { "Routes" }))
                             .on_click(move |_, window, cx| {
                                 close(window, cx);
                                 let _ = pane.update(cx, |this, cx| {
@@ -580,7 +584,7 @@ impl EnvironmentsPane {
                     items.push(
                         popup::item("environment-trace", cx)
                             .child(div().size(px(16.)))
-                            .child("Copy trace ID")
+                            .child(t("Copy trace ID"))
                             .on_click(move |_, window, cx| {
                                 close(window, cx);
                                 cx.write_to_clipboard(ClipboardItem::new_string(trace.clone()));
@@ -596,7 +600,7 @@ impl EnvironmentsPane {
                         popup::item("environment-remove", cx)
                             .text_color(danger)
                             .child(div().size(px(16.)))
-                            .child("Remove from this device…")
+                            .child(t("Remove from this device…"))
                             .on_click(move |_, window, cx| {
                                 close(window, cx);
                                 confirm_remove(&stores, &env, &label, window, cx);
@@ -631,9 +635,9 @@ impl EnvironmentsPane {
             parts.push(
                 div()
                     .child(if seconds > 0 {
-                        format!("retrying in {seconds}s")
+                        t_with("retrying in {seconds}s", &[("seconds", &crate::i18n::number(seconds))])
                     } else {
-                        "retrying".into()
+                        t("retrying")
                     })
                     .into_any_element(),
             );
@@ -642,7 +646,7 @@ impl EnvironmentsPane {
             }
         }
         if attempt > 0 {
-            parts.push(div().child(format!("attempt {attempt}")).into_any_element());
+            parts.push(div().child(crate::i18n::t_text("attempt {1}", &[&attempt.to_string()], None)).into_any_element());
         }
         if retry_at.is_some() || attempt > 0 {
             parts.push(div().child("·").into_any_element());
@@ -654,7 +658,7 @@ impl EnvironmentsPane {
                 .gap_0p5()
                 .cursor_pointer()
                 .hover(move |s| s.text_color(foreground))
-                .child("Details")
+                .child(t("Details"))
                 .child(
                     lucide(if open { Lucide::ChevronDown } else { Lucide::ChevronRight })
                         .size(px(12.)),
@@ -688,9 +692,9 @@ impl EnvironmentsPane {
         let mono = theme.mono_font_family.clone();
         let hops = diagnosis.hops.iter().map(|(_, label, result)| {
             let (mark, note) = match result {
-                HopResult::Ok => ("✓", ""),
-                HopResult::Failed => ("✕", "Failed"),
-                HopResult::Unchecked => ("–", "Not checked"),
+                HopResult::Ok => ("✓", String::new()),
+                HopResult::Failed => ("✕", t_ctx("Failed", "connection hop status")),
+                HopResult::Unchecked => ("–", t("Not checked")),
             };
             h_flex()
                 .gap_2()
@@ -747,7 +751,7 @@ impl EnvironmentsPane {
                         div()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.foreground)
-                            .child("What to try"),
+                            .child(jsx("What to try")),
                     )
                     .child(v_flex().text_color(theme.muted_foreground).children(steps))
                     .children(url.map(|url| {
@@ -758,7 +762,7 @@ impl EnvironmentsPane {
                             .cursor_pointer()
                             .hover(move |s| s.text_color(foreground))
                             .on_click(move |_, _, cx| cx.open_url(&url))
-                            .child("More info")
+                            .child(jsx("More info"))
                     })),
             )
             .child(
@@ -772,11 +776,11 @@ impl EnvironmentsPane {
                     .flex_wrap()
                     .gap_2()
                     .child(
-                        kit::outline_button_xs("diagnosis-retry", None, "Retry now", true, cx)
+                        kit::outline_button_xs("diagnosis-retry", None, t("Retry now"), true, cx)
                             .on_click(move |_, _, _| stores.retry_environment(&env)),
                     )
                     .child(
-                        kit::outline_button_xs("diagnosis-copy", None, "Copy diagnostics", true, cx)
+                        kit::outline_button_xs("diagnosis-copy", None, jsx("Copy diagnostics"), true, cx)
                             .on_click(move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
                             }),
@@ -840,7 +844,7 @@ impl EnvironmentsPane {
                                             .tw_2xs()
                                             .font_weight(FontWeight::NORMAL)
                                             .text_color(extra.success_foreground)
-                                            .child("In use"),
+                                            .child(t("In use")),
                                     )
                                 })
                                 .when(refused, |d| {
@@ -852,7 +856,7 @@ impl EnvironmentsPane {
                                             .tw_2xs()
                                             .font_weight(FontWeight::NORMAL)
                                             .text_color(extra.error_foreground)
-                                            .child("Sign-in refused"),
+                                            .child(t("Sign-in refused")),
                                     )
                                 }),
                         )
@@ -862,7 +866,7 @@ impl EnvironmentsPane {
                                 .tw_2xs()
                                 .text_color(theme.muted_foreground)
                                 .child(if learned {
-                                    format!("{address} · {}", "found automatically")
+                                    format!("{address} · {}", t("found automatically"))
                                 } else {
                                     address
                                 })
@@ -870,7 +874,7 @@ impl EnvironmentsPane {
                         .when(refused && address.is_some(), |d| {
                             d.child(
                                 div().tw_2xs().text_color(theme.muted_foreground).child(
-                                    "The host refused this device's sign-in. Pair this address again with Add route.",
+                                    jsx("The host refused this device's sign-in. Pair this address again with Add route."),
                                 ),
                             )
                         }),
@@ -884,7 +888,10 @@ impl EnvironmentsPane {
                         cx,
                     )
                     .rounded(px(4.))
-                    .tooltip(tip(format!("Reorder {label}, position {}", index + 1)))
+                    .tooltip(tip(t_with(
+                        "Reorder {route}, position {position}",
+                        &[("route", &label), ("position", &crate::i18n::number(index + 1))],
+                    )))
                     .on_click(up),
                 )
                 .when(removable, |d| {
@@ -896,18 +903,22 @@ impl EnvironmentsPane {
                             12.,
                             cx,
                         )
-                        .tooltip(tip("Remove route"))
+                        .tooltip(tip(jsx("Remove route")))
                         .on_click(move |_, window, cx| {
                             let (stores, env, id) = (stores.clone(), env.clone(), id.clone());
                             let title = match &address {
-                                Some(address) => format!("Remove {remove_label} route?\n{address}"),
-                                None => format!("Remove {remove_label} route?"),
+                                Some(address) => t_with(
+                                    "Remove {route} route?\n{address}",
+                                    &[("route", &remove_label), ("address", address)],
+                                ),
+                                None => t_with("Remove {route} route?", &[("route", &remove_label)]),
                             };
+                            let (remove, cancel) = (jsx("Remove"), t("Cancel"));
                             let answer = window.prompt(
                                 PromptLevel::Warning,
                                 &title,
                                 None,
-                                &["Remove", "Cancel"],
+                                &[remove.as_str(), cancel.as_str()],
                                 cx,
                             );
                             cx.spawn(async move |cx| {
@@ -935,7 +946,7 @@ impl EnvironmentsPane {
                         SharedString::from(format!("environment-add-route-{}", view.id)),
                         Some(Lucide::Plus),
                         12.,
-                        "Add route",
+                        t("Add route"),
                         cx,
                     )
                     .on_click(move |_, window, cx| {
@@ -974,12 +985,16 @@ impl EnvironmentsPane {
                         .pb_2()
                         .justify_between()
                         .gap_3()
-                        .child(div().child(*title))
+                        .child(div().child(t(title)))
                         .child(
                             div()
                                 .flex_none()
                                 .text_color(theme.muted_foreground)
-                                .child(if granted(scope) { "Allowed" } else { "Not granted" }),
+                                .child(if granted(scope) {
+                                    t_ctx("Allowed", "permission state")
+                                } else {
+                                    t("Not granted")
+                                }),
                         )
                 });
                 v_flex()
@@ -987,7 +1002,7 @@ impl EnvironmentsPane {
                     .py_3()
                     .tw_xs()
                     .child(div().text_color(theme.muted_foreground).child(
-                        "These permissions apply to your active route. Other routes may have different permissions.",
+                        jsx("These permissions apply to your active route. Other routes may have different permissions."),
                     ))
                     .child(h_flex().flex_wrap().children(rows))
                     .into_any_element()
@@ -1006,7 +1021,7 @@ impl EnvironmentsPane {
                     .py_3()
                     .tw_xs()
                     .text_color(theme.muted_foreground)
-                    .child(message)
+                    .child(t(message))
                     .into_any_element()
             }
         };
@@ -1049,17 +1064,17 @@ impl EnvironmentsPane {
                         div()
                             .tw_base()
                             .font_weight(FontWeight::MEDIUM)
-                            .child("No saved remote environments"),
+                            .child(jsx("No saved remote environments")),
                     )
                     .child(
                         div()
                             .tw_sm()
                             .text_color(theme.muted_foreground)
-                            .child(if cloud {
+                            .child(t(if cloud {
                                 "Click “Add environment” to pair another environment, or connect one from T3 Connect."
                             } else {
                                 "Click “Add environment” to pair another environment."
-                            }),
+                            })),
                     ),
             )
             .into_any_element()
@@ -1104,16 +1119,19 @@ impl EnvironmentsPane {
                 .iter()
                 .filter_map(|v| {
                     let value = preference(weights.get(v.id.as_str()).and_then(Value::as_f64));
-                    (value != 50).then(|| match value {
-                        100 => format!("{} prefer", v.label),
-                        25 => format!("{} less often", v.label),
-                        _ => format!("{} manual only", v.label),
+                    (value != 50).then(|| {
+                        let source = match value {
+                            100 => "{environment} prefer",
+                            25 => "{environment} less often",
+                            _ => "{environment} manual only",
+                        };
+                        t_with(source, &[("environment", &v.label)])
                     })
                 })
                 .collect();
             (!parts.is_empty()).then(|| parts.join(" · "))
         } else {
-            Some("Off".into())
+            Some(t_ctx("Off", "load balancing is turned off"))
         };
         let stores = self.stores.clone();
         let switch = kit::switch(
@@ -1166,7 +1184,7 @@ impl EnvironmentsPane {
                                 .tw_sm()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.foreground)
-                                .child("Load balancing"),
+                                .child(t("Load balancing")),
                         )
                         .children(summary.map(|summary| {
                             div()
@@ -1187,16 +1205,16 @@ impl EnvironmentsPane {
                     .py(px(10.))
                     .tw_xs()
                     .text_color(theme.muted_foreground)
-                    .child("New threads in shared projects start on the machine with the most free CPU and memory, weighted by each machine's preference.")
+                    .child(jsx("New threads in shared projects start on the machine with the most free CPU and memory, weighted by each machine's preference."))
                     .into_any_element(),
             );
             for view in views {
                 let value = preference(weights.get(view.id.as_str()).and_then(Value::as_f64));
                 let choices = vec![
-                    kit::choice("100", "Prefer"),
-                    kit::choice("50", "Normal"),
-                    kit::choice("25", "Less often"),
-                    kit::choice("0", "Manual only"),
+                    kit::choice("100", t("Prefer")),
+                    kit::choice("50", t_ctx("Normal", "load balancing preference")),
+                    kit::choice("25", t("Less often")),
+                    kit::choice("0", t("Manual only")),
                 ];
                 let stores = self.stores.clone();
                 let env = view.id.clone();
@@ -1248,12 +1266,12 @@ impl Render for EnvironmentsPane {
             Shown::List
         };
         let stores = self.stores.clone();
-        let add = kit::ghost_button("add-environment", Some(Lucide::Plus), 12., "Add environment", cx)
-            .tooltip(tip("Add environment"))
+        let add = kit::ghost_button("add-environment", Some(Lucide::Plus), 12., t("Add environment"), cx)
+            .tooltip(tip(t("Add environment")))
             .on_click(move |_, window, cx| {
                 super::add::open_add_environment(&stores, None, window, cx)
             });
-        let mut environments = kit::section("Environments")
+        let mut environments = kit::section(t("Environments"))
             .header_action(add)
             .when(room_for_map, |s| s.title_action(self.render_toggle(shown, cx)));
         match shown {
@@ -1277,7 +1295,7 @@ impl Render for EnvironmentsPane {
         };
         v_flex()
             .gap_8()
-            .child(kit::section("This app").child(self.render_local(cx)))
+            .child(kit::section(t("This app")).child(self.render_local(cx)))
             .child(environments)
             .children(linked)
             .children(self.render_load_balancing(&views, cx))
@@ -1387,13 +1405,15 @@ fn confirm_remove(stores: &Stores, env: &EnvId, label: &str, window: &mut Window
         return;
     }
     let (stores, env) = (stores.clone(), env.clone());
+    let message = t_with(
+        "Remove {environment} from this device?\nThis forgets its pairing, credentials, and cached threads here. Switch it off instead to keep it saved.",
+        &[("environment", label)],
+    );
+    let (title, description) = message.split_once('\n').unwrap_or((&message, ""));
     super::connect::open_confirm(
         dialog::Confirm {
-            title: format!("Remove {label} from this device?").into(),
-            description: Some(
-                "This forgets its pairing, credentials, and cached threads here. Switch it off instead to keep it saved."
-                    .into(),
-            ),
+            title: title.to_owned().into(),
+            description: (!description.is_empty()).then(|| description.to_owned().into()),
             destructive: true,
             on_confirm: std::rc::Rc::new(move |_, cx| stores.remove_environment(&env, cx)),
         },
@@ -1454,14 +1474,14 @@ impl Render for LocalConfirm {
             }))
             .child(
                 dialog::popup("local-environment-popup", 512., cx)
-                    .child(dialog::header(title, Some(description.into()), cx))
+                    .child(dialog::header(t(title), Some(t(description).into()), cx))
                     .child(
                         dialog::footer(cx)
                             .child(
                                 dialog::button_with(
                                     "local-environment-cancel",
                                     None,
-                                    "Cancel",
+                                    t("Cancel"),
                                     Variant::Outline,
                                     !updating,
                                     cx,
@@ -1476,7 +1496,7 @@ impl Render for LocalConfirm {
                                 dialog::button_with(
                                     "local-environment-confirm",
                                     None,
-                                    if updating { "Restarting…" } else { confirm },
+                                    t(if updating { "Restarting…" } else { confirm }),
                                     if self.enabled {
                                         Variant::Destructive
                                     } else {
@@ -1555,16 +1575,16 @@ impl Render for RenameDialog {
             .on_click(|_, window, cx| overlay::close(window, cx))
             .child(
                 dialog::popup("rename-environment-popup", 448., cx)
-                    .child(dialog::header("Rename environment", Some("Only this device sees the new name.".into()), cx))
+                    .child(dialog::header(jsx("Rename environment"), Some("Only this device sees the new name.".into()), cx))
                     .child(div().px_6().pb_4().child(kit::input_field(&self.input, 396., false, cx)))
                     .child(
                         dialog::footer(cx)
                             .child(
-                                dialog::button("rename-cancel", None, "Cancel", Variant::Outline, cx)
+                                dialog::button("rename-cancel", None, jsx("Cancel"), Variant::Outline, cx)
                                     .on_click(|_, window, cx| overlay::close(window, cx)),
                             )
                             .child(
-                                dialog::button("rename-save", None, "Save", Variant::Primary, cx)
+                                dialog::button("rename-save", None, t("Save"), Variant::Primary, cx)
                                     .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                             ),
                     ),

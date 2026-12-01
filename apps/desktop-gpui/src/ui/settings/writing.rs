@@ -2,6 +2,7 @@
 //! instructions, review guide instructions and model, and the writer model. The instruction
 //! fields keep a draft until they lose focus, so they are views of their own.
 
+use crate::i18n::t;
 use super::kit;
 use super::{SettingsView, patch};
 use crate::state::Stores;
@@ -18,6 +19,9 @@ pub struct Instructions {
     pointer: &'static str,
     save: fn(String) -> Value,
     edited: bool,
+    placeholder: &'static str,
+    /// The locale the placeholder is in.
+    locale: &'static str,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -77,13 +81,20 @@ impl Instructions {
             pointer,
             save,
             edited: false,
+            placeholder,
+            locale: "en",
             _subscriptions: subscriptions,
         }
     }
 }
 
 impl Render for Instructions {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.locale != crate::i18n::locale() {
+            self.locale = crate::i18n::locale();
+            let placeholder = t(self.placeholder);
+            self.input.update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
+        }
         let theme = cx.theme().clone();
         let frame = div()
             .rounded(px(8.))
@@ -154,8 +165,8 @@ impl SettingsView {
         let on = !value.is_null();
         let seed = self.server("textGenerationModelSelection", cx);
         let stores = self.stores.clone();
-        kit::row(id, title)
-            .desc(description)
+        kit::row(id, t(title))
+            .desc(t(description))
             .control(
                 h_flex()
                     .flex_wrap()
@@ -165,7 +176,7 @@ impl SettingsView {
                     .child(
                         div()
                             .id(SharedString::from(format!("{id}-toggle")))
-                            .tooltip(crate::ui::widgets::tip(switch_label))
+                            .tooltip(crate::ui::widgets::tip(t(switch_label)))
                             .child(kit::switch(
                                 SharedString::from(format!("{id}-switch")),
                                 on,
@@ -199,8 +210,8 @@ impl SettingsView {
                 "Use a separate review guide model",
                 cx,
             ),
-            kit::row("review-guide-instructions", "Review guide instructions")
-                .desc("Your preferences for review guides: what to show first, dwell on, or skip. The guide's format and coverage stay the same.")
+            kit::row("review-guide-instructions", t("Review guide instructions"))
+                .desc(t("Your preferences for review guides: what to show first, dwell on, or skip. The guide's format and coverage stay the same."))
                 .reset(
                     instructions.as_str().is_some_and(|s| !s.is_empty()),
                     move |_, _| patch(&reset, json!({"reviewGuideInstructions": ""})),

@@ -2,6 +2,8 @@
 //! from, with how it stands and which platforms it offers, and `DeviceHostEditor` for a machine
 //! over SSH (`deviceHostsSettings.logic.ts`, `deviceHostConnectionChecks.ts`).
 
+use crate::i18n::{t, t_ctx, t_with};
+use crate::ui::settings::kit::jsx;
 use super::SettingsView;
 use super::form;
 use super::kit;
@@ -59,7 +61,7 @@ pub fn update_device_hosts(hosts: &[Value], host: &Value, remove: bool, original
         let matches: Vec<&Value> = hosts.iter().filter(|c| same_destination(c, destination)).collect();
         if matches.len() > 1 {
             return Err(
-                "Multiple hosts match this SSH destination. Select the environment to edit its hosts.".into(),
+                t("Multiple hosts match this SSH destination. Select the environment to edit its hosts."),
             );
         }
         Ok(matches.first().copied())
@@ -117,7 +119,7 @@ fn host_status(state: Option<&Value>, host_id: &str) -> Option<Status> {
     let Some(state) = state else {
         return Some(Status {
             tone: Tone::Pending,
-            label: "Loading".into(),
+            label: t("Loading"),
             detail: None,
             action: None,
         });
@@ -145,20 +147,20 @@ fn host_status(state: Option<&Value>, host_id: &str) -> Option<Status> {
             };
             Some(Status {
                 tone: Tone::Warning,
-                label: label.into(),
+                label: t(label),
                 detail,
                 action: None,
             })
         }
         Some("installing" | "starting") => Some(Status {
             tone: Tone::Pending,
-            label: "Starting".into(),
+            label: t("Starting"),
             detail,
             action: None,
         }),
         Some("failed") => Some(Status {
             tone: Tone::Error,
-            label: "Failed".into(),
+            label: t_ctx("Failed", "device host status"),
             detail,
             action: None,
         }),
@@ -220,7 +222,7 @@ impl SettingsView {
                         }
                         let label = this.environment_label(cx);
                         this.stores.show_toast(
-                            Toast::error(failure).error_description(format!(
+                            Toast::error(t(failure)).error_description(format!(
                                 "{label}: {}",
                                 crate::model::vcs::error_message(&error)
                             )),
@@ -248,7 +250,7 @@ impl SettingsView {
             ),
             Err(error) => {
                 self.stores
-                    .show_toast(Toast::error("Device host not saved").error_description(error), cx);
+                    .show_toast(Toast::error(t("Device host not saved")).error_description(error), cx);
             }
         }
     }
@@ -304,9 +306,12 @@ impl SettingsView {
             let _ = this.update(cx, |this, cx| {
                 this.devices.testing.remove(&id);
                 let toast = match result {
-                    Ok(_) => Toast::success(format!("{label}: connection checks passed"))
-                        .description("Connected or already available locally on each selected environment."),
-                    Err(error) => Toast::error(format!("{label}: 1 of 1 environments failed"))
+                    Ok(_) => Toast::success(t_with("{host}: connection checks passed", &[("host", &label)]))
+                        .description(t("Connected or already available locally on each selected environment.")),
+                    Err(error) => Toast::error(t_with(
+                        "{count, plural, one {{host}: {count} of {total} environments failed} other {{host}: {count} of {total} environments failed}}",
+                        &[("host", &label), ("count", "1"), ("total", "1")],
+                    ))
                         .error_description(format!("{environment}: {}", crate::model::vcs::error_message(&error))),
                 };
                 this.stores.show_toast(toast, cx);
@@ -350,9 +355,9 @@ impl SettingsView {
             });
         rows.push(self.source_row(
             "local",
-            "Local simulators",
+            &t("Local simulators"),
             None,
-            "Simulators and emulators installed on this environment's machine.".into(),
+            t("Simulators and emulators installed on this environment's machine."),
             local_status,
             active.then(|| local.as_ref().and_then(|l| l.get("platforms")).and_then(Value::as_array).cloned()).flatten(),
             None,
@@ -361,11 +366,11 @@ impl SettingsView {
         for host in hosts("deviceHosts") {
             let id = str_field(&host, "id").unwrap_or_default().to_owned();
             let status = if self.devices.testing.contains(&id) {
-                Some(Status { tone: Tone::Pending, label: "Testing connection".into(), detail: None, action: None })
+                Some(Status { tone: Tone::Pending, label: t("Testing connection"), detail: None, action: None })
             } else {
                 active.then(|| host_status(state.as_ref(), &id)).flatten().map(|mut status| {
                     if status.tone == Tone::Error && retry_supported {
-                        status.label = "Can't connect".into();
+                        status.label = t("Can't connect");
                         status.action = Some(("Retry", json!({"retryHostId": id})));
                     }
                     status
@@ -423,11 +428,13 @@ impl SettingsView {
                     &format!("eas-{id}"),
                     str_field(&host, "label").unwrap_or_default(),
                     Some("Expo"),
-                    format!(
-                        "Up to {sessions} {} at once, each stopped after {} min or {} idle min",
-                        if sessions == 1 { "session" } else { "sessions" },
-                        number("maxSessionMinutes"),
-                        number("idleMinutes")
+                    t_with(
+                        "Up to {sessions, plural, one {{sessions} session} other {{sessions} sessions}} at once, each stopped after {maxMinutes} min or {idleMinutes} idle min",
+                        &[
+                            ("sessions", &sessions.to_string()),
+                            ("maxMinutes", &number("maxSessionMinutes").to_string()),
+                            ("idleMinutes", &number("idleMinutes").to_string()),
+                        ],
                     ),
                     active.then(|| host_status(state.as_ref(), &id)).flatten(),
                     active.then(|| host_platforms(state.as_ref(), &id)).flatten(),
@@ -472,7 +479,7 @@ impl SettingsView {
             }
         }
         let add_enabled = !disabled && self.devices.editor.is_none();
-        let add_trigger = kit::outline_button("add-device-source", Some(Lucide::Plus), "Add source", add_enabled, cx)
+        let add_trigger = kit::outline_button("add-device-source", Some(Lucide::Plus), jsx("Add source"), add_enabled, cx)
             .child(lucide(Lucide::ChevronDown).size(px(14.)).text_color(theme.muted_foreground));
         let add_menu: AnyElement = if add_enabled {
             let view = view.clone();
@@ -485,7 +492,7 @@ impl SettingsView {
                     let muted = cx.theme().muted_foreground;
                     let (view, ssh_popover) = (view.clone(), popover.clone());
                     popup::menu(cx)
-                        .child(popup::item("add-ssh-host", cx).child("Machine over SSH").on_click(
+                        .child(popup::item("add-ssh-host", cx).child(jsx("Machine over SSH")).on_click(
                             move |_, window, cx| {
                                 ssh_popover.update(cx, |state, cx| state.dismiss(window, cx));
                                 let _ = view.update(cx, |this, cx| this.open_host_editor(None, window, cx));
@@ -495,7 +502,7 @@ impl SettingsView {
                             menu.child(
                                 popup::item("add-eas-host", cx)
                                     .text_color(muted)
-                                    .child("Expo Simulators")
+                                    .child(t("Expo Simulators"))
                                     .tooltip(tip(unported)),
                             )
                         })
@@ -503,7 +510,7 @@ impl SettingsView {
                             menu.child(
                                 popup::item("add-simlock-host", cx)
                                     .text_color(muted)
-                                    .child("Simlock pool (alpha)")
+                                    .child(jsx("Simlock pool (alpha)"))
                                     .tooltip(tip(unported)),
                             )
                         })
@@ -512,7 +519,7 @@ impl SettingsView {
         } else {
             add_trigger.into_any_element()
         };
-        kit::section("Device sources")
+        kit::section(t("Device sources"))
             .header_action(add_menu)
             .children(rows)
             .into_any_element()
@@ -536,7 +543,7 @@ impl SettingsView {
         let theme = cx.theme().clone();
         let edit_enabled = !disabled && edit.is_some();
         let unported = edit.is_none();
-        let edit_button = kit::outline_button(SharedString::from(format!("{key}-edit")), None, "Edit", edit_enabled, cx)
+        let edit_button = kit::outline_button(SharedString::from(format!("{key}-edit")), None, jsx("Edit"), edit_enabled, cx)
             .when(unported, |b| {
                 b.tooltip(tip("Editing this source is not available in the native desktop client yet."))
             })
@@ -550,7 +557,7 @@ impl SettingsView {
             16.,
             cx,
         )
-        .tooltip(tip("More"));
+        .tooltip(tip(t("More")));
         let more: AnyElement = if disabled {
             div().opacity(0.64).child(more).into_any_element()
         } else {
@@ -566,12 +573,12 @@ impl SettingsView {
                     popup::menu(cx)
                         .children(extra.clone().map(|(label, run)| {
                             let popover = popover.clone();
-                            popup::item("source-extra", cx).child(label).on_click(move |_, window, cx| {
+                            popup::item("source-extra", cx).child(jsx(label)).on_click(move |_, window, cx| {
                                 popover.update(cx, |state, cx| state.dismiss(window, cx));
                                 run(window, cx);
                             })
                         }))
-                        .child(popup::item("source-remove", cx).text_color(danger).child("Remove").on_click(
+                        .child(popup::item("source-remove", cx).text_color(danger).child(jsx("Remove")).on_click(
                             move |_, window, cx| {
                                 remove_popover.update(cx, |state, cx| state.dismiss(window, cx));
                                 remove(window, cx);
@@ -605,7 +612,7 @@ impl SettingsView {
                     .id(SharedString::from(format!("{key}-status-action")))
                     .underline()
                     .cursor_pointer()
-                    .child(label)
+                    .child(t(label))
                     .on_click(move |_, _, _| stores.client.call("device.list", input.clone()))
             });
             let details = status.detail.clone().filter(|_| status.tone == Tone::Warning).map(|detail| {
@@ -614,7 +621,7 @@ impl SettingsView {
                     .underline()
                     .cursor_pointer()
                     .tooltip(tip(detail))
-                    .child("Details")
+                    .child(t("Details"))
             });
             h_flex()
                 .mt_1()
@@ -661,7 +668,7 @@ impl SettingsView {
                         let reason = str_field(&entry, "reason")
                             .map(str::to_owned)
                             .filter(|_| !available)
-                            .unwrap_or_else(|| if available { String::new() } else { "Not set up on this machine.".into() });
+                            .unwrap_or_else(|| if available { String::new() } else { t("Not set up on this machine.") });
                         let tooltip = if reason.is_empty() { line } else { format!("{line}\n{reason}") };
                         let accent = theme.accent;
                         Some(
@@ -778,9 +785,9 @@ impl HostEditor {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value))
         };
         let label = input(text("label"), "Mac mini", window, cx);
-        let target = input(text("target"), "user@host or SSH alias", window, cx);
-        let identity = input(text("identityFile"), "SSH config default", window, cx);
-        let port = input(text("port"), "Default", window, cx);
+        let target = input(text("target"), &t("user@host or SSH alias"), window, cx);
+        let identity = input(text("identityFile"), &t("SSH config default"), window, cx);
+        let port = input(text("port"), &t_ctx("Default", "uses the default SSH port"), window, cx);
         let subscriptions = [&label, &target, &identity, &port]
             .into_iter()
             .map(|state| {
@@ -879,22 +886,22 @@ impl Render for HostEditor {
         let valid = self.draft(cx).is_some();
         let [label, ..] = self.values(cx);
         let summary = match &result {
-            Some(None) => "Checking environments…",
-            Some(Some(Err(_))) => "1 of 1 failed",
-            Some(Some(Ok(_))) => "Connection checks passed",
-            None => "Check access before saving",
+            Some(None) => t("Checking environments…"),
+            Some(Some(Err(_))) => t_with("{failed} of {total} failed", &[("failed", "1"), ("total", "1")]),
+            Some(Some(Ok(_))) => t("Connection checks passed"),
+            None => t("Check access before saving"),
         };
         let test_enabled = !self.busy && !checking && valid;
-        let test_button = kit::outline_button("device-host-test", None, "Test connection", test_enabled, cx)
+        let test_button = kit::outline_button("device-host-test", None, jsx("Test connection"), test_enabled, cx)
             .when(checking, |b| b.child(super::providers::layout::spinner(12., cx)))
             .when(test_enabled, |b| b.on_click(cx.listener(|this, _, _, cx| this.test(cx))));
         let result_row = result.clone().flatten().map(|result| {
-            let (icon, text, color): (Option<Lucide>, &str, Hsla) = match &result {
+            let (icon, text, color): (Option<Lucide>, String, Hsla) = match &result {
                 Ok(summary) if str_field(summary, "kind") == Some("local") => {
-                    (Some(Lucide::Monitor), "Already available locally", theme.muted_foreground)
+                    (Some(Lucide::Monitor), jsx("Already available locally"), theme.muted_foreground)
                 }
-                Ok(_) => (Some(Lucide::Check), "Connected", theme.muted_foreground),
-                Err(_) => (Some(Lucide::X), "Failed", theme.danger),
+                Ok(_) => (Some(Lucide::Check), jsx("Connected"), theme.muted_foreground),
+                Err(_) => (Some(Lucide::X), t_ctx("Failed", "connection check status"), theme.danger),
             };
             let platforms: Vec<Value> = result
                 .as_ref()
@@ -950,7 +957,7 @@ impl Render for HostEditor {
                                 div()
                                     .id("device-host-show-error")
                                     .cursor_pointer()
-                                    .child(if open { "▾ Show error" } else { "▸ Show error" })
+                                    .child(format!("{} {}", if open { "▾" } else { "▸" }, jsx("Show error")))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.show_error = !this.show_error;
                                         cx.notify();
@@ -988,8 +995,15 @@ impl Render for HostEditor {
                 dialog::popup("device-host-editor-popup", 512., cx)
                     .child(
                         dialog::header(
-                            if self.original.is_none() { "Add device host" } else { "Edit device host" },
-                            Some(format!("Connect from {}. Hosts on the same machine are skipped.", self.environment).into()),
+                            t(if self.original.is_none() { "Add device host" } else { "Edit device host" }),
+                            Some(
+                                format!(
+                                    "{} {}",
+                                    t_with("Connect from {environment}.", &[("environment", &self.environment)]),
+                                    jsx("Hosts on the same machine are skipped.")
+                                )
+                                .into(),
+                            ),
                             cx,
                         )
                         .pb_3(),
@@ -1000,8 +1014,8 @@ impl Render for HostEditor {
                             .pt_1()
                             .pb_6()
                             .gap_4()
-                            .child(form::field("Name", None, form::input(&self.label, cx), cx))
-                            .child(form::field("SSH target", None, form::input(&self.target, cx), cx))
+                            .child(form::field(t("Name"), None, form::input(&self.label, cx), cx))
+                            .child(form::field(jsx("SSH target"), None, form::input(&self.target, cx), cx))
                             .child(
                                 v_flex()
                                     .tw_sm()
@@ -1010,7 +1024,7 @@ impl Render for HostEditor {
                                             .id("device-host-options")
                                             .cursor_pointer()
                                             .text_color(theme.muted_foreground)
-                                            .child(if options_open { "▾ SSH options" } else { "▸ SSH options" })
+                                            .child(format!("{} {}", if options_open { "▾" } else { "▸" }, jsx("SSH options")))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.options_open = !this.options_open;
                                                 cx.notify();
@@ -1022,20 +1036,20 @@ impl Render for HostEditor {
                                                 .mt_3()
                                                 .gap_3()
                                                 .child(div().flex_1().min_w_0().child(form::field(
-                                                    "Identity file",
+                                                    jsx("Identity file"),
                                                     None,
                                                     form::input(&self.identity, cx),
                                                     cx,
                                                 )))
                                                 .child(div().w(px(112.)).flex_none().child(form::field(
-                                                    "Port",
+                                                    jsx("Port"),
                                                     None,
                                                     form::input(&self.port, cx),
                                                     cx,
                                                 ))),
                                         )
                                         .child(div().mt_2().child(form::note(
-                                            "Optional. Resolved separately on each environment.",
+                                            jsx("Optional. Resolved separately on each environment."),
                                             cx,
                                         )))
                                     }),
@@ -1060,13 +1074,13 @@ impl Render for HostEditor {
                     .child(
                         dialog::footer(cx)
                             .child(
-                                dialog::button_with("device-host-cancel", None, "Cancel", Variant::Ghost, !self.busy, cx)
+                                dialog::button_with("device-host-cancel", None, t("Cancel"), Variant::Ghost, !self.busy, cx)
                                     .when(!self.busy, |b| {
                                         b.on_click(cx.listener(|_, _, _, cx| cx.emit(HostEvent::Close)))
                                     }),
                             )
                             .child(
-                                dialog::button_with("device-host-save", None, "Save host", Variant::Primary, save_enabled, cx)
+                                dialog::button_with("device-host-save", None, jsx("Save host"), Variant::Primary, save_enabled, cx)
                                     .when(self.busy, |b| b.child(super::providers::layout::spinner(12., cx)))
                                     .when(save_enabled, |b| {
                                         b.on_click(cx.listener(|this, _, window, cx| this.save(window, cx)))

@@ -1,6 +1,8 @@
 //! `ProjectIconPickerDialog`: a Lucide icon, an emoji or a monogram for a project, with the
 //! picked color; and `ProjectFavicon`'s drawing of the override it saves.
 
+use crate::i18n::t;
+use crate::ui::settings::kit::jsx;
 use crate::ui::dialog::{self, Variant};
 use crate::ui::settings::form;
 use crate::ui::widgets::{Typography, monogram, project_badge};
@@ -296,9 +298,9 @@ impl IconPicker {
             Some("monogram") => field("text").unwrap_or_default().to_owned(),
             _ => monogram(name),
         };
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search all Lucide icons"));
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder(t("Search all Lucide icons")));
         let letters = cx.new(|cx| InputState::new(window, cx).default_value(letters_value));
-        let custom = cx.new(|cx| InputState::new(window, cx).placeholder("Paste an emoji"));
+        let custom = cx.new(|cx| InputState::new(window, cx).placeholder(t("Paste an emoji")));
         let subscriptions = vec![
             cx.subscribe(&query, |_, _, event: &InputEvent, cx| {
                 if let InputEvent::Change = event {
@@ -400,7 +402,7 @@ impl Render for IconPicker {
         let dark = theme.is_dark();
         let monogram_text = self.monogram(cx);
         let valid = valid_monogram(&monogram_text);
-        let segment = |id: &'static str, label: &'static str, mode: Mode| {
+        let segment = |id: &'static str, label: String, mode: Mode| {
             form::segment(id, label, self.mode == mode, true, cx)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.mode = mode;
@@ -410,9 +412,9 @@ impl Render for IconPicker {
         };
         let modes = form::segmented(
             vec![
-                segment("icon-mode-lucide", "Icons", Mode::Lucide),
-                segment("icon-mode-emoji", "Emoji", Mode::Emoji),
-                segment("icon-mode-monogram", "Monogram", Mode::Monogram),
+                segment("icon-mode-lucide", jsx("Icons"), Mode::Lucide),
+                segment("icon-mode-emoji", jsx("Emoji"), Mode::Emoji),
+                segment("icon-mode-monogram", jsx("Monogram"), Mode::Monogram),
             ],
             cx,
         );
@@ -424,7 +426,7 @@ impl Render for IconPicker {
                         .tw_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.muted_foreground)
-                        .child("Color"),
+                        .child(jsx("Color")),
                 )
                 .child(h_flex().flex_wrap().gap_1p5().children(COLORS.iter().map(
                     |(value, _, swatch, _, _)| {
@@ -463,7 +465,7 @@ impl Render for IconPicker {
                         .text_center()
                         .tw_sm()
                         .text_color(theme.muted_foreground)
-                        .child("No icons found.")
+                        .child(jsx("No icons found."))
                         .into_any_element()
                 } else {
                     Self::grid(
@@ -518,12 +520,12 @@ impl Render for IconPicker {
                     v_flex()
                         .flex_1()
                         .gap_2()
-                        .child(form::label("Letters", None, cx))
+                        .child(form::label(jsx("Letters"), None, cx))
                         .child(
                             form::input(&self.letters, cx)
                                 .when(!valid, |d| d.border_color(theme.danger.opacity(0.36))),
                         )
-                        .child(form::note("One or two letters or numbers.", cx)),
+                        .child(form::note(jsx("One or two letters or numbers."), cx)),
                 )
                 .into_any_element(),
             Mode::Emoji => v_flex()
@@ -554,7 +556,7 @@ impl Render for IconPicker {
                                 .tw_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.muted_foreground)
-                                .child("Or paste any emoji"),
+                                .child(jsx("Or paste any emoji")),
                         )
                         .child(form::input(&self.custom, cx)),
                 )
@@ -574,8 +576,8 @@ impl Render for IconPicker {
                 dialog::popup("project-icon-picker-popup", 512., cx)
                     .child(
                         dialog::header(
-                            "Choose project icon",
-                            Some("Choose an icon, emoji, or monogram.".into()),
+                            t("Choose project icon"),
+                            Some(jsx("Choose an icon, emoji, or monogram.").into()),
                             cx,
                         )
                         .pb_3(),
@@ -595,11 +597,11 @@ impl Render for IconPicker {
                     .child(
                         dialog::footer(cx)
                             .child(
-                                dialog::button("icon-cancel", None, "Cancel", Variant::Outline, cx)
+                                dialog::button("icon-cancel", None, t("Cancel"), Variant::Outline, cx)
                                     .on_click(cx.listener(|_, _, _, cx| cx.emit(PickerEvent::Close))),
                             )
                             .child(
-                                dialog::button_with("icon-save", None, "Save icon", Variant::Primary, save_enabled, cx)
+                                dialog::button_with("icon-save", None, jsx("Save icon"), Variant::Primary, save_enabled, cx)
                                     .when(save_enabled, |b| {
                                         b.on_click(cx.listener(|this, _, _, cx| this.save(cx)))
                                     }),

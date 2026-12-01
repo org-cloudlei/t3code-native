@@ -5,6 +5,8 @@
 //! The Electron app signs in inside Clerk's own modal. This client has no browser engine, so it
 //! finishes the sign-in in the system browser and shows a dialog while it waits.
 
+use crate::i18n::t;
+use crate::ui::settings::kit::jsx;
 use super::super::kit;
 use crate::environment::EnvId;
 use crate::environment::cloud::{self, Availability, Discovered};
@@ -55,7 +57,7 @@ pub(crate) fn render_sidebar(cx: &App) -> Option<AnyElement> {
                         .flex_none()
                         .text_color(extra.nav_muted.opacity(0.8)),
                 )
-                .child("Sign in to T3 Connect")
+                .child(t("Sign in to T3 Connect"))
                 .on_click(move |_, window, cx| SignInDialog::open(&stores, window, cx))
                 .into_any_element(),
         ),
@@ -103,7 +105,7 @@ pub(crate) fn render_sidebar(cx: &App) -> Option<AnyElement> {
                                     .child(
                                         popup::item("t3-connect-sign-out", cx)
                                             .child(lucide(Lucide::LogOut).size(px(16.)))
-                                            .child("Sign out")
+                                            .child(jsx("Sign out"))
                                             .on_click(move |_, window, cx| {
                                                 popover.update(cx, |state, cx| state.dismiss(window, cx));
                                                 stores.sign_out_of_connect(cx);
@@ -170,7 +172,7 @@ impl Render for SignInDialog {
             .child(
                 dialog::popup("t3-connect-sign-in-popup", 448., cx)
                     .child(dialog::header(
-                        "Sign in to T3 Connect",
+                        t("Sign in to T3 Connect"),
                         Some("Continue in your browser. T3 Code finishes signing in when you're done.".into()),
                         cx,
                     ))
@@ -186,7 +188,7 @@ impl Render for SignInDialog {
                     )
                     .child(
                         dialog::footer(cx).child(
-                            dialog::button("t3-connect-sign-in-cancel", None, "Cancel", Variant::Outline, cx)
+                            dialog::button("t3-connect-sign-in-cancel", None, t("Cancel"), Variant::Outline, cx)
                                 .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))),
                         ),
                     )
@@ -224,12 +226,21 @@ impl Render for RemoveDialog {
         let theme = cx.theme().clone();
         let discovery = &self.stores.environments.read(cx).cloud.discovery;
         // `relayEnvironmentRegistration`.
+        let settings = jsx("T3 Connect settings");
         let registration = if discovery.get(self.env.as_str()).is_some() {
-            "It stays on your T3 Connect account and keeps its host space. Deregister it in T3 Connect settings to free it."
+            crate::i18n::t_text(
+                "It stays on your T3 Connect account and keeps its host space. Deregister it in {1} to free it.",
+                &[&settings],
+                None,
+            )
         } else if discovery.listed {
-            "It's no longer on your T3 Connect account."
+            t("It's no longer on your T3 Connect account.")
         } else {
-            "This doesn't change your T3 Connect account. To deregister it there, use T3 Connect settings."
+            crate::i18n::t_text(
+                "This doesn't change your T3 Connect account. To deregister it there, use {1}.",
+                &[&settings],
+                None,
+            )
         };
         dialog::overlay("t3-connect-remove-dialog", cx)
             .track_focus(&self.focus)
@@ -244,8 +255,8 @@ impl Render for RemoveDialog {
                 dialog::popup("t3-connect-remove-popup", 512., cx)
                     .child(
                         dialog::header(
-                            format!("Remove {} from this device?", self.label),
-                            Some("This forgets its pairing, credentials, and cached threads here.".into()),
+                            crate::i18n::t_text("Remove {1} from this device?", &[&self.label], None),
+                            Some(jsx("This forgets its pairing, credentials, and cached threads here.").into()),
                             cx,
                         )
                         .child(div().tw_sm().text_color(theme.muted_foreground).child(registration)),
@@ -253,14 +264,14 @@ impl Render for RemoveDialog {
                     .child(
                         dialog::footer(cx)
                             .child(
-                                dialog::button("t3-connect-remove-cancel", None, "Cancel", Variant::Outline, cx)
+                                dialog::button("t3-connect-remove-cancel", None, jsx("Cancel"), Variant::Outline, cx)
                                     .on_click(cx.listener(|_, _, window, cx| overlay::close(window, cx))),
                             )
                             .child(
                                 dialog::button(
                                     "t3-connect-remove-confirm",
                                     None,
-                                    "Remove from this device",
+                                    jsx("Remove from this device"),
                                     Variant::Destructive,
                                     cx,
                                 )
@@ -275,13 +286,13 @@ impl Render for RemoveDialog {
 }
 
 /// `connectAvailabilityText`.
-pub(super) fn availability_text(availability: Availability) -> &'static str {
-    match availability {
+pub(super) fn availability_text(availability: Availability) -> String {
+    t(match availability {
         Availability::Online => "Relay online",
         Availability::Offline => "Relay offline",
         Availability::Checking => "Checking relay status…",
         Availability::Error => "Relay status unavailable",
-    }
+    })
 }
 
 /// The account's machines this app has not added through T3 Connect, as rows with an Add
@@ -320,23 +331,23 @@ pub(super) fn cloud_rows(
                 .and_then(crate::environment::compatibility_failure)
                 .map(|failure| failure.detail);
             let unsupported = compatibility.is_some();
-            let not_added = if saved_without_relay(&id) {
+            let not_added = t(if saved_without_relay(&id) {
                 "Saved without T3 Connect"
             } else {
                 "Not added"
-            };
+            });
             let offline_reason = (discovered.availability == Availability::Offline)
                 .then(|| status.and_then(|s| s.offline_reason()))
                 .flatten();
             let status_text = if unsupported {
-                format!("T3 Connect · {not_added} · Client not supported")
+                format!("T3 Connect · {not_added} · {}", t("Client not supported"))
             } else if let Some(reason) = offline_reason {
                 reason.to_owned()
             } else if discovered.availability == Availability::Error {
                 discovered
                     .error
                     .clone()
-                    .unwrap_or_else(|| format!("T3 Connect · {not_added} · Relay status unavailable"))
+                    .unwrap_or_else(|| format!("T3 Connect · {not_added} · {}", t("Relay status unavailable")))
             } else {
                 format!("T3 Connect · {not_added} · {}", availability_text(discovered.availability))
             };
@@ -350,27 +361,29 @@ pub(super) fn cloud_rows(
                 offline_reason
                     .map(str::to_owned)
                     .or_else(|| (discovered.availability == Availability::Error).then(|| discovered.error.clone()).flatten())
-                    .unwrap_or_else(|| match discovered.availability {
-                        Availability::Online => "Relay online".into(),
-                        Availability::Offline => "Relay offline".into(),
-                        Availability::Checking => "Checking relay status".into(),
-                        Availability::Error => "Relay status unavailable".into(),
+                    .unwrap_or_else(|| {
+                        t(match discovered.availability {
+                            Availability::Online => "Relay online",
+                            Availability::Offline => "Relay offline",
+                            Availability::Checking => "Checking relay status",
+                            Availability::Error => "Relay status unavailable",
+                        })
                     })
             });
             let machine = crate::environment::machine_icon(crate::environment::machine_kind(
                 status.and_then(|s| s.descriptor.as_ref()),
                 None,
             ));
-            let label = if connecting.contains(&env) {
+            let label = t(if connecting.contains(&env) {
                 "Adding…"
             } else if saved_without_relay(&id) {
                 "Add route"
             } else {
                 "Add"
-            };
+            });
             let button = if unsupported {
-                primary_sm(SharedString::from(format!("cloud-add-{id}")), "Add", false, cx)
-                    .tooltip(tip(compatibility.clone().unwrap_or_else(|| "Client not supported".into())))
+                primary_sm(SharedString::from(format!("cloud-add-{id}")), t("Add"), false, cx)
+                    .tooltip(tip(compatibility.clone().unwrap_or_else(|| t("Client not supported"))))
             } else {
                 let on_connect = on_connect.clone();
                 let discovered = discovered.clone();
@@ -442,12 +455,12 @@ pub(super) fn discovery_problem(stores: &Stores, cx: &App) -> Option<AnyElement>
                     .tw_sm()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.danger)
-                    .child("Could not load T3 Connect environments"),
+                    .child(jsx("Could not load T3 Connect environments")),
             )
             .child(div().mt_1().tw_xs().text_color(theme.muted_foreground).child(error))
             .child(
                 div().mt_3().child(
-                    kit::outline_button("cloud-retry", None, "Try again", true, cx)
+                    kit::outline_button("cloud-retry", None, t("Try again"), true, cx)
                         .on_click(move |_, _, cx| stores.refresh_relay_discovery(cx)),
                 ),
             )

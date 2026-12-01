@@ -4,6 +4,8 @@
 //! client has no updater of its own, so the switch saves the track (`setUpdateChannel`) and says
 //! to reinstall the app; moving other machines' servers is the update-everything flow.
 
+use crate::i18n::{t, t_ctx, t_with};
+use crate::ui::settings::kit::jsx;
 use super::panes::PaneDialog;
 use super::{SettingsView, kit};
 use crate::ui::dialog::{self, Variant};
@@ -34,8 +36,8 @@ pub(super) fn channel_of(version: &str) -> &'static str {
 }
 
 /// `channelSwitchLabel`.
-pub(super) fn channel_label(channel: &str) -> &'static str {
-    if channel == "nightly" { "Nightly" } else { "Stable" }
+pub(super) fn channel_label(channel: &str) -> String {
+    t_ctx(if channel == "nightly" { "Nightly" } else { "Stable" }, "release track")
 }
 
 /// The track a switch looked up: `None` while it reads, then the release (or none) or why not.
@@ -109,11 +111,11 @@ impl SettingsView {
         self.close_pane_dialog(window, cx);
         if failed {
             self.stores.show_toast(
-                crate::model::toast::Toast::error(format!(
-                    "Could not switch to {}",
-                    channel_label(channel)
+                crate::model::toast::Toast::error(t_with(
+                    "Could not switch to {label}",
+                    &[("label", &channel_label(channel))],
                 ))
-                .description("The update track did not change.")
+                .description(t("The update track did not change."))
                 .stacked(),
                 cx,
             );
@@ -125,21 +127,22 @@ impl SettingsView {
     pub(super) fn render_track_switch(&mut self, channel: &str, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let label = channel_label(channel);
-        let cancel = dialog::button("track-cancel", None, "Cancel", Variant::Outline, cx)
+        let cancel = dialog::button("track-cancel", None, t("Cancel"), Variant::Outline, cx)
             .on_click(cx.listener(|this, _, window, cx| this.close_pane_dialog(window, cx)));
         let release = match &self.track_switch.release {
             Some(Ok(Some(release))) => release.clone(),
             other => {
                 let description = match other {
                     Some(Err(error)) => error.clone(),
-                    Some(Ok(None)) => format!(
-                        "Could not find the latest {label} release in this environment's npm registry."
+                    Some(Ok(None)) => t_with(
+                        "Could not find the latest {label} release in this environment's npm registry.",
+                        &[("label", &label)],
                     ),
-                    _ => "Checking releases…".into(),
+                    _ => t("Checking releases…"),
                 };
                 return dialog::popup("track-switch", 512., cx)
                     .child(dialog::header(
-                        format!("Switch to {label}"),
+                        crate::i18n::t_text("Switch to {1}", &[&label], None),
                         Some(description.into()),
                         cx,
                     ))
@@ -161,33 +164,35 @@ impl SettingsView {
             (
                 None,
                 Some(if all_on_track {
-                    format!("Every connected machine is already on {label}.")
+                    t_with("Every connected machine is already on {label}.", &[("label", &label)])
                 } else {
-                    format!("No machine can switch to {label} now.")
+                    t_with("No machine can switch to {label} now.", &[("label", &label)])
                 }),
             )
         } else if all_on_track {
             (
-                Some(format!(
-                    "Every connected machine is already on {label}. This only saves the track."
+                Some(t_with(
+                    "Every connected machine is already on {label}. This only saves the track.",
+                    &[("label", &label)],
                 )),
                 None,
             )
         } else {
             (
-                Some(format!(
-                    "No machine can switch to {label} now. This only saves the track."
+                Some(t_with(
+                    "No machine can switch to {label} now. This only saves the track.",
+                    &[("label", &label)],
                 )),
                 None,
             )
         };
         let mut notes: Vec<String> = note.into_iter().collect();
         if crosses_local {
-            notes.push("This app's updates are off here, so reinstall it yourself to switch.".into());
+            notes.push(t("This app's updates are off here, so reinstall it yourself to switch."));
         }
         let target = channel.to_owned();
         let enabled = disabled.is_none();
-        let header_cell = |text: &'static str| div().tw_xs().text_color(theme.muted_foreground).child(text);
+        let header_cell = |text: String| div().tw_xs().text_color(theme.muted_foreground).child(text);
         dialog::popup("track-switch", 576., cx)
             .child(
                 v_flex()
@@ -197,7 +202,7 @@ impl SettingsView {
                         div()
                             .tw(20., 27.5)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("Switch to {label}?")),
+                            .child(t_with("Switch to {label}?", &[("label", &label)])),
                     )
                     .child(
                         h_flex()
@@ -226,9 +231,9 @@ impl SettingsView {
                             .border_b_1()
                             .border_color(theme.border)
                             .pb(px(6.))
-                            .child(header_cell("Machine"))
-                            .child(header_cell("T3 Code"))
-                            .child(div().flex_1().child(header_cell("Providers"))),
+                            .child(header_cell(jsx("Machine")))
+                            .child(header_cell("T3 Code".into()))
+                            .child(div().flex_1().child(header_cell(jsx("Providers")))),
                     ),
             )
             .child(
@@ -241,7 +246,7 @@ impl SettingsView {
                         dialog::button_with(
                             "track-confirm",
                             None,
-                            format!("Switch to {label}"),
+                            t_with("Switch to {label}", &[("label", &label)]),
                             Variant::Primary,
                             enabled,
                             cx,
@@ -262,14 +267,14 @@ impl SettingsView {
         let switching = matches!(self.panes.dialog, Some(PaneDialog::UpdateTrack(_)));
         let view = cx.entity().downgrade();
         let selected = current.clone();
-        kit::row("update-track", "Update track")
+        kit::row("update-track", t("Update track"))
             .desc(super::panes::pretty(
-                "Switches this app and every connected machine whose database the target release supports.",
+                t("Switches this app and every connected machine whose database the target release supports."),
             ))
             .select(
                 kit::select(
                     "update-track",
-                    vec![kit::choice("latest", "Stable"), kit::choice("nightly", "Nightly")],
+                    vec![kit::choice("latest", jsx("Stable")), kit::choice("nightly", jsx("Nightly"))],
                     current,
                     move |value: SharedString, window, cx| {
                         if value.as_ref() == selected {

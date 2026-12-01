@@ -2,6 +2,8 @@
 //! `StorageCleanupSections` in `StorageSettings.tsx`): updates, background activity, retention of
 //! artifacts and logs, the manual cleanup and its last run, and the way to diagnostics.
 
+use crate::i18n::{t, t_ctx, t_with};
+use crate::ui::settings::kit::jsx;
 use super::kit::{self, Choice, choice};
 use super::panes::{self, Folded, PaneDialog, info_button, pretty, sm_button, sm_outline};
 use super::{SettingsView, patch};
@@ -325,11 +327,12 @@ fn relative(iso: &str) -> String {
     let minutes = (chrono::Utc::now() - at.with_timezone(&chrono::Utc))
         .num_minutes()
         .max(0);
+    let count = |n: i64| crate::i18n::number(n);
     match minutes {
-        0 => "just now".into(),
-        1..60 => format!("{minutes}m ago"),
-        60..1440 => format!("{}h ago", minutes / 60),
-        _ => format!("{}d ago", minutes / 1440),
+        0 => t("just now"),
+        1..60 => t_with("{count}m ago", &[("count", &count(minutes))]),
+        60..1440 => t_with("{count}h ago", &[("count", &count(minutes / 60))]),
+        _ => t_with("{count}d ago", &[("count", &count(minutes / 1440))]),
     }
 }
 
@@ -504,11 +507,7 @@ impl SettingsView {
                 id,
                 &input,
                 58.,
-                Some(if days == 1 {
-                    "day".into()
-                } else {
-                    "days".into()
-                }),
+                Some(t_with("{count, plural, one {day} other {days}}", &[("count", &days.to_string())])),
                 move |delta, _, cx| {
                     let _ = view.update(cx, |this, cx| this.step_retention(index, delta, cx));
                 },
@@ -517,8 +516,8 @@ impl SettingsView {
         });
         let toggle = cx.entity().downgrade();
         let focus = input.clone();
-        kit::row(id, title)
-            .desc(pretty(description))
+        kit::row(id, t(title))
+            .desc(pretty(t(description)))
             .control(
                 h_flex()
                     .gap_3()
@@ -527,7 +526,7 @@ impl SettingsView {
                             div()
                                 .tw_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(tracked("Off", 0.)),
+                                .child(tracked(t("Off"), 0.)),
                         )
                     })
                     .children(field)
@@ -589,7 +588,7 @@ impl SettingsView {
                             .map(str::to_owned);
                         if let Some(reason) = failure {
                             this.stores.show_toast(
-                                Toast::error(format!("Cleanup failed on {label}"))
+                                Toast::error(t_with("Cleanup failed on {label}", &[("label", &label)]))
                                     .description(reason),
                                 cx,
                             );
@@ -597,7 +596,7 @@ impl SettingsView {
                     }
                     Err(error) => {
                         this.stores.show_toast(
-                            Toast::error(format!("Could not run cleanup on {label}"))
+                            Toast::error(t_with("Could not run cleanup on {label}", &[("label", &label)]))
                                 .description(error),
                             cx,
                         );
@@ -618,19 +617,18 @@ impl SettingsView {
             PROFILES
                 .iter()
                 .find(|(k, ..)| *k == key)
-                .map_or("Advanced", |(_, label, _)| label)
+                .map_or_else(|| t_ctx("Advanced", "background activity power profile"), |(_, label, _)| t(label))
         };
         let description = if option == "advanced" {
-            format!(
-                "Uses custom intervals. Shared policy: {}.",
-                label(resolved.profile)
+            t_with(
+                "Uses custom intervals. Shared policy: {profile}.",
+                &[("profile", &label(resolved.profile))],
             )
         } else {
             PROFILES
                 .iter()
                 .find(|(k, ..)| *k == resolved.profile)
-                .map_or("", |(_, _, d)| d)
-                .to_owned()
+                .map_or_else(String::new, |(_, _, d)| t(d))
         };
         let current = settings
             .get("backgroundActivity")
@@ -639,9 +637,9 @@ impl SettingsView {
         let set = current != DEFAULT_ACTIVITY() && !current.is_null();
         let mut choices: Vec<Choice> = PROFILES
             .iter()
-            .map(|(key, label, _)| choice(*key, *label))
+            .map(|(key, label, _)| choice(*key, t(label)))
             .collect();
-        choices.push(choice("advanced", "Advanced"));
+        choices.push(choice("advanced", t_ctx("Advanced", "background activity power profile")));
         let (reset, pick) = (self.stores.clone(), self.stores.clone());
         let view = cx.entity().downgrade();
         let configure = (option == "advanced").then(|| {
@@ -653,13 +651,13 @@ impl SettingsView {
                 None,
                 cx,
             )
-            .tooltip(tip("Configure background activity"))
+            .tooltip(tip(jsx("Configure background activity")))
             .on_click(move |_, window, cx| {
                 let _ = view.update(cx, |this, cx| this.open_background_dialog(window, cx));
             })
         });
         // Nearest-rounded, so the info button sits where the web puts it.
-        kit::row("background-activity", tracked("Background activity", 0.))
+        kit::row("background-activity", tracked(t("Background activity"), 0.))
         .after_title(info_button(
             "background-policy-details",
             "This shared policy gates background work such as Git refreshes and provider health probes after their individual intervals elapse.",
@@ -670,7 +668,7 @@ impl SettingsView {
             "background-activity",
             set,
             label(option),
-            "Balanced",
+            t("Balanced"),
             cx,
         ))
         .reset(set, move |_, _| {
@@ -740,11 +738,11 @@ impl SettingsView {
         let picked = settings.clone();
         let policy = kit::select(
             "background-shared-policy",
-            PROFILES.iter().map(|(k, l, _)| choice(*k, *l)).collect(),
+            PROFILES.iter().map(|(k, l, _)| choice(*k, t(l))).collect(),
             resolved.profile,
             move |value, _, _| patch(&pick, shared_policy_patch(&picked, value.as_ref())),
         );
-        let row = |title: &'static str, description: &'static str, control: AnyElement| {
+        let row = |title: String, description: String, control: AnyElement| {
             h_flex()
                 .px_4()
                 .py_3()
@@ -767,8 +765,8 @@ impl SettingsView {
         };
         let mut rows: Vec<AnyElement> = vec![
             row(
-                "Shared policy",
-                "Controls whether background work may run after a subscribed interval fires.",
+                jsx("Shared policy"),
+                jsx("Controls whether background work may run after a subscribed interval fires."),
                 policy.into_any_element(),
             )
             .into_any_element(),
@@ -817,8 +815,8 @@ impl SettingsView {
             );
             rows.push(
                 row(
-                    title,
-                    description,
+                    if index == 0 { t(title) } else { jsx(title) },
+                    jsx(description),
                     h_flex()
                         .gap_2()
                         .child(field)
@@ -826,7 +824,7 @@ impl SettingsView {
                             div()
                                 .tw_xs()
                                 .text_color(theme.muted_foreground)
-                                .child("seconds"),
+                                .child(jsx("seconds")),
                         )
                         .into_any_element(),
                 )
@@ -848,7 +846,7 @@ impl SettingsView {
                     .justify_between()
                     .when(i == 0, |d| d.border_r_1().border_color(border))
                     .when(pair_index == 0, |d| d.border_b_1().border_color(border))
-                    .child(div().tw_sm().font_weight(FontWeight::MEDIUM).child(*label))
+                    .child(div().tw_sm().font_weight(FontWeight::MEDIUM).child(t(label)))
                     .child(kit::switch(
                         SharedString::from(format!("pause-{key}")),
                         on,
@@ -875,10 +873,10 @@ impl SettingsView {
                         div()
                             .tw(20., 27.5)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Background Activity"),
+                            .child(jsx("Background Activity")),
                     )
                     .child(div().tw_sm().text_color(theme.muted_foreground).child(
-                        "Tune the shared power policy and the background intervals that feed it.",
+                        jsx("Tune the shared power policy and the background intervals that feed it."),
                     )),
             )
             .child(
@@ -917,7 +915,7 @@ impl SettingsView {
                         dialog::button(
                             "background-reset-all",
                             None,
-                            "Reset all",
+                            t("Reset all"),
                             Variant::Outline,
                             cx,
                         )
@@ -926,7 +924,7 @@ impl SettingsView {
                         }),
                     )
                     .child(
-                        dialog::button("background-done", None, "Done", Variant::Primary, cx)
+                        dialog::button("background-done", None, t("Done"), Variant::Primary, cx)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.close_pane_dialog(window, cx)
                             })),
@@ -959,11 +957,11 @@ impl SettingsView {
         let connected =
             self.stores.shell.read(cx).connection == crate::state::Connection::Connected;
         let mut sections = vec![
-            kit::section("Updates")
+            kit::section(t("Updates"))
                 .child(self.server_flag(
                     "provider-update-checks",
                     "Provider update checks",
-                    pretty("Check installed provider CLIs for newer available versions and fetch model catalog updates. When off, new models may not appear."),
+                    pretty(t("Check installed provider CLIs for newer available versions and fetch model catalog updates. When off, new models may not appear.")),
                     "enableProviderUpdateChecks",
                     true,
                     cx,
@@ -972,22 +970,22 @@ impl SettingsView {
                     self.server_flag(
                         "continue-threads-after-server-update",
                         "Continue threads after restarts",
-                        pretty("Automatically resume interrupted threads after an update, crash, or machine restart on the selected environments."),
+                        pretty(t("Automatically resume interrupted threads after an update, crash, or machine restart on the selected environments.")),
                         "continueThreadsAfterServerUpdate",
                         true,
                         cx,
                     )
                     .when(!connected, |row| {
-                        row.status("All selected connected environments must support restart continuation.")
+                        row.status(t("All selected connected environments must support restart continuation."))
                     }),
                 )
                 .into_any_element(),
-            kit::section("Background activity")
+            kit::section(t("Background activity"))
                 .child(self.render_background_activity(cx))
                 .child(self.server_flag(
                     "keep-awake-while-agents-work",
                     "Keep awake while agents work",
-                    pretty("Stop the computer from going to sleep while agents are working, and let it sleep once they finish. Closing a laptop lid still puts it to sleep."),
+                    pretty(t("Stop the computer from going to sleep while agents are working, and let it sleep once they finish. Closing a laptop lid still puts it to sleep.")),
                     "keepAwakeWhileAgentsWork",
                     true,
                     cx,
@@ -996,7 +994,7 @@ impl SettingsView {
         ];
         if capabilities.get("storageCleanup") == Some(&json!(true)) {
             sections.push(
-                kit::section("Artifacts and logs")
+                kit::section(t("Artifacts and logs"))
                     .child(self.render_retention(0, window, cx))
                     // Each rule sits in an `AnimatedHeight` that measures it without the divider
                     // above, so the web clips the second rule's last pixel.
@@ -1009,14 +1007,14 @@ impl SettingsView {
             );
         } else {
             sections.push(
-                kit::section("Artifacts and logs")
+                kit::section(t("Artifacts and logs"))
                     .plain()
                     .child(
                         div()
                             .px_4()
                             .tw_xs()
                             .text_color(theme.muted_foreground)
-                            .child("Update the selected environments to use storage cleanup, or choose a machine that supports it."),
+                            .child(t("Update the selected environments to use storage cleanup, or choose a machine that supports it.")),
                     )
                     .into_any_element(),
             );
@@ -1025,12 +1023,12 @@ impl SettingsView {
             sections.push(self.render_cleanup(&settings, cx));
         }
         sections.push(
-            kit::section("Diagnostics")
+            kit::section(t("Diagnostics"))
                 .child(
-                    kit::row("diagnostics", "Diagnostics")
-                        .desc(pretty("Inspect processes, resource use, and logs on this environment."))
+                    kit::row("diagnostics", t("Diagnostics"))
+                        .desc(pretty(t("Inspect processes, resource use, and logs on this environment.")))
                         .control(
-                            sm_outline("view-diagnostics", "View diagnostics", true, cx).on_click(
+                            sm_outline("view-diagnostics", jsx("View diagnostics"), true, cx).on_click(
                                 cx.listener(|this, _, window, cx| {
                                     this.select(super::Pane::Diagnostics, window, cx)
                                 }),
@@ -1051,7 +1049,7 @@ impl SettingsView {
             .and_then(|(key, _)| self.stores.streams.read(cx).items.get(key).cloned());
         let report = stream.clone().filter(|r| r.is_object());
         let description = if !rules {
-            "Turn on a cleanup rule to use this.".to_owned()
+            t("Turn on a cleanup rule to use this.")
         } else if let Some(report) = &report {
             let failed = report
                 .pointer("/counts/failed")
@@ -1070,24 +1068,26 @@ impl SettingsView {
                     .unwrap_or(0.),
             );
             match failed {
-                0 => format!("Last run {when}. {bytes} recovered."),
-                1 => format!("Last run {when}. {bytes} recovered. 1 item couldn't be removed."),
-                n => format!("Last run {when}. {bytes} recovered. {n} items couldn't be removed."),
+                0 => t_with("Last run {when}. {bytes} recovered.", &[("when", &when), ("bytes", &bytes)]),
+                n => t_with(
+                    "{count, plural, one {Last run {when}. {bytes} recovered. {count} item couldn't be removed.} other {Last run {when}. {bytes} recovered. {count} items couldn't be removed.}}",
+                    &[("count", &crate::i18n::number(n)), ("when", &when), ("bytes", &bytes)],
+                ),
             }
         } else if stream.is_some() {
-            "Cleanup hasn't run yet.".to_owned()
+            t("Cleanup hasn't run yet.")
         } else {
-            "Loading last run…".to_owned()
+            t("Loading last run…")
         };
         let deleting = self.panes.cleanup.deleting;
         let enabled = rules && !deleting;
         let delete = sm_button(
             "storage-delete-now",
-            if deleting {
+            t(if deleting {
                 "Deleting…"
             } else {
                 "Delete now"
-            },
+            }),
             Variant::Outline,
             enabled,
             cx,
@@ -1095,9 +1095,9 @@ impl SettingsView {
         .when(enabled, |b| {
             b.on_click(cx.listener(|this, _, _, cx| this.delete_now(cx)))
         });
-        let mut section = kit::section("Cleanup").plain().child(kit::group(
+        let mut section = kit::section(t("Cleanup")).plain().child(kit::group(
             vec![
-                kit::row("storage-delete-now", "Delete now")
+                kit::row("storage-delete-now", t("Delete now"))
                     .desc(pretty(description))
                     .control(delete)
                     .into_any_element(),
@@ -1111,15 +1111,14 @@ impl SettingsView {
                     .and_then(Value::as_u64)
                     .unwrap_or(0)
             };
+            let count = |key: &str| crate::i18n::number(counts(key));
             let summary = if counts("failed") > 0 {
-                format!(
-                    "{} removed, {} kept, {} failed",
-                    counts("removed"),
-                    counts("kept"),
-                    counts("failed")
+                t_with(
+                    "{removed} removed, {kept} kept, {failed} failed",
+                    &[("removed", &count("removed")), ("kept", &count("kept")), ("failed", &count("failed"))],
                 )
             } else {
-                format!("{} removed, {} kept", counts("removed"), counts("kept"))
+                t_with("{removed} removed, {kept} kept", &[("removed", &count("removed")), ("kept", &count("kept"))])
             };
             let label = self.environment_label(cx);
             let entries = report
@@ -1146,14 +1145,13 @@ impl SettingsView {
                     .into_any_element()
             };
             if omitted > 0 {
-                rows.push(note(if omitted == 1 {
-                    format!("{label}: 1 more result.")
-                } else {
-                    format!("{label}: {omitted} more results.")
-                }));
+                rows.push(note(t_with(
+                    "{omitted, plural, one {{environment}: {count} more result.} other {{environment}: {count} more results.}}",
+                    &[("omitted", &omitted.to_string()), ("environment", &label), ("count", &crate::i18n::number(omitted))],
+                )));
             }
             if entries.is_empty() && omitted == 0 {
-                rows.push(note(format!("{label}: Nothing needed cleanup.")));
+                rows.push(note(crate::i18n::t_text("{1}: Nothing needed cleanup.", &[&label], None)));
             }
             let view = cx.entity().downgrade();
             section = section.child(panes::folded(
@@ -1186,25 +1184,24 @@ fn cleanup_entry(index: usize, entry: &Value, machine: &str, cx: &App) -> AnyEle
     let kind = str_of("kind").unwrap_or("");
     let name = match kind {
         "worktree" => match str_of("threadId") {
-            None => str_of("path").unwrap_or("Worktrees").to_owned(),
+            None => str_of("path").map_or_else(|| t("Worktrees"), str::to_owned),
             Some(_) => str_of("path")
                 .and_then(|p| p.rsplit(['/', '\\']).find(|part| !part.is_empty()))
-                .unwrap_or("Worktrees")
-                .to_owned(),
+                .map_or_else(|| t("Worktrees"), str::to_owned),
         },
-        "logs" => "Rotated logs".to_owned(),
-        _ => "Browser artifacts".to_owned(),
+        "logs" => t("Rotated logs"),
+        _ => t("Browser artifacts"),
     };
     let failed = str_of("outcome") == Some("failed");
-    let mut facts: Vec<(&str, String, bool)> = vec![("Machine", machine.to_owned(), false)];
+    let mut facts: Vec<(String, String, bool)> = vec![(jsx("Machine"), machine.to_owned(), false)];
     if let Some(project) = str_of("projectPath") {
-        facts.push(("Project", project.to_owned(), true));
+        facts.push((jsx("Project"), project.to_owned(), true));
     }
     if let Some(path) = str_of("path") {
-        facts.push(("Folder", path.to_owned(), true));
+        facts.push((jsx("Folder"), path.to_owned(), true));
     }
     if let Some(thread) = str_of("threadTitle") {
-        facts.push(("Thread", thread.to_owned(), false));
+        facts.push((jsx("Thread"), thread.to_owned(), false));
     }
     let files = entry.get("files").and_then(Value::as_u64);
     let bytes = entry.get("bytes").and_then(Value::as_f64);
@@ -1214,11 +1211,10 @@ fn cleanup_entry(index: usize, entry: &Value, machine: &str, cx: &App) -> AnyEle
         {
             let parts: Vec<String> = [
                 (kind != "worktree").then_some(files).flatten().map(|n| {
-                    if n == 1 {
-                        "1 file".to_owned()
-                    } else {
-                        format!("{n} files")
-                    }
+                    t_with(
+                        "{count, plural, one {{formatted} file} other {{formatted} files}}",
+                        &[("count", &n.to_string()), ("formatted", &crate::i18n::number(n))],
+                    )
                 }),
                 bytes.map(format_bytes),
             ]

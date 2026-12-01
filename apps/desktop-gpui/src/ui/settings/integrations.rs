@@ -4,6 +4,8 @@
 //! CLI login each host uses (`SourceControlAccountSettings.tsx`), and for hosts without those,
 //! their settings form (`SourceControlHostSettings.tsx`).
 
+use crate::i18n::{t, t_text, t_with};
+use crate::ui::settings::kit::jsx;
 use super::providers::drafts::{DraftOptions, Drafts};
 use super::providers::drivers::{Control, Driver, Field};
 use super::providers::form::{self, FormHost, FormState, SecretSpec};
@@ -22,7 +24,7 @@ use std::sync::Arc;
 /// `Button size="xs"` in a variant.
 fn xs(
     id: impl Into<ElementId>,
-    label: &'static str,
+    label: impl Into<SharedString>,
     variant: Variant,
     enabled: bool,
     cx: &App,
@@ -258,40 +260,8 @@ fn is_reference(value: &Value) -> bool {
     value.get("provider").is_some() && value.get("reference").is_some()
 }
 
-/// Prose with inline `<code>` spans, flowing as one paragraph: the spans keep the mono face
-/// and the muted fill (at the paragraph's size, which GPUI text runs cannot vary).
-pub(super) fn prose(segments: &[(&str, bool)], color: Hsla, cx: &App) -> StyledText {
-    let theme = cx.theme();
-    let mut text = String::new();
-    let mut runs = Vec::new();
-    for (segment, is_code) in segments {
-        let segment = if *is_code {
-            format!("\u{2009}{segment}\u{2009}")
-        } else {
-            (*segment).to_owned()
-        };
-        runs.push(TextRun {
-            len: segment.len(),
-            font: Font {
-                family: if *is_code {
-                    theme.mono_font_family.clone()
-                } else {
-                    theme.font_family.clone()
-                },
-                ..font(theme.font_family.clone())
-            },
-            color,
-            background_color: is_code.then_some(theme.muted),
-            underline: None,
-            strikethrough: None,
-        });
-        text.push_str(&segment);
-    }
-    StyledText::new(text).with_runs(runs)
-}
-
 /// `InlineButton` as an external link: the label and a 12px arrow.
-pub(super) fn external_link(id: impl Into<ElementId>, label: &'static str, url: String, cx: &App) -> Stateful<Div> {
+pub(super) fn external_link(id: impl Into<ElementId>, label: impl Into<SharedString>, url: String, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
     h_flex()
         .id(id.into())
@@ -302,7 +272,7 @@ pub(super) fn external_link(id: impl Into<ElementId>, label: &'static str, url: 
         .cursor_pointer()
         .hover(|s| s.underline())
         .on_click(move |_, _, cx| cx.open_url(&url))
-        .child(label)
+        .child(label.into())
         .child(lucide(Lucide::ExternalLink).size(px(12.)))
 }
 
@@ -383,7 +353,7 @@ impl SettingsView {
                         .tw_2xs()
                         .text_color(theme.muted_foreground)
                         .child(div().h(px(1.)).flex_1().bg(theme.border))
-                        .child("Or use your own credentials")
+                        .child(jsx("Or use your own credentials"))
                         .child(div().h(px(1.)).flex_1().bg(theme.border))
                         .into_any_element(),
                 );
@@ -460,7 +430,7 @@ impl SettingsView {
                 .map(|m| m.keys().cloned().collect())
                 .unwrap_or_default();
             h_flex().justify_end().pt_2().child(
-                xs(SharedString::from(format!("{kind}-remove")), "Remove", Variant::Outline, true, cx)
+                xs(SharedString::from(format!("{kind}-remove")), jsx("Remove"), Variant::Outline, true, cx)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let patch: serde_json::Map<String, Value> =
                             keys.iter().map(|k| (k.clone(), json!(""))).collect();
@@ -527,29 +497,23 @@ impl SettingsView {
         } else {
             normalized.clone()
         };
-        let tail = format!(
-            " login, so {label} works without the {}. Give it {}. ",
-            credentials.cli_label, credentials.token_access
-        );
+        let access = t(credentials.token_access);
         let intro = v_flex()
             .items_start()
             .max_w(px(672.))
             .tw(12., 19.5)
             .text_color(theme.muted_foreground)
-            .child(div().w_full().child(prose(
-                &[
-                    ("A token saved here is used before ", false),
-                    (credentials.token_env_var, true),
-                    (" and the ", false),
-                    (credentials.cli_name, true),
-                    (&tail, false),
-                ],
+            .child(div().w_full().child(kit::rich(
+                SharedString::from(format!("{kind}-token-intro")),
+                "A token saved here is used before <code>{2}</code> and the <code>{4}</code> login, so {5} works without the {6}. Give it {7}.",
+                &["", credentials.token_env_var, "", credentials.cli_name, &label, credentials.cli_label, &access],
                 theme.muted_foreground,
+                |_, _, _| {},
                 cx,
             )))
             .child(external_link(
                 SharedString::from(format!("{kind}-new-token")),
-                "Create a token",
+                jsx("Create a token"),
                 (credentials.new_token_url)(&link_host),
                 cx,
             ));
@@ -612,7 +576,7 @@ impl SettingsView {
             window,
             cx,
         );
-        let label_text = |text: &'static str| {
+        let label_text = |text: String| {
             div()
                 .tw(14., 16.)
                 .font_weight(FontWeight::MEDIUM)
@@ -627,7 +591,7 @@ impl SettingsView {
                     .w(px(192.))
                     .flex_none()
                     .gap(px(6.))
-                    .child(label_text("Host"))
+                    .child(label_text(jsx("Host")))
                     .child(form::sm_input(&host_input, false, false, cx).w_full()),
             )
             .child(
@@ -635,21 +599,21 @@ impl SettingsView {
                     .flex_1()
                     .min_w_0()
                     .gap(px(6.))
-                    .child(label_text("Token"))
+                    .child(label_text(jsx("Token")))
                     .child(form::secret_source_row(parts)),
             );
         let status = if saved_hosts.is_empty() {
-            format!(
-                "No token saved; the server uses {} or the {} login.",
-                credentials.token_env_var, credentials.cli_name
+            t_with(
+                "No token saved; the server uses {envVar} or the {cliName} login.",
+                &[("envVar", credentials.token_env_var), ("cliName", credentials.cli_name)],
             )
         } else {
-            format!("Saved for {}.", saved_hosts.join(", "))
+            t_with("Saved for {hosts}.", &[("hosts", &saved_hosts.join(", "))])
         };
         let tokens_for_save = tokens.clone();
         let remove = is_saved.then(|| {
             let (kind, host, tokens) = (kind_owned.clone(), normalized.clone(), tokens.clone());
-            xs(SharedString::from(format!("{kind}-token-remove")), "Remove", Variant::Outline, !saving, cx)
+            xs(SharedString::from(format!("{kind}-token-remove")), jsx("Remove"), Variant::Outline, !saving, cx)
                 .when(!saving, |b| {
                     b.on_click(cx.listener(move |this, _, _, cx| {
                         this.save_token(kind.clone(), &tokens, host.clone(), json!(""), cx)
@@ -667,7 +631,7 @@ impl SettingsView {
                     .gap_2()
                     .children(remove)
                     .child(
-                        xs(SharedString::from(format!("{kind}-token-save")), "Save", Variant::Primary, can_save, cx)
+                        xs(SharedString::from(format!("{kind}-token-save")), t("Save"), Variant::Primary, can_save, cx)
                             .when(can_save, |b| {
                                 b.on_click(cx.listener(move |this, _, _, cx| {
                                     this.save_token(
@@ -729,13 +693,12 @@ impl SettingsView {
         if groups.is_empty() {
             return div()
                 .tw_xs()
-                .child(prose(
-                    &[
-                        ("Sign in with ", false),
-                        (credentials.login_command, true),
-                        (" on the server host, then rescan to choose accounts here.", false),
-                    ],
+                .child(kit::rich(
+                    SharedString::from(format!("{kind}-sign-in-hint")),
+                    "Sign in with <code>{2}</code> on the server host, then rescan to choose accounts here.",
+                    &["", credentials.login_command],
                     theme.muted_foreground,
+                    |_, _, _| {},
                     cx,
                 ))
                 .into_any_element();
@@ -761,13 +724,12 @@ impl SettingsView {
                 .justify_between()
                 .gap_3()
                 .child(
-                    div().max_w(px(672.)).tw(12., 19.5).child(prose(
-                        &[
-                            ("Choose which ", false),
-                            (credentials.cli_name, true),
-                            (&format!(" login each {label} host uses, or turn a host off."), false),
-                        ],
+                    div().max_w(px(672.)).tw(12., 19.5).child(kit::rich(
+                        SharedString::from(format!("{kind}-accounts-intro")),
+                        "Choose which <code>{2}</code> login each {3} host uses, or turn a host off.",
+                        &["", credentials.cli_name, &label],
                         theme.muted_foreground,
+                        |_, _, _| {},
                         cx,
                     )),
                 )
@@ -821,7 +783,7 @@ impl SettingsView {
                                         .gap_1()
                                         .tw_xs()
                                         .text_color(theme.muted_foreground)
-                                        .child("Signed in as")
+                                        .child(jsx("Signed in as"))
                                         .child(login(&group.selectable[0], revealed)),
                                 )
                             }),
@@ -853,17 +815,18 @@ impl SettingsView {
                     .active
                     .as_ref()
                     .map(|account| {
-                        format!(
-                            "Active {} account ({})",
-                            credentials.cli_name,
-                            if revealed {
-                                account.clone()
-                            } else {
-                                redacted(account)
+                        let login = if revealed { account.clone() } else { redacted(account) };
+                        let mut text = String::new();
+                        for part in crate::i18n::t_parts("Active {1} account (<RedactedLogin/>)") {
+                            match part {
+                                crate::i18n::Rich::Text(piece) => text.push_str(&piece),
+                                crate::i18n::Rich::Value(_) => text.push_str(credentials.cli_name),
+                                crate::i18n::Rich::Element { .. } => text.push_str(&login),
                             }
-                        )
+                        }
+                        text
                     })
-                    .unwrap_or_else(|| format!("Active {} account", credentials.cli_name));
+                    .unwrap_or_else(|| t_text("Active {1} account", &[credentials.cli_name], None));
                 let mut choices = vec![kit::choice("active cli account", active)];
                 choices.extend(group.selectable.iter().map(|account| {
                     kit::choice(
@@ -881,7 +844,7 @@ impl SettingsView {
                     h_flex()
                         .justify_between()
                         .gap_3()
-                        .child(div().tw_xs().text_color(theme.muted_foreground).child("Account"))
+                        .child(div().tw_xs().text_color(theme.muted_foreground).child(t("Account")))
                         .child(
                             kit::select(
                                 SharedString::from(format!("{kind}-account-{}", group.host)),
@@ -917,12 +880,13 @@ impl SettingsView {
                     h_flex()
                         .justify_between()
                         .gap_3()
-                        .child(div().tw_xs().text_color(extra.warning).child(format!(
-                            "The chosen login is no longer signed in, so the active {} login is used.",
-                            credentials.cli_name
+                        .child(div().tw_xs().text_color(extra.warning).child(t_text(
+                            "The chosen login is no longer signed in, so the active {1} login is used.",
+                            &[credentials.cli_name],
+                            None,
                         )))
                         .child(
-                            xs(SharedString::from(format!("{kind}-use-active-{}", group.host)), "Use active login", Variant::Outline, !saving, cx)
+                            xs(SharedString::from(format!("{kind}-use-active-{}", group.host)), jsx("Use active login"), Variant::Outline, !saving, cx)
                                 .when(!saving, |b| {
                                     b.on_click(cx.listener(move |this, _, _, cx| {
                                         this.save_account_choice(
@@ -947,18 +911,29 @@ impl SettingsView {
                         .tw_xs()
                         .text_color(theme.muted_foreground.opacity(0.7))
                         .child(login(account, revealed))
-                        .child(match error {
-                            Some(error) => format!("can't be used: {error}"),
-                            None => format!(
-                                "can't be used: {} reports this login as invalid.",
-                                credentials.cli_name
-                            ),
-                        }),
+                        .child(
+                            match error {
+                                Some(error) => t_text(
+                                    "<RedactedLogin/> <span>can't be used: {3}</span>",
+                                    &["", "", error.as_str()],
+                                    None,
+                                ),
+                                None => t_text(
+                                    "<RedactedLogin/> <span>can't be used: {3} reports this login as invalid.</span>",
+                                    &["", "", credentials.cli_name],
+                                    None,
+                                ),
+                            }
+                            .trim()
+                            .to_owned(),
+                        ),
                 );
             }
             if let Some(variable) = &group.environment_variable {
-                block = block.child(div().tw_xs().text_color(extra.warning).child(format!(
-                    "{variable} is set on the server, so it overrides the account chosen here until it is unset."
+                block = block.child(div().tw_xs().text_color(extra.warning).child(t_text(
+                    "{1} is set on the server, so it overrides the account chosen here until it is unset.",
+                    &[variable],
+                    None,
                 )));
             }
             rows.push(block.into_any_element());
@@ -1030,7 +1005,7 @@ impl SettingsView {
                     h_flex()
                         .min_w_0()
                         .gap_1()
-                        .child("Signed in as")
+                        .child(jsx("Signed in as"))
                         .child(
                             div()
                                 .id(SharedString::from(format!("{kind}-app-account")))
@@ -1039,7 +1014,7 @@ impl SettingsView {
                                 .font_family(mono.clone())
                                 .tw_2xs()
                                 .cursor_pointer()
-                                .tooltip(tip(if revealed { "Hide account" } else { "Show account" }))
+                                .tooltip(tip(t(if revealed { "Hide account" } else { "Show account" })))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let set = &mut this.integrations.revealed;
                                     if !set.remove(&reveal) {
@@ -1055,19 +1030,19 @@ impl SettingsView {
                         )
                         .into_any_element()
                 }
-                (_, true) => "Signed in, but the token saved below is used while it can be read."
+                (_, true) => t("Signed in, but the token saved below is used while it can be read.")
                     .into_any_element(),
-                _ => "Signed in".into_any_element(),
+                _ => t("Signed in").into_any_element(),
             }
         } else if waiting.is_some() {
-            "Approve the app on GitHub to finish signing in.".into_any_element()
+            t("Approve the app on GitHub to finish signing in.").into_any_element()
         } else {
-            "A far higher GitHub API rate limit than a personal token or gh login."
+            t("A far higher GitHub API rate limit than a personal token or gh login.")
                 .into_any_element()
         };
         let action: AnyElement = if signed_in {
             let (kind, host, sign_ins) = (kind.to_owned(), host.clone(), sign_ins.clone());
-            xs(SharedString::from(format!("{kind}-sign-out")), "Sign out", Variant::Outline, can_sign_in, cx)
+            xs(SharedString::from(format!("{kind}-sign-out")), jsx("Sign out"), Variant::Outline, can_sign_in, cx)
                 .when(can_sign_in, |b| {
                     b.on_click(cx.listener(move |this, _, _, cx| {
                         this.sign_out(kind.clone(), &sign_ins, host.clone(), cx)
@@ -1076,7 +1051,7 @@ impl SettingsView {
                 .into_any_element()
         } else if waiting.is_some() {
             let (kind, host) = (kind.to_owned(), host.clone());
-            xs(SharedString::from(format!("{kind}-sign-in-cancel")), "Cancel", Variant::Ghost, true, cx)
+            xs(SharedString::from(format!("{kind}-sign-in-cancel")), t("Cancel"), Variant::Ghost, true, cx)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.integrations.sign_in.insert(kind.clone(), SignIn::Idle);
                     this.stores.client.call(
@@ -1092,11 +1067,11 @@ impl SettingsView {
             let (kind, host) = (kind.to_owned(), host.clone());
             xs(
                 SharedString::from(format!("{kind}-sign-in")),
-                if matches!(state, SignIn::Failed(_)) {
+                t(if matches!(state, SignIn::Failed(_)) {
                     "Try again"
                 } else {
                     "Sign in with GitHub"
-                },
+                }),
                 Variant::Primary,
                 enabled,
                 cx,
@@ -1237,7 +1212,7 @@ impl SettingsView {
                             .child(
                                 super::panes::sm_button(
                                     SharedString::from(format!("{kind}-open-github")),
-                                    "Copy code & open GitHub",
+                                    jsx("Copy code & open GitHub"),
                                     Variant::Primary,
                                     true,
                                     cx,
@@ -1254,9 +1229,10 @@ impl SettingsView {
                                     .tw_xs()
                                     .text_color(theme.muted_foreground)
                                     .child(div().size(px(6.)).rounded_full().bg(extra.warning))
-                                    .child(format!(
-                                        "Waiting for approval · code expires at {}",
-                                        crate::ui::timeline::short_time(expires)
+                                    .child(t_text(
+                                        "Waiting for approval · code expires at {1}",
+                                        &[&crate::ui::timeline::short_time(expires)],
+                                        None,
                                     )),
                             ),
                     )
@@ -1278,17 +1254,17 @@ impl SettingsView {
                             div()
                                 .min_w_0()
                                 .flex_1()
-                                .child("Reaches repositories in accounts and organizations that installed the app."),
+                                .child(jsx("Reaches repositories in accounts and organizations that installed the app.")),
                         )
                         .child(external_link(
                             SharedString::from(format!("{kind}-install-app")),
-                            "Install on an organization",
+                            jsx("Install on an organization"),
                             app.install_url.to_owned(),
                             cx,
                         ))
                         .child(external_link(
                             SharedString::from(format!("{kind}-manage-app")),
-                            "Manage on GitHub",
+                            jsx("Manage on GitHub"),
                             app.revoke_url.to_owned(),
                             cx,
                         )),

@@ -2,6 +2,8 @@
 //! `IntegrationsSettings.tsx`, `DeviceSourcesSettings.tsx`, `ScheduledTasksSettings.tsx`).
 //! Providers lives in `providers/`.
 
+use crate::i18n::{t, t_with};
+use crate::ui::settings::kit::jsx;
 use super::kit::{self, Row, choice};
 use super::{SettingsView, patch};
 use crate::model::config::RUNTIME_MODES;
@@ -30,7 +32,7 @@ fn tool_label(state: Option<&Value>, tool: &str) -> String {
         .and_then(|host| host.get("tools"))
         .and_then(|tools| tools.get(tool))
     else {
-        return "Version unknown".into();
+        return t("Version unknown");
     };
     let installed: Vec<&str> = tools
         .get("installedVersions")
@@ -49,8 +51,16 @@ fn tool_label(state: Option<&Value>, tool: &str) -> String {
         });
     match version {
         Some(version) => format!("v{version}"),
-        None => "Not installed".into(),
+        None => t("Not installed"),
     }
+}
+
+/// `{count} day(s)`, as the inheritance marker formats day counts.
+fn days_label(count: u64) -> String {
+    t_with(
+        "{count, plural, one {{count} day} other {{count} days}}",
+        &[("count", &crate::i18n::number(count))],
+    )
 }
 
 /// What picking a model or effort does with the new selection.
@@ -98,7 +108,7 @@ pub(super) fn model_picker(
                 .child(provider_logo(&driver, 16., cx))
                 .child(config.model_label(selection));
         }
-        None => model_trigger = model_trigger.child("None"),
+        None => model_trigger = model_trigger.child(t("None")),
     }
     if !enabled {
         return h_flex()
@@ -266,17 +276,17 @@ impl SettingsView {
         let format = |value: &Value| {
             if value.is_null() {
                 if key == "defaultModelSelection" {
-                    "Automatic".to_owned()
+                    t("Automatic")
                 } else {
-                    "Not set".to_owned()
+                    t("Not set")
                 }
             } else {
                 config.model_label(value)
             }
         };
         let stores = self.stores.clone();
-        kit::row(id, title)
-            .desc(description)
+        kit::row(id, t(title))
+            .desc(t(description))
             .marker(self.marker(id, key, &format, cx))
             .reset(!value.is_null(), move |_, _| {
                 patch(&stores, json!({ key: null }))
@@ -286,11 +296,11 @@ impl SettingsView {
 
     pub(super) fn render_threads(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let text = |value: &Value| match value.as_str() {
-            Some("") | None => "Empty".to_owned(),
+            Some("") | None => t("Empty"),
             Some(s) => s.to_owned(),
         };
-        let base_dir = kit::row("add-project-starts-in", "Add project starts in")
-            .desc("Leave empty to use \"~/\" when the Add Project browser opens.")
+        let base_dir = kit::row("add-project-starts-in", t("Add project starts in"))
+            .desc(t("Leave empty to use \"~/\" when the Add Project browser opens."))
             .marker(self.marker(
                 "add-project-starts-in",
                 "addProjectBaseDirectory",
@@ -307,18 +317,18 @@ impl SettingsView {
                     "auto" => Lucide::ShieldCheck,
                     _ => Lucide::ShieldOff,
                 };
-                choice(*id, *label).icon(icon).hint(*hint)
+                choice(*id, kit::runtime_mode_label(label)).icon(icon).hint(t(hint))
             })
             .collect();
         let env_mode = self.server("defaultThreadEnvMode", cx);
         let (reset, pick) = (self.stores.clone(), self.stores.clone());
         let workspace_labels = |value: &Value| match value.as_str() {
-            Some("worktree") => "New worktree".to_owned(),
-            Some("local") => "Current checkout".to_owned(),
-            _ => "Inherit".to_owned(),
+            Some("worktree") => t("New worktree"),
+            Some("local") => t("Current checkout"),
+            _ => t("Inherit"),
         };
-        let workspace = kit::row("default-workspace", "Workspace")
-            .desc("Where new threads start. Projects and their t3.json can override it.")
+        let workspace = kit::row("default-workspace", t("Workspace"))
+            .desc(t("Where new threads start. Projects and their t3.json can override it."))
             .marker(self.marker(
                 "default-workspace",
                 "defaultThreadEnvMode",
@@ -331,8 +341,8 @@ impl SettingsView {
             .select(kit::select(
                 "default-workspace",
                 vec![
-                    choice("local", "Current checkout"),
-                    choice("worktree", "New worktree"),
+                    choice("local", t("Current checkout")),
+                    choice("worktree", t("New worktree")),
                 ],
                 env_mode.as_str().unwrap_or("local").to_owned(),
                 move |value, _, _| patch(&pick, json!({"defaultThreadEnvMode": value.as_ref()})),
@@ -341,16 +351,15 @@ impl SettingsView {
         let (reset, toggle) = (self.stores.clone(), self.stores.clone());
         let inactive = kit::row(
             "auto-settle-inactive-threads",
-            "Auto-settle inactive threads",
+            t("Auto-settle inactive threads"),
         )
-        .desc("Sidebar threads with no activity for this long settle automatically.")
+        .desc(t("Sidebar threads with no activity for this long settle automatically."))
         .marker(self.marker(
             "auto-settle-inactive-threads",
             "sidebarAutoSettleAfterDays",
             &|v: &Value| match v.as_u64() {
-                Some(1) => "1 day".into(),
-                Some(n) => format!("{n} days"),
-                None => "Never".into(),
+                Some(n) => days_label(n),
+                None => t("Never"),
             },
             cx,
         ))
@@ -373,7 +382,7 @@ impl SettingsView {
             self.server_toggle(
                 "auto-settle-merged-threads",
                 "Auto-settle merged threads",
-                "Settle a thread when its pull request merges. Closed pull requests still settle automatically.",
+                t("Settle a thread when its pull request merges. Closed pull requests still settle automatically."),
                 "sidebarAutoSettleOnMerge",
                 cx,
             )
@@ -387,24 +396,15 @@ impl SettingsView {
                 .chain(std::iter::once(days))
                 .collect::<std::collections::BTreeSet<_>>()
                 .into_iter()
-                .map(|n| {
-                    choice(
-                        n.to_string(),
-                        if n == 1 {
-                            "1 day".into()
-                        } else {
-                            format!("{n} days")
-                        },
-                    )
-                })
+                .map(|n| choice(n.to_string(), days_label(n)))
                 .collect();
             choices.dedup_by(|a, b| a.value == b.value);
             auto_settle.push(
                 kit::row(
                     "days-before-auto-settle",
-                    "Days of inactivity before auto-settle",
+                    t("Days of inactivity before auto-settle"),
                 )
-                .desc("Any new activity un-settles a thread automatically.")
+                .desc(t("Any new activity un-settles a thread automatically."))
                 .select(
                     kit::select(
                         "days-before-auto-settle",
@@ -432,7 +432,7 @@ impl SettingsView {
                     self.server_toggle(
                         "keep-threads-with-pull-requests",
                         "Keep threads with a PR",
-                        "Inactivity does not settle threads with a pull request. Merge and close still do.",
+                        t("Inactivity does not settle threads with a pull request. Merge and close still do."),
                         "sidebarAutoSettleKeepPullRequests",
                         cx,
                     )
@@ -446,15 +446,15 @@ impl SettingsView {
             self.server_choice(
                 "response-streaming",
                 "Response streaming",
-                if streaming == json!("turn") {
+                t(if streaming == json!("turn") {
                     "Text appears once the agent finishes its turn."
                 } else {
                     "Each paragraph or code block appears as soon as it is complete."
-                },
+                }),
                 "responseStreamingMode",
                 vec![
-                    choice("turn", "Wait for the full response"),
-                    choice("paragraph", "Show finished paragraphs"),
+                    choice("turn", t("Wait for the full response")),
+                    choice("paragraph", t("Show finished paragraphs")),
                 ],
                 cx,
             )
@@ -467,17 +467,17 @@ impl SettingsView {
             "Default model for new threads. Projects can override it."
         };
         vec![
-            kit::section("New projects")
+            kit::section(t("New projects"))
                 .child(base_dir)
                 .child(self.server_toggle(
                     "ghq-clone-layout",
                     "Clone into host folders",
-                    "Clones go to github.com/owner/repo under the folder above, like ghq.",
+                    t("Clones go to github.com/owner/repo under the folder above, like ghq."),
                     "ghqCloneLayout",
                     cx,
                 ))
                 .into_any_element(),
-            kit::section("New threads")
+            kit::section(t("New threads"))
                 .child(self.model_row("default-model", "Model", model_description, "defaultModelSelection", cx))
                 .child(self.model_row(
                     "fallback-model",
@@ -489,32 +489,32 @@ impl SettingsView {
                 .child(self.server_choice(
                     "default-permissions",
                     "Permissions",
-                    "Default permissions for new threads. Projects can override them.",
+                    t("Default permissions for new threads. Projects can override them."),
                     "defaultRuntimeMode",
                     modes,
                     cx,
                 ).control_menu_width(256.))
                 .child(workspace)
                 .into_any_element(),
-            kit::section("Snooze").child(super::threads::snooze_row(cx)).into_any_element(),
-            kit::section("Usage limits")
+            kit::section(t("Snooze")).child(super::threads::snooze_row(cx)).into_any_element(),
+            kit::section(t("Usage limits"))
                 .child(self.server_toggle(
                     "auto-resume-limited-threads",
                     "Resume after usage limits",
-                    "Automatically resume threads when their usage limits reset. You can cancel auto-resume in each thread.",
+                    t("Automatically resume threads when their usage limits reset. You can cancel auto-resume in each thread."),
                     "autoResumeLimitedThreads",
                     cx,
                 ))
                 .child(self.server_toggle(
                     "snooze-limited-threads",
                     "Snooze until limits reset",
-                    "Snooze threads until their usage limits reset. Enable auto-resume to continue the agent after the reset.",
+                    t("Snooze threads until their usage limits reset. Enable auto-resume to continue the agent after the reset."),
                     "snoozeLimitedThreads",
                     cx,
                 ))
                 .into_any_element(),
-            kit::section("Auto-settle").children(auto_settle).into_any_element(),
-            kit::section("Text generation")
+            kit::section(t("Auto-settle")).children(auto_settle).into_any_element(),
+            kit::section(t("Text generation"))
                 .child(self.model_row(
                     "text-generation-model",
                     "Text generation model",
@@ -530,10 +530,10 @@ impl SettingsView {
     pub(super) fn render_browser(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
         let no_browser = "The native desktop client has no built-in browser yet.";
-        let profiles = kit::row("browser-profiles", "Browser profiles")
-            .desc("Profiles separate cookies and logins. Incognito data is cleared when the app closes.")
+        let profiles = kit::row("browser-profiles", t("Browser profiles"))
+            .desc(t("Profiles separate cookies and logins. Incognito data is cleared when the app closes."))
             .control(
-                kit::outline_button("add-browser-profile", Some(Lucide::Plus), "Add profile", false, cx)
+                kit::outline_button("add-browser-profile", Some(Lucide::Plus), jsx("Add profile"), false, cx)
                     .tooltip(tip(no_browser)),
             )
             .child(
@@ -548,9 +548,9 @@ impl SettingsView {
                             .px_3()
                             .py_2()
                             .gap_2()
-                            .child(div().tw_sm().text_color(theme.foreground).child("Default"))
+                            .child(div().tw_sm().text_color(theme.foreground).child(t("Default")))
                             .child(
-                                kit::badge("Default", 12., theme.primary_foreground, theme.primary)
+                                kit::badge(t("Default"), 12., theme.primary_foreground, theme.primary)
                                     .h(px(18.))
                                     .rounded(px(4.)),
                             )
@@ -574,7 +574,7 @@ impl SettingsView {
             self.client_choice(
                 "browser-default-zoom",
                 "Default browser zoom",
-                "Page zoom applied to new browser tabs.",
+                t("Page zoom applied to new browser tabs."),
                 "browserDefaultZoomFactor",
                 [
                     0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5,
@@ -594,48 +594,48 @@ impl SettingsView {
             self.client_choice(
                 "browser-default-appearance",
                 "Default browser appearance",
-                "The color scheme pages are told to prefer. System follows your OS setting.",
+                t("The color scheme pages are told to prefer. System follows your OS setting."),
                 "browserDefaultAppearance",
                 vec![
-                    choice("system", "System"),
-                    choice("light", "Light"),
-                    choice("dark", "Dark"),
+                    choice("system", t("System")),
+                    choice("light", t("Light")),
+                    choice("dark", t("Dark")),
                 ],
                 cx,
             )
             .into_any_element(),
         ];
         vec![
-            kit::section("Agent access")
+            kit::section(t("Agent access"))
                 .child(self.server_toggle(
                     "agent-browser-access",
                     "Agent browser access",
-                    "Allow agents to use the shared browser. Projects can override it.",
+                    t("Allow agents to use the shared browser. Projects can override it."),
                     "enableAgentBrowserAccess",
                     cx,
                 ))
                 .into_any_element(),
-            kit::section("Browsing")
+            kit::section(t("Browsing"))
                 .child(profiles)
                 .child(self.client_choice(
                     "browser-link-target",
                     "Open links in",
-                    "Where links in the chat and terminal open. Hold ⌘ or Ctrl while clicking a link to open it in your default browser either way.",
+                    t("Where links in the chat and terminal open. Hold ⌘ or Ctrl while clicking a link to open it in your default browser either way."),
                     "browserLinkTarget",
-                    vec![choice("system", "Your default browser"), choice("app", "T3 Code")],
+                    vec![choice("system", t("Your default browser")), choice("app", "T3 Code")],
                     cx,
                 ))
                 .child(self.client_toggle(
                     "browser-auto-show-floating-preview",
                     "Auto-show floating preview",
-                    "Show the floating preview when an agent opens a browser or device unless the agent says otherwise, and when you close the right panel.",
+                    t("Show the floating preview when an agent opens a browser or device unless the agent says otherwise, and when you close the right panel."),
                     "browserAutoShowFloatingPreview",
                     cx,
                 ))
                 .child(self.client_choice(
                     "browser-search-engine",
                     "Search engine",
-                    "What the address bar searches when you type something that isn't a URL.",
+                    t("What the address bar searches when you type something that isn't a URL."),
                     "browserSearchEngine",
                     vec![
                         choice("duckduckgo", "DuckDuckGo"),
@@ -649,11 +649,11 @@ impl SettingsView {
                 ))
                 .child(self.fold("browser-browsing", advanced, cx))
                 .into_any_element(),
-            kit::section("Recordings")
+            kit::section(t("Recordings"))
                 .child(self.client_choice(
                     "browser-recording-frame-rate",
                     "Browser recording frame rate",
-                    "Maximum recording rate. 30 fps saves CPU and storage; 60 fps is smoother.",
+                    t("Maximum recording rate. 30 fps saves CPU and storage; 60 fps is smoother."),
                     "browserRecordingFrameRate",
                     vec![choice("30", "30 fps"), choice("60", "60 fps")],
                     cx,
@@ -661,14 +661,14 @@ impl SettingsView {
                 .child(self.client_toggle(
                     "browser-recording-key-presses",
                     "Show key presses in recordings",
-                    "Show pressed keys and shortcuts in new recordings. Password fields are excluded.",
+                    t("Show pressed keys and shortcuts in new recordings. Password fields are excluded."),
                     "browserRecordingShowKeyPresses",
                     cx,
                 ))
                 .child(self.client_toggle(
                     "browser-recording-mouse-presses",
                     "Show mouse presses in recordings",
-                    "Highlight mouse presses and held buttons in new recordings.",
+                    t("Highlight mouse presses and held buttons in new recordings."),
                     "browserRecordingShowMousePresses",
                     cx,
                 ))
@@ -691,12 +691,14 @@ impl SettingsView {
                 stores.client.call("device.configure", payload.clone());
             }
         };
-        let hub = kit::row("device-hub", "Use devices")
+        let hub = kit::row("device-hub", t("Use devices"))
             .desc(
                 h_flex()
                     .flex_wrap()
-                    .child("Open simulators and emulators in the Device panel. Hub:\u{a0}")
-                    .child(version("hub")),
+                    .children(kit::rich_children(
+                        "Open simulators and emulators in the Device panel. Hub: <DeviceToolVersions/>",
+                        |_| version("hub").into_any_element(),
+                    )),
             )
             .marker(self.marker("device-hub", "enableDeviceSupport", &super::on_off, cx))
             .control(kit::switch(
@@ -710,14 +712,14 @@ impl SettingsView {
                 }),
                 cx,
             ));
-        let agent = kit::row("agent-device-access", "Agents can use devices")
+        let agent = kit::row("agent-device-access", t("Agents can use devices"))
             .desc(
                 h_flex()
                     .flex_wrap()
-                    .child(
-                        "New agent sessions can open and drive these devices. agent-device:\u{a0}",
-                    )
-                    .child(version("agent")),
+                    .children(kit::rich_children(
+                        "New agent sessions can open and drive these devices. agent-device: <DeviceToolVersions/>",
+                        |_| version("agent").into_any_element(),
+                    )),
             )
             .marker(self.marker(
                 "agent-device-access",
@@ -733,7 +735,7 @@ impl SettingsView {
                 cx,
             ));
         vec![
-            kit::section("Devices")
+            kit::section(t("Devices"))
                 .child(hub)
                 .child(agent)
                 .into_any_element(),

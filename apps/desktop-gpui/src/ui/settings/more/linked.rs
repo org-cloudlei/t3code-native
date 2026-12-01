@@ -2,6 +2,8 @@
 //! `LinkAccessPicker.tsx`): the machines an environment's agents may work on, and linking
 //! another with a pairing code, minted on that machine when this client may.
 
+use crate::i18n::{t, t_ctx, t_with};
+use crate::ui::settings::kit::jsx;
 use super::super::kit;
 use super::environments::EnvironmentsPane;
 use crate::environment::EnvId;
@@ -70,14 +72,14 @@ pub fn health(link: &Value, now_ms: i64) -> Health {
 /// `peerLinkStatusText`.
 pub fn status_text(health: &Health) -> String {
     match health {
-        Health::Expired => "Expired. Link it again with a new pairing code.".into(),
-        Health::Unreachable(detail) => detail.clone().unwrap_or_else(|| "Not answering right now.".into()),
+        Health::Expired => t("Expired. Link it again with a new pairing code."),
+        Health::Unreachable(detail) => detail.clone().unwrap_or_else(|| t("Not answering right now.")),
         Health::Failing(detail) => detail.clone(),
-        Health::Reachable { expires_in_days: Some(1) } => "Expires in 1 day. Link it again to renew.".into(),
-        Health::Reachable { expires_in_days: Some(days) } => {
-            format!("Expires in {days} days. Link it again to renew.")
-        }
-        Health::Reachable { expires_in_days: None } => "Reachable".into(),
+        Health::Reachable { expires_in_days: Some(days) } => t_with(
+            "{days, plural, one {Expires in {days} day. Link it again to renew.} other {Expires in {days} days. Link it again to renew.}}",
+            &[("days", &crate::i18n::number(days))],
+        ),
+        Health::Reachable { expires_in_days: None } => t("Reachable"),
     }
 }
 
@@ -242,16 +244,16 @@ impl EnvironmentsPane {
             .map(|host| {
                 let env = host.id.clone();
                 let title = if several {
-                    format!("Linked environments · {}", host.label)
+                    format!("{} · {}", t("Linked environments"), host.label)
                 } else {
-                    "Linked environments".into()
+                    t("Linked environments")
                 };
                 let stores = self.stores.clone();
                 let pane = cx.entity().downgrade();
                 let link = super::super::panes::xs_button(
                     SharedString::from(format!("link-environment-{env}")),
                     Some(Lucide::Plus),
-                    "Link",
+                    t_ctx("Link", "verb, links an environment"),
                     Variant::Primary,
                     true,
                     cx,
@@ -261,13 +263,13 @@ impl EnvironmentsPane {
                         move |_, window, cx| LinkDialog::open(&stores, pane.clone(), &env, window, cx)
                     });
                 let rows: Vec<AnyElement> = match self.peer_links.get(&env).cloned() {
-                    None | Some(PeerLinks::Loading) => vec![kit::row("linked-loading", "Loading linked environments…").into_any_element()],
+                    None | Some(PeerLinks::Loading) => vec![kit::row("linked-loading", t("Loading linked environments…")).into_any_element()],
                     Some(PeerLinks::Failed(error)) => vec![
-                        kit::row("linked-error", "Could not load linked environments").desc(error).into_any_element(),
+                        kit::row("linked-error", t("Could not load linked environments")).desc(error).into_any_element(),
                     ],
                     Some(PeerLinks::Loaded(links)) if links.is_empty() => vec![
-                        kit::row("linked-empty", "No linked environments")
-                            .desc("Link another machine running T3 Code, such as a VPS, so agents here can launch and drive threads there.")
+                        kit::row("linked-empty", t("No linked environments"))
+                            .desc(t("Link another machine running T3 Code, such as a VPS, so agents here can launch and drive threads there."))
                             .into_any_element(),
                     ],
                     Some(PeerLinks::Loaded(links)) => links
@@ -338,7 +340,7 @@ impl EnvironmentsPane {
                 dialog::button_with(
                     SharedString::from(format!("forget-link-{target}")),
                     None,
-                    if busy { "Forgetting…" } else { "Forget" },
+                    t(if busy { "Forgetting…" } else { "Forget" }),
                     Variant::DestructiveOutline,
                     !busy,
                     cx,
@@ -361,8 +363,9 @@ impl EnvironmentsPane {
         let (host, target, label) = (host.clone(), target.to_owned(), label.to_owned());
         super::connect::open_confirm(
             dialog::Confirm {
-                title: format!(
-                    "Forget {label}? Agents here stop working there, and their session on {label} ends too if it answers."
+                title: t_with(
+                    "Forget {label}? Agents here stop working there, and their session on {label} ends too if it answers.",
+                    &[("label", &label)],
                 )
                 .into(),
                 description: None,
@@ -394,8 +397,9 @@ impl EnvironmentsPane {
                         let removed = value.get("removed").and_then(Value::as_bool) == Some(true);
                         if removed && value.get("endedThere").and_then(Value::as_bool) != Some(true) {
                             this.stores.show_toast(
-                                Toast::warning(format!("{label} did not answer")).description(format!(
-                                    "Revoke \"T3 Code · …\" in {label}'s Sharing & access to end the session there too."
+                                Toast::warning(t_with("{label} did not answer", &[("label", &label)])).description(t_with(
+                                    "Revoke \"T3 Code · …\" in {label}''s Sharing & access to end the session there too.",
+                                    &[("label", &label)],
                                 )),
                                 cx,
                             );
@@ -403,7 +407,7 @@ impl EnvironmentsPane {
                     }
                     Err(error) => {
                         this.stores
-                            .show_toast(Toast::error("Could not forget the link").description(error), cx);
+                            .show_toast(Toast::error(t("Could not forget the link")).description(error), cx);
                     }
                 }
                 this.refresh_peer_links(&host, cx);
@@ -432,6 +436,8 @@ pub(super) struct LinkDialog {
     mint_failed: Vec<EnvId>,
     /// Whether the code field's placeholder names a saved machine, so it is set only on change.
     code_for_machine: Option<bool>,
+    /// The locale `code`'s placeholder was set in.
+    code_locale: &'static str,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -481,6 +487,7 @@ impl LinkDialog {
                 may_mint: Default::default(),
                 mint_failed: Vec::new(),
                 code_for_machine: None,
+                code_locale: "",
                 focus: cx.focus_handle(),
                 _subscriptions: subscriptions,
             }
@@ -611,7 +618,7 @@ impl LinkDialog {
                         this.mint_failed.push(machine.env);
                     }
                     stores.show_toast(
-                        Toast::error("Could not link the environment")
+                        Toast::error(t("Could not link the environment"))
                             .description("Could not get a pairing code from there. Paste a code from there instead."),
                         cx,
                     );
@@ -634,14 +641,14 @@ impl LinkDialog {
                 match result {
                     Ok(value) => {
                         let label = value.get("label").and_then(Value::as_str).unwrap_or_default();
-                        stores.show_toast(Toast::success(format!("Linked {label}")), cx);
+                        stores.show_toast(Toast::success(t_with("Linked {label}", &[("label", label)])), cx);
                         let _ = this.pane.update(cx, |pane, cx| pane.refresh_peer_links(&source, cx));
                         if let Some(window) = cx.active_window() {
                             let _ = window.update(cx, |_, window, cx| overlay::close(window, cx));
                         }
                     }
                     Err(error) => {
-                        stores.show_toast(Toast::error("Could not link the environment").description(error), cx);
+                        stores.show_toast(Toast::error(t("Could not link the environment")).description(error), cx);
                     }
                 }
                 cx.notify();
@@ -660,10 +667,13 @@ impl Render for LinkDialog {
         let can_mint = self.can_mint(cx);
         let needs_address = self.needs_address();
         let title = match &machine {
-            None => format!("Link {} to another machine", self.source_label),
-            Some(machine) => format!("Link {} to {}", self.source_label, machine.label),
+            None => t_with("Link {label} to another machine", &[("label", &self.source_label)]),
+            Some(machine) => t_with(
+                "Link {source} to {target}",
+                &[("source", &self.source_label), ("target", &machine.label)],
+            ),
         };
-        let label = |text: &'static str| {
+        let label = |text: String| {
             div()
                 .tw_xs()
                 .font_weight(FontWeight::MEDIUM)
@@ -677,13 +687,13 @@ impl Render for LinkDialog {
                 .iter()
                 .map(|m| {
                     let badge = if m.linked {
-                        Some("Linked")
+                        Some(jsx("Linked"))
                     } else if m.connected {
                         None
                     } else if m.connect_only {
-                        Some("T3 Connect")
+                        Some("T3 Connect".to_owned())
                     } else {
-                        Some("Not connected")
+                        Some(t("Not connected"))
                     };
                     let choice = kit::choice(m.env.as_str().to_owned(), m.label.clone()).icon(m.icon);
                     match badge {
@@ -692,15 +702,15 @@ impl Render for LinkDialog {
                     }
                 })
                 .collect();
-            choices.push(kit::choice(ANOTHER_ADDRESS, "Another address…"));
+            choices.push(kit::choice(ANOTHER_ADDRESS, t("Another address…")));
             let trigger = match (&machine, selected.as_deref()) {
                 (Some(m), _) => m.label.clone(),
-                (None, Some(ANOTHER_ADDRESS)) => "Another address…".into(),
-                _ => "Choose a machine".into(),
+                (None, Some(ANOTHER_ADDRESS)) => t("Another address…"),
+                _ => t("Choose a machine"),
             };
             let dialog = cx.entity().downgrade();
             body = body.child(
-                v_flex().gap(px(6.)).child(label("Machine")).child(
+                v_flex().gap(px(6.)).child(label(jsx("Machine"))).child(
                     kit::select(
                         "link-machine",
                         choices,
@@ -720,18 +730,19 @@ impl Render for LinkDialog {
                 div()
                     .tw_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Already linked. Linking again renews it with the access you pick."),
+                    .child(jsx("Already linked. Linking again renews it with the access you pick.")),
             );
         }
         if needs_address {
             let mut field = v_flex()
                 .gap(px(6.))
-                .child(label("Address"))
+                .child(label(jsx("Address")))
                 .child(kit::input_field(&self.address, 396., false, cx).w_full());
             if let Some(machine) = &machine {
-                field = field.child(div().tw_xs().text_color(theme.muted_foreground).child(format!(
-                    "This app has no address for {} that another machine can reach. Enter its https or Tailscale address.",
-                    machine.label
+                field = field.child(div().tw_xs().text_color(theme.muted_foreground).child(crate::i18n::t_text(
+                    "This app has no address for {1} that another machine can reach. Enter its https or Tailscale address.",
+                    &[&machine.label],
+                    None,
                 )));
             }
             body = body.child(field);
@@ -746,9 +757,9 @@ impl Render for LinkDialog {
                         .bg(crate::theme::extra(cx).warning.opacity(0.04))
                         .px_3()
                         .py_2()
-                        .child(div().tw_sm().font_weight(FontWeight::MEDIUM).child("Check this address"))
+                        .child(div().tw_sm().font_weight(FontWeight::MEDIUM).child(jsx("Check this address")))
                         .child(div().tw_sm().text_color(theme.muted_foreground).child(
-                            "This app cannot confirm it is one of your machines. The pairing code you paste is sent there.",
+                            jsx("This app cannot confirm it is one of your machines. The pairing code you paste is sent there."),
                         ))
                         .child(
                             div()
@@ -761,25 +772,27 @@ impl Render for LinkDialog {
         }
         if selected.is_some() && !can_mint {
             let for_machine = machine.is_some();
-            if self.code_for_machine != Some(for_machine) {
+            if self.code_for_machine != Some(for_machine) || self.code_locale != crate::i18n::locale() {
+                self.code_locale = crate::i18n::locale();
                 self.code_for_machine = Some(for_machine);
                 self.code.update(cx, |state, cx| {
-                    let placeholder = if for_machine {
+                    let placeholder = t(if for_machine {
                         "Paste the code"
                     } else {
                         "From Sharing & access there, or t3 pair"
-                    };
+                    });
                     state.set_placeholder(placeholder, window, cx);
                 });
             }
             let mut field = v_flex()
                 .gap(px(6.))
-                .child(label("Pairing code"))
+                .child(label(jsx("Pairing code")))
                 .child(kit::input_field(&self.code, 396., false, cx).w_full());
             if let Some(machine) = &machine {
-                field = field.child(div().tw_xs().text_color(theme.muted_foreground).child(format!(
-                    "Create a link on {}: Settings → Sharing & access → Authorized clients → Create link, then paste its code here.",
-                    machine.label
+                field = field.child(div().tw_xs().text_color(theme.muted_foreground).child(crate::i18n::t_text(
+                    "Create a link on {1}: Settings → Sharing & access → Authorized clients → Create link, then paste its code here.",
+                    &[&machine.label],
+                    None,
                 )));
             }
             body = body.child(field);
@@ -795,7 +808,7 @@ impl Render for LinkDialog {
         body = body.child(
             v_flex()
                 .gap(px(6.))
-                .child(label("What agents here may do there"))
+                .child(label(jsx("What agents here may do there")))
                 .child(
                     kit::select(
                         "link-access",
@@ -814,8 +827,9 @@ impl Render for LinkDialog {
                     .enabled(!busy),
                 )
                 .child(div().tw_xs().text_color(theme.muted_foreground).child(format!(
-                    "{} An agent never gets more access there than its own mode here. Below full access, it can change only threads this link started, not that machine's own threads, projects or settings.",
-                    access_label(&self.access).1
+                    "{} {}",
+                    access_label(&self.access).1,
+                    jsx("An agent never gets more access there than its own mode here. Below full access, it can change only threads this link started, not that machine's own threads, projects or settings.")
                 ))),
         );
         let ready = self.ready(cx);
@@ -832,7 +846,7 @@ impl Render for LinkDialog {
                 dialog::popup("link-environment-popup", 448., cx)
                     .child(dialog::header(
                         title,
-                        Some("Agents here can then launch, message and wait on threads there. It appears under Authorized clients in that environment's Sharing & access, where it can be revoked.".into()),
+                        Some(jsx("Agents here can then launch, message and wait on threads there. It appears under Authorized clients in that environment's Sharing & access, where it can be revoked.").into()),
                         cx,
                     ))
                     .child(div().px_6().pb_6().child(body))
@@ -843,14 +857,14 @@ impl Render for LinkDialog {
                             .px_6()
                             .pb_6()
                             .child(
-                                dialog::button_with("link-cancel", None, "Cancel", Variant::Outline, !busy, cx)
+                                dialog::button_with("link-cancel", None, jsx("Cancel"), Variant::Outline, !busy, cx)
                                     .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
                             )
                             .child(
                                 dialog::button_with(
                                     "link-submit",
                                     None,
-                                    if busy { "Linking…" } else { "Link" },
+                                    if busy { t("Linking…") } else { t_ctx("Link", "verb, links an environment") },
                                     Variant::Primary,
                                     !busy && ready,
                                     cx,

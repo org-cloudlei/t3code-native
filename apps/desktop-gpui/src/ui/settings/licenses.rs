@@ -4,6 +4,8 @@
 //! binary's Rust crates in the web's schema, with identical texts stored once. Over a thousand
 //! rows, so the page is a virtual list rather than the settings body's plain scroll.
 
+use crate::i18n::{t, t_with};
+use crate::ui::settings::kit::jsx;
 use super::SettingsView;
 use super::kit;
 use crate::ui::widgets::{Typography, lucide, tip};
@@ -43,8 +45,9 @@ struct RawEntry {
 pub(super) struct Entry {
     name: SharedString,
     version: Option<SharedString>,
-    /// `{license} · {formatLicenseBundles}`.
-    summary: SharedString,
+    license: String,
+    /// The bundle ids, labelled where the row shows (`formatLicenseBundles`).
+    bundles: Vec<String>,
     source_url: Option<SharedString>,
     notice: SharedString,
     /// What `filterThirdPartyLicenseEntries` searches: name, version, license and bundle ids.
@@ -55,18 +58,18 @@ pub(super) struct Manifest {
     entries: Vec<Entry>,
 }
 
-/// `BUNDLE_LABELS`.
-fn bundle_label(bundle: &str) -> &str {
+/// `BUNDLE_LABELS` (`packages/shared/src/thirdPartyLicenses.ts`).
+fn bundle_label(bundle: &str) -> String {
     match bundle {
-        "android" => "Android",
-        "assets" => "Assets",
-        "desktop" => "Desktop",
-        "device-tools" => "Device tools",
-        "ios" => "iOS",
-        "mobile" => "Mobile",
-        "server" => "Server",
-        "web" => "Web",
-        other => other,
+        "android" => "Android".into(),
+        "ios" => "iOS".into(),
+        "assets" => t("Assets"),
+        "desktop" => t("Desktop"),
+        "device-tools" => t("Device tools"),
+        "mobile" => t("Mobile"),
+        "server" => t("Server"),
+        "web" => t("Web"),
+        other => other.into(),
     }
 }
 
@@ -89,12 +92,6 @@ fn decode(bytes: &[u8]) -> Result<Manifest, String> {
                 .collect::<Option<Vec<_>>>()
                 .ok_or_else(|| format!("License entry {} has an invalid shape.", index + 1))?
                 .join("\n\n");
-            let bundles = entry
-                .bundles
-                .iter()
-                .map(|b| bundle_label(b))
-                .collect::<Vec<_>>()
-                .join(", ");
             let searchable = [
                 Some(entry.name.as_str()),
                 entry.version.as_deref(),
@@ -107,7 +104,8 @@ fn decode(bytes: &[u8]) -> Result<Manifest, String> {
             .join(" ")
             .to_lowercase();
             Ok(Entry {
-                summary: format!("{} · {bundles}", entry.license).into(),
+                license: entry.license,
+                bundles: entry.bundles,
                 name: entry.name.into(),
                 version: entry.version.map(Into::into),
                 source_url: entry
@@ -319,7 +317,7 @@ impl SettingsView {
                 .tw_sm()
                 .line_height(px(24.))
                 .text_color(theme.muted_foreground)
-                .child("Loading open-source notices…")
+                .child(jsx("Loading open-source notices…"))
                 .into_any_element(),
             Some(Err(message)) => v_flex()
                 .items_start()
@@ -334,13 +332,13 @@ impl SettingsView {
                                 .tw_sm()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.foreground)
-                                .child("Open-source notices are unavailable"),
+                                .child(jsx("Open-source notices are unavailable")),
                         )
                         .child(
                             div()
                                 .tw_xs()
                                 .text_color(theme.muted_foreground.opacity(0.8))
-                                .child(message.clone()),
+                                .child(t(message)),
                         ),
                 )
                 .into_any_element(),
@@ -351,7 +349,7 @@ impl SettingsView {
                 .tw_sm()
                 .line_height(px(24.))
                 .text_color(theme.muted_foreground)
-                .child("No licenses match that search.")
+                .child(jsx("No licenses match that search."))
                 .into_any_element(),
             Some(Ok(manifest)) => {
                 let entry_index = self.licenses.filtered[row];
@@ -376,9 +374,12 @@ impl SettingsView {
                 .tw_xs()
                 .text_color(theme.muted_foreground)
                 .child(if filtered == total {
-                    format!("{total} notices")
+                    t_with(
+                        "{count, plural, one {{count} notices} other {{count} notices}}",
+                        &[("count", &crate::i18n::number(total))],
+                    )
                 } else {
-                    format!("{filtered} of {total}")
+                    t_with("{filtered} of {total}", &[("filtered", &filtered.to_string()), ("total", &total.to_string())])
                 });
             if !self.licenses.search_open {
                 h_flex()
@@ -386,7 +387,7 @@ impl SettingsView {
                     .child(count)
                     .child(
                         kit::micro_button("search-licenses", Lucide::Search, cx)
-                            .tooltip(tip("Search licenses"))
+                            .tooltip(tip(t("Search licenses")))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_license_search(window, cx)
                             })),
@@ -450,7 +451,7 @@ impl SettingsView {
                     .tw_base()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.foreground)
-                    .child("Third-party notices"),
+                    .child(t("Third-party notices")),
             )
             .children(action.map(|action| {
                 h_flex()
@@ -474,7 +475,7 @@ impl SettingsView {
                 cx,
             )
             .mr_4()
-            .tooltip(tip("Project source"))
+            .tooltip(tip(t("Project source")))
             .on_click(move |_, _, cx| cx.open_url(&url))
         });
         v_flex()
@@ -534,7 +535,11 @@ impl SettingsView {
                                     .truncate()
                                     .tw_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child(entry.summary.clone()),
+                                    .child(format!(
+                                        "{} · {}",
+                                        entry.license,
+                                        entry.bundles.iter().map(|b| bundle_label(b)).collect::<Vec<_>>().join(", ")
+                                    )),
                             ),
                     )
                     .children(source),

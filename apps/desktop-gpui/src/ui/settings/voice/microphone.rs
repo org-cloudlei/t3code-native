@@ -1,6 +1,8 @@
 //! The saved microphone order (`MicrophoneOrderList.tsx`) and the ten-second loopback test
 //! (`MicrophoneTest.tsx`), whose audio never leaves this device.
 
+use crate::i18n::{t, t_with};
+use crate::ui::settings::kit::jsx;
 use crate::state::Stores;
 use crate::ui::composer::voice::{Levels, waveform};
 use crate::ui::settings::kit;
@@ -55,13 +57,13 @@ pub fn order_list(devices: &[Device], cx: &App) -> AnyElement {
         .children(order.iter().enumerate().map(|(index, entry)| {
             let key = entry.key();
             let name = match entry {
-                Entry::Default => "System default".to_owned(),
+                Entry::Default => t("System default"),
                 Entry::Device { device_id, label } => {
                     let device = devices.iter().find(|d| d.device_id == *device_id);
                     if !label.is_empty() {
                         label.clone()
                     } else {
-                        device.map(|d| d.label.clone()).unwrap_or_else(|| "Saved microphone".into())
+                        device.map(|d| d.label.clone()).unwrap_or_else(|| t("Saved microphone"))
                     }
                 }
             };
@@ -77,11 +79,11 @@ pub fn order_list(devices: &[Device], cx: &App) -> AnyElement {
                         .bg(success.opacity(0.12))
                         .tw_2xs()
                         .text_color(success_fg)
-                        .child("In use")
+                        .child(t("In use"))
                         .into_any_element(),
                 )
             } else if matches!(entry, Entry::Device { .. }) && known && !connected {
-                Some(div().tw_2xs().text_color(theme.muted_foreground).child("Not connected").into_any_element())
+                Some(div().tw_2xs().text_color(theme.muted_foreground).child(t("Not connected")).into_any_element())
             } else {
                 None
             };
@@ -100,7 +102,7 @@ pub fn order_list(devices: &[Device], cx: &App) -> AnyElement {
                 Entry::Device { .. } => {
                     let (stores, key) = (stores.clone(), key.clone());
                     kit::ghost_icon_button(SharedString::from(format!("mic-{index}-forget")), Lucide::X, 24., 14., cx)
-                        .tooltip(tip(format!("Forget {name}")))
+                        .tooltip(tip(t_with("Forget {name}", &[("name", &name)])))
                         .on_click(move |_, _, cx| update_order(&stores, |order| Some(microphones::forget(order, &key)), cx))
                         .into_any_element()
                 }
@@ -127,8 +129,8 @@ pub fn order_list(devices: &[Device], cx: &App) -> AnyElement {
                 .child(
                     h_flex()
                         .gap_0p5()
-                        .child(step(Lucide::ArrowUp, -1, index > 0, format!("Move {name} up")))
-                        .child(step(Lucide::ArrowDown, 1, index + 1 < count, format!("Move {name} down")))
+                        .child(step(Lucide::ArrowUp, -1, index > 0, t_with("Move {name} up", &[("name", &name)])))
+                        .child(step(Lucide::ArrowDown, 1, index + 1 < count, t_with("Move {name} down", &[("name", &name)])))
                         .child(forget),
                 )
         }))
@@ -432,7 +434,7 @@ impl MicrophoneTest {
         let control = if matches!(phase, TestPhase::Recording | TestPhase::Starting) {
             let enabled = phase == TestPhase::Recording;
             let weak = weak.clone();
-            kit::outline_button("microphone-test-stop", Some(Lucide::Square), "Stop", enabled, cx)
+            kit::outline_button("microphone-test-stop", Some(Lucide::Square), t("Stop"), enabled, cx)
                 .when(enabled, |b| {
                     b.on_click(move |_, _, cx| {
                         let _ = weak.update(cx, |this, _| this.stop());
@@ -445,7 +447,7 @@ impl MicrophoneTest {
             kit::outline_button(
                 "microphone-test-record",
                 Some(if ready { Lucide::RotateCcw } else { Lucide::Mic }),
-                if ready { "Record again" } else { "Record" },
+                t(if ready { "Record again" } else { "Record" }),
                 true,
                 cx,
             )
@@ -455,11 +457,11 @@ impl MicrophoneTest {
             .into_any_element()
         };
         let panel: Option<AnyElement> = if let Some(error) = &test.error {
-            Some(div().flex_1().min_w_0().tw_xs().text_color(theme.danger).child(error.clone()).into_any_element())
+            Some(div().flex_1().min_w_0().tw_xs().text_color(theme.danger).child(t(error)).into_any_element())
         } else {
             match phase {
                 TestPhase::Starting => Some(
-                    div().flex_1().min_w_0().truncate().tw_xs().text_color(theme.muted_foreground).child("Opening microphone…").into_any_element(),
+                    div().flex_1().min_w_0().truncate().tw_xs().text_color(theme.muted_foreground).child(jsx("Opening microphone…")).into_any_element(),
                 ),
                 TestPhase::Recording => {
                     let elapsed = test.started_at.map_or(0, |at| at.elapsed().as_secs().min(LOOPBACK_SECONDS));
@@ -498,7 +500,7 @@ impl MicrophoneTest {
                         cx,
                     )
                     .rounded_full()
-                    .tooltip(tip(if test.playing { "Pause recording" } else { "Play recording" }))
+                    .tooltip(tip(t(if test.playing { "Pause recording" } else { "Play recording" })))
                     .on_click(toggle);
                     let track = if test.play_failed {
                         div()
@@ -506,7 +508,7 @@ impl MicrophoneTest {
                             .min_w_0()
                             .tw_xs()
                             .text_color(theme.danger)
-                            .child("Could not play this recording. Try recording again.")
+                            .child(jsx("Could not play this recording. Try recording again."))
                             .into_any_element()
                     } else {
                         let weak = weak.clone();
@@ -572,13 +574,13 @@ impl MicrophoneTest {
         let close = {
             let weak = weak.clone();
             kit::ghost_icon_button("microphone-test-close", Lucide::X, 28., 16., cx)
-                .tooltip(tip(if phase == TestPhase::Ready { "Discard recording" } else { "Cancel microphone test" }))
+                .tooltip(tip(t(if phase == TestPhase::Ready { "Discard recording" } else { "Cancel microphone test" })))
                 .on_click(move |_, _, cx| {
                     let _ = weak.update(cx, |this, cx| this.cancel(cx));
                 })
         };
-        kit::row("microphone-test", "Test microphone")
-            .desc("Record ten seconds and play it back. The audio stays on this device.")
+        kit::row("microphone-test", t("Test microphone"))
+            .desc(t("Record ten seconds and play it back. The audio stays on this device."))
             .control(control)
             .children(panel.map(|panel| {
                 h_flex()

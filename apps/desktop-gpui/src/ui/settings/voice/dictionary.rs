@@ -1,6 +1,8 @@
 //! `DictionaryEditor` in `VoiceSettingsPanel.tsx`: terms to spell your way, each with up to
 //! eight misspellings that map to it.
 
+use crate::i18n::{t, t_with};
+use crate::ui::settings::kit::jsx;
 use crate::ui::settings::kit;
 use crate::ui::widgets::{Typography, tip};
 use crate::voice::speech::Word;
@@ -75,6 +77,12 @@ pub struct Dictionary {
 }
 
 impl Dictionary {
+    pub fn localize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let words = t("Add words, separated by commas");
+        self.draft.update(cx, |state, cx| state.set_placeholder(words, window, cx));
+        super::super::kit::placeholder(&self.alias, t("Misspelling"), window, cx);
+    }
+
     pub fn new(id: &'static str, words: Words, on_change: OnChange, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let draft = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -160,7 +168,7 @@ impl Render for Dictionary {
         let editor = crate::ui::widgets::input_focus_ring(frame, &self.draft.read(cx).focus_handle(cx), cx)
             .tw_sm()
             .child(Textarea::new(&self.draft).appearance(false).xsmall().tw_sm().w_full().readonly(self.disabled));
-        let add = kit::outline_button(SharedString::from(format!("{}-add", self.id)), Some(Lucide::Plus), "Add", addable, cx)
+        let add = kit::outline_button(SharedString::from(format!("{}-add", self.id)), Some(Lucide::Plus), t("Add"), addable, cx)
             .h(px(32.))
             .px(px(11.))
             .when(addable, |b| b.on_click(cx.listener(|this, _, window, cx| this.add_terms(window, cx))));
@@ -215,8 +223,8 @@ impl Render for Dictionary {
                             if editing {
                                 d.child(div().ml_auto().child(kit::input_field(&self.alias, 126., true, cx)))
                             } else {
-                                let button = kit::ghost_button(SharedString::from(format!("{}-alias-{index}", self.id)), None, 14., "Alias", cx)
-                                    .tooltip(tip(format!("Add an alias for {term}")))
+                                let button = kit::ghost_button(SharedString::from(format!("{}-alias-{index}", self.id)), None, 14., jsx("Alias"), cx)
+                                    .tooltip(tip(t_with("Add an alias for {term}", &[("term", &term)])))
                                     .ml_auto();
                                 d.child(if disabled || full {
                                     button.opacity(0.64).into_any_element()
@@ -227,7 +235,7 @@ impl Render for Dictionary {
                         })
                         .child({
                             let button = kit::ghost_icon_button(SharedString::from(format!("{}-remove-{index}", self.id)), Lucide::X, 24., 14., cx)
-                                .tooltip(tip(format!("Remove {term}")));
+                                .tooltip(tip(t_with("Remove {term}", &[("term", &term)])));
                             if disabled {
                                 button.opacity(0.64).into_any_element()
                             } else {

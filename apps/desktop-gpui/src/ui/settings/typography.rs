@@ -2,6 +2,8 @@
 //! the interface, prompt, code and terminal fonts with their sizes, word wrap, and the
 //! separate-fonts switch. `theme::fonts` paints the choices.
 
+use crate::i18n::{t, t_ctx, t_with};
+use crate::ui::settings::kit::jsx;
 use super::kit::{self, Row, choice};
 use super::{SettingsView, client_default, set_client};
 use crate::state::{Stores, Toast};
@@ -151,7 +153,7 @@ impl SettingsView {
             self.client_toggle(
                 "word-wrap",
                 "Word wrap",
-                "Wrap long lines in code blocks, diffs, and file previews by default.",
+                t("Wrap long lines in code blocks, diffs, and file previews by default."),
                 "wordWrap",
                 cx,
             )
@@ -159,8 +161,8 @@ impl SettingsView {
         );
         let toggle = self.stores.clone();
         let mut advanced = vec![
-            kit::row("separate-fonts", "Separate fonts")
-                .desc("Set the prompt, code, and terminal fonts separately instead of one monospace font.")
+            kit::row("separate-fonts", t("Separate fonts"))
+                .desc(t("Set the prompt, code, and terminal fonts separately instead of one monospace font."))
                 .control(kit::switch(
                     "separate-fonts",
                     fonts.separate,
@@ -188,7 +190,7 @@ impl SettingsView {
                 self.client_toggle(
                     "font-smoothing",
                     "Font smoothing",
-                    "Use thinner grayscale text smoothing instead of the macOS default.",
+                    t("Use thinner grayscale text smoothing instead of the macOS default."),
                     "fontSmoothing",
                     cx,
                 )
@@ -196,7 +198,7 @@ impl SettingsView {
             );
         }
         rows.push(self.fold("typography", advanced, cx));
-        kit::section("Typography").children(rows).into_any_element()
+        kit::section(t("Typography")).children(rows).into_any_element()
     }
 
     /// `FontFamilySettingsRow`: the family picker and the size select, with the preview below.
@@ -230,8 +232,8 @@ impl SettingsView {
         )
         .width(88.);
         let picker = font_picker(&family, value, self.stores.clone(), cx);
-        let row = kit::row(family.id, family.title)
-            .desc(family.description)
+        let row = kit::row(family.id, t(family.title))
+            .desc(t(family.description))
             .reset(changed, move |_, cx| {
                 reset.prefs.update(cx, |store, cx| {
                     store.update(
@@ -361,7 +363,7 @@ fn font_picker(family: &Family, selected: String, stores: Stores, cx: &mut App) 
                                             .flex_none()
                                             .text_size(px(10.))
                                             .text_color(theme.muted_foreground.opacity(0.6))
-                                            .child("default"),
+                                            .child(t_ctx("default", "marks the default font")),
                                     )
                                 })
                                 .when(is_selected, |d| {
@@ -377,9 +379,10 @@ fn font_picker(family: &Family, selected: String, stores: Stores, cx: &mut App) 
                                     match &pick {
                                         Some(family) if monospace && !fonts::is_monospace(family, cx) => {
                                             stores.show_toast(
-                                                Toast::error(format!("\"{family}\" isn't monospace")).description(
-                                                    "Code and terminal need a fixed-width font, so the current font was kept.",
-                                                ),
+                                                Toast::error(t_with("\"{font}\" isn't monospace", &[("font", family)]))
+                                                    .description(t(
+                                                        "Code and terminal need a fixed-width font, so the current font was kept.",
+                                                    )),
                                                 cx,
                                             );
                                         }
@@ -429,7 +432,7 @@ fn font_picker(family: &Family, selected: String, stores: Stores, cx: &mut App) 
                                     .text_center()
                                     .tw_sm()
                                     .text_color(theme.muted_foreground)
-                                    .child("No fonts found."),
+                                    .child(jsx("No fonts found.")),
                             )
                         })
                         .when(count > 0, |d| d.child(list)),
@@ -449,6 +452,12 @@ pub(super) fn init(window: &mut Window, cx: &mut App) {
     }
     let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search fonts…"));
     cx.set_global(SearchGlobal(input));
+}
+
+/// The font search's placeholder in the active locale.
+pub(super) fn localize(window: &mut Window, cx: &mut App) {
+    let input = cx.global::<SearchGlobal>().0.clone();
+    kit::placeholder(&input, t("Search fonts…"), window, cx);
 }
 
 /// `PromptFontPreview`: the composer's text in the prompt font, with its skill and file chips.

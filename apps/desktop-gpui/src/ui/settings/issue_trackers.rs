@@ -3,6 +3,8 @@
 //! environment's projects bound to the tracker's scopes. Generic over the trackers; nothing here
 //! names one but its icon.
 
+use crate::i18n::{t, t_with};
+use crate::ui::settings::kit::jsx;
 use super::providers::drafts::DraftOptions;
 use super::{SettingsView, kit};
 use crate::ui::dialog::Variant;
@@ -114,25 +116,62 @@ fn summary(tracker: &Value, all: &serde_json::Map<String, Value>) -> String {
             })
             .collect::<Vec<_>>()
             .join(" ");
-        return format!("Not connected. Add your {credential} to list its issues.");
+        let english = format!("Not connected. Add your {credential} to list its issues.");
+        return known_sentence(
+            &english,
+            &[
+                ("Not connected. Add your personal API key to list its issues.", None),
+                ("Not connected. Add your API token to list its issues.", None),
+            ],
+        );
     }
     let Some(account) = tracker.get("account").and_then(Value::as_str) else {
         return tracker
             .get("detail")
             .and_then(Value::as_str)
-            .unwrap_or("The saved credential was rejected.")
-            .to_owned();
+            .map_or_else(|| t("The saved credential was rejected."), str::to_owned);
     };
     let linked = all.values().filter(|b| binding_is_for(b, tracker)).count();
     match linked {
-        0 => format!(
-            "Connected as {account} · no projects linked yet. Link one to a {} {} to list its issues.",
-            text(tracker, "displayName"),
-            text(tracker, "scopeNoun")
+        0 => known_sentence(
+            &format!(
+                "Connected as {account} · no projects linked yet. Link one to a {} {} to list its issues.",
+                text(tracker, "displayName"),
+                text(tracker, "scopeNoun")
+            ),
+            &[
+                (
+                    "Connected as {account} · no projects linked yet. Link one to a Linear team to list its issues.",
+                    Some(account),
+                ),
+                (
+                    "Connected as {account} · no projects linked yet. Link one to a Jira project to list its issues.",
+                    Some(account),
+                ),
+            ],
         ),
-        1 => format!("Connected as {account} · 1 project linked"),
-        n => format!("Connected as {account} · {n} projects linked"),
+        n => t_with(
+            "{count, plural, one {Connected as {account} · {count} project linked} other {Connected as {account} · {count} projects linked}}",
+            &[("account", account), ("count", &crate::i18n::number(n))],
+        ),
     }
+}
+
+/// `knownTrackerSentence`: the server's English line, translated when it is one the web knows.
+fn known_sentence(english: &str, candidates: &[(&str, Option<&str>)]) -> String {
+    candidates
+        .iter()
+        .find(|(source, account)| match account {
+            Some(account) => source.replace("{account}", account) == english,
+            None => *source == english,
+        })
+        .map_or_else(
+            || english.to_owned(),
+            |(source, account)| match account {
+                Some(account) => t_with(source, &[("account", account)]),
+                None => t(source),
+            },
+        )
 }
 
 /// `issueTrackerScopeOptions`: every offered scope and any bound one it no longer offers.
@@ -258,7 +297,7 @@ impl SettingsView {
         {
             self.trackers.failure.insert(
                 key,
-                (adding, format!("Enter the {} first.", label.to_lowercase())),
+                (adding, t_with("Enter the {field} first.", &[("field", &label.to_lowercase())])),
             );
             cx.notify();
             return;
@@ -287,7 +326,7 @@ impl SettingsView {
             let result = reply
                 .recv()
                 .await
-                .unwrap_or_else(|_| Err("The request failed.".into()));
+                .unwrap_or_else(|_| Err(t("The request failed.")));
             let _ = this.update(cx, |this, cx| {
                 this.trackers.busy.remove(&key);
                 match result {
@@ -376,7 +415,7 @@ impl SettingsView {
                         .bg(theme.muted_foreground.opacity(0.12))
                 };
                 return vec![
-                    kit::section("Issue trackers")
+                    kit::section(t("Issue trackers"))
                         .child(
                             v_flex()
                                 .gap_3()
@@ -392,15 +431,15 @@ impl SettingsView {
             Some(Err(error)) => {
                 let error = error.clone();
                 return vec![
-                    kit::section("Issue trackers")
+                    kit::section(t("Issue trackers"))
                         .child(
-                            kit::row("issue-trackers-error", "Could not load issue trackers")
+                            kit::row("issue-trackers-error", t("Could not load issue trackers"))
                                 .desc(error)
                                 .control(
                                     super::panes::xs_button(
                                         "issue-trackers-retry",
                                         None,
-                                        "Retry",
+                                        jsx("Retry"),
                                         Variant::Outline,
                                         true,
                                         cx,
@@ -448,7 +487,7 @@ impl SettingsView {
                 rows.push(self.render_tracker_row(account, &all, false, window, cx));
             }
         }
-        vec![kit::section("Issue trackers").children(rows).into_any_element()]
+        vec![kit::section(t("Issue trackers")).children(rows).into_any_element()]
     }
 
     fn render_tracker_row(
@@ -537,7 +576,7 @@ impl SettingsView {
                             })
                             .when(connected && account.is_none(), |d| {
                                 d.child(kit::badge(
-                                    "Credential rejected",
+                                    jsx("Credential rejected"),
                                     11.,
                                     white(),
                                     theme.danger,
@@ -563,7 +602,7 @@ impl SettingsView {
                     14.,
                     cx,
                 )
-                .tooltip(tip(format!("Toggle {name} details")))
+                .tooltip(tip(t_with("Toggle {tracker} details", &[("tracker", &name)])))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let open = &mut this.trackers.expanded;
                     if !open.remove(&toggle_key) {
@@ -612,11 +651,11 @@ impl SettingsView {
             .child(
                 h_flex()
                     .flex_wrap()
-                    .child("Stored on the server.")
+                    .child(jsx("Stored on the server."))
                     .when_some(help, |d, url| {
                         d.child("\u{a0}").child(super::integrations::external_link(
                             SharedString::from(format!("tracker-help-{key}")),
-                            "Create one",
+                            jsx("Create one"),
                             url,
                             cx,
                         ))
@@ -631,11 +670,11 @@ impl SettingsView {
         let token = self.integrations.drafts.input(
             format!("tracker-token-{key}"),
             "",
-            if connected {
+            &t(if connected {
                 "Stored secret, enter a new value to replace"
             } else {
                 "Not set"
-            },
+            }),
             DraftOptions {
                 masked: true,
                 ..Default::default()
@@ -666,7 +705,7 @@ impl SettingsView {
                 cx,
             )
             .text_color(danger.opacity(0.8))
-            .tooltip(tip(format!("Disconnect {}", text(tracker, "displayName"))))
+            .tooltip(tip(t_with("Disconnect {tracker}", &[("tracker", text(tracker, "displayName"))])))
             .when(enabled, |b| {
                 b.on_click(cx.listener(move |this, _, _, cx| {
                     this.connect_tracker(&disconnect_tracker, None, HashMap::new(), false, cx)
@@ -808,9 +847,10 @@ impl SettingsView {
         let name = text(tracker, "displayName");
         let noun = text(tracker, "scopeNoun");
         let mut rows = vec![
-            kit::row(format!("tracker-projects-{key}"), "Projects")
-                .desc(format!(
-                    "Pick one or more {name} {noun}s for each project. Their issues list beside the repository's own, and agents file new issues in the first one unless asked for another."
+            kit::row(format!("tracker-projects-{key}"), t("Projects"))
+                .desc(t_with(
+                    "Pick one or more {tracker} {scope}s for each project. Their issues list beside the repository's own, and agents file new issues in the first one unless asked for another.",
+                    &[("tracker", name), ("scope", noun)],
                 ))
                 .into_any_element(),
         ];
@@ -833,7 +873,7 @@ impl SettingsView {
                 })
                 .collect();
             let label = if value.is_empty() {
-                "Not bound".to_owned()
+                t("Not bound")
             } else {
                 names.join(", ")
             };
@@ -961,13 +1001,13 @@ impl SettingsView {
         if !self.trackers.adding.contains(key) {
             let add_key = key.to_owned();
             return vec![
-                kit::row(format!("tracker-add-{key}"), "Another account")
-                    .desc(format!("Connect a second {name} workspace or user."))
+                kit::row(format!("tracker-add-{key}"), t("Another account"))
+                    .desc(t_with("Connect a second {tracker} workspace or user.", &[("tracker", &name)]))
                     .control(
                         super::panes::xs_button(
                             SharedString::from(format!("tracker-add-{key}")),
                             Some(Lucide::Plus),
-                            "Add account",
+                            jsx("Add account"),
                             Variant::Outline,
                             enabled,
                             cx,
@@ -995,7 +1035,7 @@ impl SettingsView {
         let token = self.integrations.drafts.input(
             format!("tracker-token-{add_key}"),
             "",
-            "Not set",
+            &t("Not set"),
             DraftOptions {
                 masked: true,
                 ..Default::default()
@@ -1019,7 +1059,7 @@ impl SettingsView {
             kit::row(format!("tracker-add-credential-{key}"), label)
                 .desc(
                     v_flex()
-                        .child(format!("For the new {name} account."))
+                        .child(t_with("For the new {tracker} account.", &[("tracker", &name)]))
                         .when_some(failure.filter(|(adding, _)| *adding), |d, (_, text)| {
                             d.child(div().text_color(theme.danger).child(text))
                         }),

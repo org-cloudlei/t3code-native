@@ -6,6 +6,8 @@ mod dictionary;
 mod microphone;
 mod models;
 
+use crate::i18n::{t, t_ctx, t_with};
+use crate::ui::settings::kit::jsx;
 use super::{SettingsView, kit, patch};
 use crate::environment::EnvId;
 use crate::state::{Route, Stores};
@@ -58,6 +60,8 @@ pub struct VoicePane {
     mic_test: Entity<microphone::MicrophoneTest>,
     /// The page was shown since Settings opened, so the microphones were listed.
     fresh: bool,
+    /// The locale the inputs' placeholders are in.
+    locale: &'static str,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -81,6 +85,25 @@ pub(super) fn init(window: &mut Window, cx: &mut Context<SettingsView>) {
 }
 
 impl VoicePane {
+    /// Puts the placeholders in the active locale; the pane outlives a locale switch.
+    fn localize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.locale == crate::i18n::locale() {
+            return;
+        }
+        self.locale = crate::i18n::locale();
+        let browser = &self.browser;
+        for (input, text) in [
+            (&browser.search, "Search models"),
+            (&browser.language_search, "Search languages"),
+            (&browser.existing_path, "Already downloaded elsewhere? Paste the model file or folder path"),
+        ] {
+            kit::placeholder(input, t(text), window, cx);
+        }
+        for dictionary in [&self.personal, &self.shared] {
+            dictionary.update(cx, |dictionary, cx| dictionary.localize(window, cx));
+        }
+    }
+
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let stores = Stores::get(cx);
         let session = VoiceSession::global(cx);
@@ -192,6 +215,7 @@ impl VoicePane {
             instructions,
             mic_test,
             fresh: false,
+            locale: "en",
             _subscriptions: subscriptions,
         };
         this.follow_destination(cx);
@@ -301,6 +325,7 @@ impl SettingsView {
 
     pub(super) fn render_voice(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(pane) = self.voice_pane(cx) else { return Vec::new() };
+        pane.update(cx, |pane, cx| pane.localize(window, cx));
         if !pane.read(cx).fresh {
             pane.update(cx, |pane, cx| {
                 pane.fresh = true;
@@ -322,13 +347,13 @@ impl SettingsView {
         let refresh = {
             let pane = pane.downgrade();
             kit::outline_icon_button("refresh-microphones", Lucide::RefreshCw, 16., None, cx)
-                .tooltip(tip("Refresh microphones"))
+                .tooltip(tip(t("Refresh microphones")))
                 .on_click(move |_, _, cx| {
                     let _ = pane.update(cx, |pane, cx| pane.refresh_devices(cx));
                 })
         };
-        let microphone_row = kit::row("voice-microphone", "Microphone")
-            .desc("Voice input uses the first connected microphone in this list.")
+        let microphone_row = kit::row("voice-microphone", t("Microphone"))
+            .desc(t("Voice input uses the first connected microphone in this list."))
             .control(refresh)
             .child(div().mt_3().pb_2().child(microphone::order_list(&devices, cx)));
         let order = microphones::order(
@@ -347,12 +372,14 @@ impl SettingsView {
         let shortcut = self.client_choice(
             "dictation-shortcut-mode",
             "Dictation shortcut",
-            format!("{hint}."),
+            format!("{}.", t(hint)),
             "voiceShortcutMode",
             vec![
-                kit::choice("auto", "Auto").hint("Tap to toggle, hold to talk"),
-                kit::choice("hold", "Hold").hint("Record while held"),
-                kit::choice("toggle", "Toggle").hint("Tap to start, tap to stop"),
+                kit::choice("auto", t_ctx("Auto", "dictation shortcut mode")).hint(t("Tap to toggle, hold to talk")),
+                kit::choice("hold", t_ctx("Hold", "dictation shortcut mode: record while the key is held"))
+                    .hint(t("Record while held")),
+                kit::choice("toggle", t_ctx("Toggle", "dictation shortcut mode: tap to start and stop"))
+                    .hint(t("Tap to start, tap to stop")),
             ],
             cx,
         );
@@ -365,11 +392,11 @@ impl SettingsView {
             SpeechStatus::Unsupported { .. } => None,
         });
         let model = model.filter(|_| granted.as_ref().is_some_and(|g| g.ready && g.cloud.is_none()));
-        let mut transcription = kit::section("Transcription").child(destination_row);
+        let mut transcription = kit::section(t("Transcription")).child(destination_row);
         if cloud.is_none() && catalog_loading {
             transcription = transcription.child(
-                kit::row("speech-language-loading", "Language")
-                    .desc("Checking which languages the model supports…")
+                kit::row("speech-language-loading", t("Language"))
+                    .desc(t("Checking which languages the model supports…"))
                     .control(div().h(px(28.)).w(px(160.)).rounded(px(8.)).bg(theme.muted_foreground.opacity(0.15))),
             );
         }
@@ -380,15 +407,15 @@ impl SettingsView {
                 (None, None) => (Vec::new(), false),
             };
             let description = match (&cloud, &model) {
-                (Some(_), _) => "The provider detects your language automatically.".to_owned(),
+                (Some(_), _) => t("The provider detects your language automatically."),
                 (None, Some(model)) if model.supports_language_detection == Some(true) => {
-                    format!("{} detects the language automatically.", model.model)
+                    t_with("{model} detects the language automatically.", &[("model", &model.model)])
                 }
-                (None, Some(model)) => format!("{} uses one fixed language.", model.model),
-                (None, None) => "This model uses one fixed language.".into(),
+                (None, Some(model)) => t_with("{model} uses one fixed language.", &[("model", &model.model)]),
+                (None, None) => t("This model uses one fixed language."),
             };
             transcription = transcription.child(
-                kit::row("speech-language", "Language")
+                kit::row("speech-language", t("Language"))
                     .desc(description)
                     .control(language_select(&languages, detects, &stores, cx)),
             );
@@ -397,7 +424,7 @@ impl SettingsView {
             transcription = transcription.child(self.client_toggle(
                 "speech-translate",
                 "Translate to English",
-                "Speak any language and get English text.",
+                t("Speak any language and get English text."),
                 "speechTranslateToEnglish",
                 cx,
             ));
@@ -407,12 +434,12 @@ impl SettingsView {
         let silence_store = stores.clone();
         transcription = transcription
             .child(
-                kit::row("speech-silence-filtering", "Silence filtering")
-                    .desc(if openai {
+                kit::row("speech-silence-filtering", t("Silence filtering"))
+                    .desc(t(if openai {
                         "OpenAI handles silence itself."
                     } else {
                         "Skip silence and background noise before transcribing."
-                    })
+                    }))
                     .control(kit::switch(
                         "speech-silence-filtering",
                         silence,
@@ -424,7 +451,7 @@ impl SettingsView {
             .child(self.client_toggle(
                 "remove-filler-words",
                 "Remove filler words",
-                "Drop “um” and “uh” from transcripts.",
+                t("Drop “um” and “uh” from transcripts."),
                 "speechRemoveFillerWords",
                 cx,
             ));
@@ -444,24 +471,24 @@ impl SettingsView {
         let connected = stores.environments.read(cx).phase(&stores.main_env(cx)) == crate::environment::Phase::Connected;
         let shared = pane.read(cx).shared.clone();
         shared.update(cx, |dictionary, _| dictionary.disabled = !connected);
-        let dictionary = kit::section("Dictionary")
+        let dictionary = kit::section(t("Dictionary"))
             .child(
-                kit::row("speech-dictionary", "Your dictionary")
-                    .desc("Names and terms to spell your way, saved on this device.")
+                kit::row("speech-dictionary", t("Your dictionary"))
+                    .desc(t("Names and terms to spell your way, saved on this device."))
                     .child(pane.read(cx).personal.clone()),
             )
             .child(
-                kit::row("speech-project-dictionary", "Shared dictionary")
-                    .desc("Used by everyone who dictates on this environment.")
+                kit::row("speech-project-dictionary", t("Shared dictionary"))
+                    .desc(t("Used by everyone who dictates on this environment."))
                     .child(shared),
             );
 
         // Cleanup.
         let cleanup_on = session.read(cx).grants().cleanup.is_some();
         let toggle_session = session.clone();
-        let mut cleanup = kit::section("Cleanup").child(
-            kit::row("speech-post-processing", "Clean up transcripts")
-                .desc("Off by default. Sends the transcript and nearby draft text, never audio, to the cleanup model.")
+        let mut cleanup = kit::section(t("Cleanup")).child(
+            kit::row("speech-post-processing", t("Clean up transcripts"))
+                .desc(t("Off by default. Sends the transcript and nearby draft text, never audio, to the cleanup model."))
                 .control(kit::switch(
                     "speech-post-processing",
                     cleanup_on,
@@ -474,15 +501,15 @@ impl SettingsView {
             let prompt = self.client("speechPostProcessingPrompt", cx);
             let custom = prompt.get("mode").and_then(Value::as_str) == Some("custom");
             let (pick_stores, pick_pane) = (stores.clone(), pane.downgrade());
-            let instructions = kit::row("speech-post-processing-prompt", "Instructions")
-                .desc(if custom {
+            let instructions = kit::row("speech-post-processing-prompt", t("Instructions"))
+                .desc(t(if custom {
                     "Your own instructions for cleanup."
                 } else {
                     "Fix punctuation, numbers, lists, and spoken corrections."
-                })
+                }))
                 .select(kit::select(
                     "speech-post-processing-prompt",
-                    vec![kit::choice("default", "Built-in"), kit::choice("custom", "Custom")],
+                    vec![kit::choice("default", t("Built-in")), kit::choice("custom", t("Custom"))],
                     if custom { "custom" } else { "default" },
                     move |value, window, cx| {
                         let prompt = crate::voice::client(&pick_stores, "speechPostProcessingPrompt", cx);
@@ -525,15 +552,15 @@ impl SettingsView {
                     )
                 });
             cleanup = cleanup.child(instructions).child(self.cleanup_model_row(cx)).child(
-                kit::row("speech-correction-word", "Correction cue")
-                    .desc("The phrase you say to fix a mistake, like “scratch that”.")
+                kit::row("speech-correction-word", t("Correction cue"))
+                    .desc(t("The phrase you say to fix a mistake, like “scratch that”."))
                     .control(kit::input_field(&pane.read(cx).cue, 160., true, cx)),
             );
         }
 
         let dialog = pane.read(cx).cloud.clone().map(|dialog| dialog.into_any_element());
         vec![
-            kit::section("Input")
+            kit::section(t("Input"))
                 .child(microphone_row)
                 .child(test_row)
                 .child(shortcut)
@@ -554,8 +581,8 @@ impl SettingsView {
         let on = !value.is_null();
         let seed = self.server("textGenerationModelSelection", cx);
         let stores = self.stores.clone();
-        kit::row("speech-post-processing-model", "Cleanup model")
-            .desc("Model for transcript cleanup, such as a cheaper or faster one. When disabled, use the text generation model configured for this environment.")
+        kit::row("speech-post-processing-model", t("Cleanup model"))
+            .desc(t("Model for transcript cleanup, such as a cheaper or faster one. When disabled, use the text generation model configured for this environment."))
             .control(
                 h_flex()
                     .flex_wrap()
@@ -565,7 +592,7 @@ impl SettingsView {
                     .child(
                         div()
                             .id("speech-post-processing-model-toggle")
-                            .tooltip(tip("Use a separate cleanup model"))
+                            .tooltip(tip(t("Use a separate cleanup model")))
                             .child(kit::switch(
                                 "speech-post-processing-model-switch",
                                 on,
@@ -591,20 +618,23 @@ impl SettingsView {
                 view.connected() && !VoiceSession::env_capable(&stores, &view.id, false, cx)
             });
         let description = match (&chosen, chosen_unsupported) {
-            (Some(view), true) => format!("{} can’t transcribe audio locally. Choose another destination.", view.label),
-            _ => "Where your speech is turned into text.".to_owned(),
+            (Some(view), true) => t_with(
+                "{label} can’t transcribe audio locally. Choose another destination.",
+                &[("label", &view.label)],
+            ),
+            _ => t("Where your speech is turned into text."),
         };
         let current = choice_value(destination);
         let (icon, label, via): (AnyElement, String, Option<String>) = match (&granted, &cloud) {
-            (None, _) => (lucide(Lucide::MicOff).size(px(16.)).text_color(theme.muted_foreground).into_any_element(), "Off".into(), None),
+            (None, _) => (lucide(Lucide::MicOff).size(px(16.)).text_color(theme.muted_foreground).into_any_element(), t("Off"), None),
             (Some(_), Some((provider, _))) => (
                 cloud_logo(*provider, cx),
                 provider.label().to_owned(),
-                Some(chosen.as_ref().map_or("unavailable environment".to_owned(), |v| v.label.clone())),
+                Some(chosen.as_ref().map_or_else(|| t("unavailable environment"), |v| v.label.clone())),
             ),
             (Some(_), None) => (
                 lucide(Lucide::Monitor).size(px(16.)).text_color(theme.muted_foreground).into_any_element(),
-                chosen.as_ref().map_or("Chosen environment (unavailable)".to_owned(), |v| v.label.clone()),
+                chosen.as_ref().map_or_else(|| t("Chosen environment (unavailable)"), |v| v.label.clone()),
                 None,
             ),
         };
@@ -670,11 +700,11 @@ impl SettingsView {
                     "transcribe-off".into(),
                     "off".into(),
                     lucide(Lucide::MicOff).size(px(16.)).text_color(muted).into_any_element(),
-                    "Off".into(),
+                    t("Off"),
                     cx,
                 ));
                 if !menu_views.is_empty() {
-                    menu = menu.child(crate::ui::popup::label("On an environment", cx));
+                    menu = menu.child(crate::ui::popup::label(jsx("On an environment"), cx));
                     for (index, view) in menu_views.iter().enumerate() {
                         menu = menu.child(item(
                             format!("transcribe-env-{index}"),
@@ -686,7 +716,10 @@ impl SettingsView {
                     }
                 }
                 for (index, view) in cloud_envs.iter().enumerate() {
-                    menu = menu.child(crate::ui::popup::label(format!("Cloud via {}", view.label), cx));
+                    menu = menu.child(crate::ui::popup::label(
+                        crate::i18n::t_text("Cloud via {1}", &[&view.label], None),
+                        cx,
+                    ));
                     for provider in CloudProvider::ALL {
                         menu = menu.child(item(
                             format!("transcribe-cloud-{index}-{}", provider.id()),
@@ -702,7 +735,7 @@ impl SettingsView {
                         "transcribe-unavailable".into(),
                         current.clone(),
                         div().size(px(16.)).into_any_element(),
-                        "Chosen environment (unavailable)".into(),
+                        jsx("Chosen environment (unavailable)"),
                         cx,
                     ));
                 }
@@ -710,7 +743,7 @@ impl SettingsView {
             });
         let manage = match (&cloud, &chosen) {
             (Some((provider, _)), Some(view)) => {
-                let label = if *provider == CloudProvider::OpenRouter { "Manage OpenRouter" } else { "Manage key" };
+                let label = t(if *provider == CloudProvider::OpenRouter { "Manage OpenRouter" } else { "Manage key" });
                 let (pane, provider, env) = (pane.downgrade(), *provider, view.id.clone());
                 Some(
                     crate::ui::widgets::icon_button("transcribe-manage", Lucide::KeyRound, 28., 16., cx)
@@ -722,7 +755,7 @@ impl SettingsView {
             }
             _ => None,
         };
-        kit::row("voice-transcription-destination", "Transcribe with")
+        kit::row("voice-transcription-destination", t("Transcribe with"))
             .desc(description)
             .control(h_flex().gap(px(6.)).child(select).children(manage))
             .into_any_element()
@@ -758,17 +791,22 @@ fn pick_destination(value: &str, session: &Entity<VoiceSession>, pane: &WeakEnti
 fn language_select(languages: &[String], detects: bool, stores: &Stores, cx: &App) -> AnyElement {
     let preference = crate::voice::client(stores, "speechLanguage", cx).as_str().unwrap_or("auto").to_owned();
     let resolved = speech::effective_language(languages, detects, &preference);
-    let effective = if resolved == "auto" { "Auto-detect".to_owned() } else { speech::language_label(&resolved) };
+    let effective = if resolved == "auto" { t("Auto-detect") } else { speech::language_label(&resolved) };
     let unavailable = (preference != "auto" && preference != resolved)
-        .then(|| format!("{} unavailable", speech::language_label(&preference)));
+        .then(|| t_with("{language} unavailable", &[("language", &speech::language_label(&preference))]));
     let label = match &unavailable {
-        Some(unavailable) => format!("{effective} ({unavailable})"),
-        None if preference == "auto" && resolved != "auto" => format!("Auto ({effective})"),
+        Some(unavailable) => t_with(
+            "{language} ({unavailable})",
+            &[("language", &effective), ("unavailable", unavailable)],
+        ),
+        None if preference == "auto" && resolved != "auto" => {
+            t_with("Auto ({language})", &[("language", &effective)])
+        }
         None => effective,
     };
     let mut sorted = languages.to_vec();
     sorted.sort_by(|a, b| speech::compare_labels(a, b));
-    let mut choices = vec![kit::choice("auto", "Auto")];
+    let mut choices = vec![kit::choice("auto", t_ctx("Auto", "automatic language detection"))];
     if let Some(unavailable) = &unavailable {
         choices.push(kit::choice(preference.clone(), unavailable.clone()));
     }

@@ -1,6 +1,8 @@
 //! `WebhookDeliveriesDialog`: recent requests to a webhook task, and one request's headers,
 //! body and the prompt it rendered.
 
+use crate::i18n::{t, t_with};
+use crate::ui::settings::kit::jsx;
 use super::logic::{self, Tone};
 use crate::model::str_field;
 use crate::state::Stores;
@@ -195,7 +197,7 @@ impl Deliveries {
                         logic::relative_label(str_field(delivery, "receivedAt"), now)
                     ))
                     .when(delivery.get("signatureVerified").and_then(Value::as_bool) == Some(true), |d| {
-                        d.child(div().text_color(theme.muted_foreground).child("Signature verified"))
+                        d.child(div().text_color(theme.muted_foreground).child(jsx("Signature verified")))
                     }),
             )
             .children(error.map(|error| {
@@ -205,33 +207,33 @@ impl Deliveries {
                     .child(error.to_owned())
             }))
             .child(block(
-                if pending { "Scheduled run" } else { "Prompt sent to the agent" }.into(),
+                t(if pending { "Scheduled run" } else { "Prompt sent to the agent" }),
                 str_field(delivery, "renderedPrompt")
                     .map(str::to_owned)
                     .unwrap_or_else(|| {
-                        if pending {
-                            "Run scheduled when the window closes; no run started yet.".into()
+                        t(if pending {
+                            "Run scheduled when the window closes; no run started yet."
                         } else {
-                            "No run was started for this request.".into()
-                        }
+                            "No run was started for this request."
+                        })
                     }),
             ))
             .when(!missing.is_empty(), |d| {
-                d.child(form::muted(format!("Empty placeholders: {}", missing.join(", ")), cx))
+                d.child(form::muted(t_with("Empty placeholders: {fields}", &[("fields", &missing.join(", "))]), cx))
             })
-            .child(block("Headers".into(), headers))
+            .child(block(t("Headers"), headers))
             .children(
                 str_field(delivery, "query")
                     .filter(|q| !q.is_empty())
-                    .map(|query| block("Query".into(), query.to_owned())),
+                    .map(|query| block(t("Query"), query.to_owned())),
             )
             .child(block(
-                if delivery.get("bodyTruncated").and_then(Value::as_bool) == Some(true) {
-                    "Body (truncated)".into()
+                t(if delivery.get("bodyTruncated").and_then(Value::as_bool) == Some(true) {
+                    "Body (truncated)"
                 } else {
-                    "Body".into()
-                },
-                if body.is_empty() { "(empty)".into() } else { body.to_owned() },
+                    "Body"
+                }),
+                if body.is_empty() { t("(empty)") } else { body.to_owned() },
             ))
     }
 }
@@ -245,12 +247,12 @@ impl Render for Deliveries {
             _ => None,
         };
         let body: AnyElement = match (&self.selected, &self.detail, &self.list) {
-            (Some(_), None, _) => form::muted("Loading delivery…", cx).into_any_element(),
+            (Some(_), None, _) => form::muted(jsx("Loading delivery…"), cx).into_any_element(),
             (Some(_), Some(Ok(delivery)), _) => self.render_detail(delivery, cx).into_any_element(),
             (Some(_), Some(Err(_)), _) => div().into_any_element(),
-            (None, _, None) => form::muted("Loading deliveries…", cx).into_any_element(),
+            (None, _, None) => form::muted(jsx("Loading deliveries…"), cx).into_any_element(),
             (None, _, Some(Ok(list))) if list.is_empty() => {
-                form::muted("No requests yet.", cx).into_any_element()
+                form::muted(jsx("No requests yet."), cx).into_any_element()
             }
             (None, _, Some(Ok(list))) => {
                 let accent = theme.accent;
@@ -284,11 +286,10 @@ impl Render for Deliveries {
                                 div().text_color(theme.muted_foreground).child(error.to_owned())
                             }))
                             .when(missing > 0, |d| {
-                                d.child(div().text_color(theme.muted_foreground).child(if missing == 1 {
-                                    "1 empty placeholder".to_owned()
-                                } else {
-                                    format!("{missing} empty placeholders")
-                                }))
+                                d.child(div().text_color(theme.muted_foreground).child(t_with(
+                                    "{count, plural, one {{count} empty placeholder} other {{count} empty placeholders}}",
+                                    &[("count", &crate::i18n::number(missing))],
+                                )))
                             })
                             .on_click(cx.listener(move |this, _, _, cx| this.open(id.clone(), cx)))
                     }))
@@ -298,7 +299,7 @@ impl Render for Deliveries {
         };
         let small = |button: Stateful<Div>| button.h(px(28.)).px(px(9.));
         let secondary = if self.selected.is_some() {
-            small(dialog::button("deliveries-back", None, "Back", Variant::Outline, cx)).on_click(
+            small(dialog::button("deliveries-back", None, t("Back"), Variant::Outline, cx)).on_click(
                 cx.listener(|this, _, _, cx| {
                     this.selected = None;
                     this.detail = None;
@@ -307,10 +308,10 @@ impl Render for Deliveries {
             )
         } else {
             let enabled = !self.loading;
-            small(dialog::button_with("deliveries-refresh", None, "Refresh", Variant::Outline, enabled, cx))
+            small(dialog::button_with("deliveries-refresh", None, t("Refresh"), Variant::Outline, enabled, cx))
                 .when(enabled, |b| b.on_click(cx.listener(|this, _, _, cx| this.refresh(cx))))
         };
-        let done = small(dialog::button("deliveries-done", None, "Done", Variant::Primary, cx))
+        let done = small(dialog::button("deliveries-done", None, t("Done"), Variant::Primary, cx))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(DeliveriesEvent::Close)));
         dialog::overlay("webhook-deliveries", cx)
             .track_focus(&self.focus)
@@ -325,8 +326,8 @@ impl Render for Deliveries {
                 dialog::popup("webhook-deliveries-popup", 672., cx)
                     .child(
                         dialog::header(
-                            format!("Deliveries · {}", self.title),
-                            Some("Recent requests to this task's webhook URL.".into()),
+                            crate::i18n::t_text("Deliveries · {1}", &[&self.title], None),
+                            Some(jsx("Recent requests to this task's webhook URL.").into()),
                             cx,
                         )
                         .pb_3(),

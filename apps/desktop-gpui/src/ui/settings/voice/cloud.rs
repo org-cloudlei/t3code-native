@@ -1,6 +1,8 @@
 //! `CloudVoiceConfiguration.tsx`: turning on a cloud provider for dictation on an environment,
 //! with its API key (and, for OpenRouter, the exact model).
 
+use crate::i18n::{t, t_text, t_with};
+use crate::ui::settings::kit::jsx;
 use crate::environment::EnvId;
 use crate::state::Stores;
 use crate::ui::dialog::{self, Variant};
@@ -43,8 +45,8 @@ pub struct CloudDialog {
 
 impl CloudDialog {
     pub fn new(provider: CloudProvider, env: EnvId, active: bool, on_close: Rc<dyn Fn(&mut App)>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let key = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Enter API key"));
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search transcription models"));
+        let key = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(t("Enter API key")));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("Search transcription models")));
         let session = VoiceSession::global(cx);
         let current_model = session
             .read(cx)
@@ -236,7 +238,7 @@ impl CloudDialog {
                         }
                         this.close(cx);
                     }
-                    Err(_) => this.error = Some("Couldn’t save this change. Check your connection and try again.".into()),
+                    Err(_) => this.error = Some(t("Couldn’t save this change. Check your connection and try again.")),
                 }
                 cx.notify();
             });
@@ -265,13 +267,13 @@ impl CloudDialog {
         let credential = self.credential(cx);
         let saved = self.saved();
         let hint = if !draft.is_empty() && credential.is_none() {
-            "Enter an API key, not a URL or secret reference.".to_owned()
+            t("Enter an API key, not a URL or secret reference.")
         } else if self.active && !self.routed() {
-            "Updating the key keeps dictation enabled.".to_owned()
+            t("Updating the key keeps dictation enabled.")
         } else if self.routed() && saved == Some(true) {
-            "Leave blank to keep the saved key.".to_owned()
+            t("Leave blank to keep the saved key.")
         } else {
-            format!("Anyone with dictation access to {env_label} can bill this key.")
+            t_with("Anyone with dictation access to {environment} can bill this key.", &[("environment", env_label)])
         };
         v_flex()
             .gap_2()
@@ -279,7 +281,7 @@ impl CloudDialog {
                 div()
                     .tw_sm()
                     .font_weight(FontWeight::MEDIUM)
-                    .child(if self.routed() && saved == Some(true) { "Replace API key" } else { "API key" }),
+                    .child(t(if self.routed() && saved == Some(true) { "Replace API key" } else { "API key" })),
             )
             .child(kit::input_field(&self.key, 396., false, cx).w_full())
             .child(div().tw_sm().text_color(theme.muted_foreground).child(hint))
@@ -290,10 +292,10 @@ impl CloudDialog {
         let theme = cx.theme().clone();
         let Some(models) = self.listed() else {
             return match self.models {
-                Load::Failed => kit::outline_button("voice-cloud-models-retry", None, "Retry loading models", true, cx)
+                Load::Failed => kit::outline_button("voice-cloud-models-retry", None, jsx("Retry loading models"), true, cx)
                     .on_click(cx.listener(|this, _, _, cx| this.refresh_models(cx)))
                     .into_any_element(),
-                _ => div().tw_sm().text_color(theme.muted_foreground).child("Loading transcription models…").into_any_element(),
+                _ => div().tw_sm().text_color(theme.muted_foreground).child(jsx("Loading transcription models…")).into_any_element(),
             };
         };
         let query = self.search.read(cx).value().trim().to_lowercase();
@@ -315,7 +317,7 @@ impl CloudDialog {
                 .border_color(theme.border)
                 .bg(theme.popover)
                 .when(matches.is_empty(), |d| {
-                    d.child(div().px_2().py(px(6.)).tw_sm().text_color(theme.muted_foreground).child("No transcription model matches."))
+                    d.child(div().px_2().py(px(6.)).tw_sm().text_color(theme.muted_foreground).child(jsx("No transcription model matches.")))
                 })
                 .children(matches.into_iter().enumerate().map(|(index, (id, name))| {
                     let pick = id.clone();
@@ -344,7 +346,11 @@ impl CloudDialog {
                     div()
                         .tw_sm()
                         .text_color(theme.danger)
-                        .child(format!("OpenRouter no longer lists {current}. Dictation stays off until you choose another model.")),
+                        .child(t_text(
+                            "OpenRouter no longer lists {1}. Dictation stays off until you choose another model.",
+                            &[current],
+                            None,
+                        )),
                 ),
                 (None, Some((id, _))) => d.child(div().truncate().tw_xs().text_color(theme.muted_foreground).child(id.clone())),
                 _ => d,
@@ -364,54 +370,65 @@ impl Render for CloudDialog {
         let connected = self.connected(cx);
         let saved = self.saved();
         let title = if self.remove {
-            format!("Remove the {company} key?")
+            t_with("Remove the {company} key?", &[("company", company)])
         } else if self.active {
-            if routed { "Manage OpenRouter dictation".to_owned() } else { format!("Manage {company} key") }
+            if routed {
+                t("Manage OpenRouter dictation")
+            } else {
+                t_with("Manage {company} key", &[("company", company)])
+            }
         } else {
-            format!("Use {name} for dictation?")
+            t_with("Use {name} for dictation?", &[("name", name)])
         };
         let description = if self.remove {
-            format!("Everyone using {name} for dictation on {env_label} will lose access.")
+            t_with(
+                "Everyone using {name} for dictation on {environment} will lose access.",
+                &[("name", name), ("environment", &env_label)],
+            )
         } else if self.active && !routed {
-            format!("Anyone with dictation access to {env_label} can use this API key.")
+            t_with("Anyone with dictation access to {environment} can use this API key.", &[("environment", &env_label)])
         } else {
             self.provider.disclosure(&env_label)
         };
         let muted = |text: String| div().tw_sm().text_color(theme.muted_foreground).child(text).into_any_element();
         let body: Option<AnyElement> = (!self.remove).then(|| {
             if !connected {
-                div().child(format!("Connect to {env_label} with dictation access to continue.")).into_any_element()
+                div().child(t_text("Connect to {1} with dictation access to continue.", &[&env_label], None)).into_any_element()
             } else if matches!(self.presence, Load::Failed) && saved.is_none() {
-                kit::outline_button("voice-cloud-key-retry", None, "Retry loading API key", true, cx)
+                kit::outline_button("voice-cloud-key-retry", None, jsx("Retry loading API key"), true, cx)
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
                     .into_any_element()
             } else if routed && matches!(self.presence, Load::Ready(_)) && saved.is_none() {
-                div().child(format!("Update {env_label} to use OpenRouter dictation.")).into_any_element()
+                div().child(t_text("Update {1} to use OpenRouter dictation.", &[&env_label], None)).into_any_element()
             } else if saved.is_none() {
-                div().child("Checking for an API key…").into_any_element()
+                div().child(jsx("Checking for an API key…")).into_any_element()
             } else if routed {
                 v_flex()
                     .gap_3()
                     .child(
                         v_flex()
                             .gap_2()
-                            .child(div().tw_sm().font_weight(FontWeight::MEDIUM).child("Model"))
+                            .child(div().tw_sm().font_weight(FontWeight::MEDIUM).child(t("Model")))
                             .child(self.render_model_picker(cx)),
                     )
                     .child(if self.editing_key() {
                         self.render_key_field(&env_label, cx)
                     } else if saved == Some(false) {
-                        div().child(format!("Ask an administrator on {env_label} to add an API key.")).into_any_element()
+                        div().child(t_text("Ask an administrator on {1} to add an API key.", &[&env_label], None)).into_any_element()
                     } else {
-                        muted(format!("Uses the API key saved on {env_label}. This choice applies only to this device."))
+                        muted(t_text(
+                            "Uses the API key saved on {1}. This choice applies only to this device.",
+                            &[&env_label],
+                            None,
+                        ))
                     })
                     .into_any_element()
             } else if self.editing_key() {
                 self.render_key_field(&env_label, cx)
             } else if saved == Some(false) {
-                div().child(format!("Ask an administrator on {env_label} to add an API key.")).into_any_element()
+                div().child(t_text("Ask an administrator on {1} to add an API key.", &[&env_label], None)).into_any_element()
             } else {
-                muted("This choice applies only to this device. Choose Off to stop sharing.".into())
+                muted(jsx("This choice applies only to this device. Choose Off to stop sharing."))
             }
         });
         let busy = self.busy;
@@ -420,7 +437,7 @@ impl Render for CloudDialog {
         if connected && saved == Some(true) && (self.active || routed) && !self.remove {
             footer = footer.child(
                 div().mr_auto().child(
-                    dialog::button_with("voice-cloud-remove-start", None, "Remove key…", Variant::Ghost, !busy, cx)
+                    dialog::button_with("voice-cloud-remove-start", None, jsx("Remove key…"), Variant::Ghost, !busy, cx)
                         .h(px(28.))
                         .when(!busy, |b| {
                             b.on_click(cx.listener(|this, _, _, cx| {
@@ -432,25 +449,25 @@ impl Render for CloudDialog {
             );
         }
         footer = footer.child(
-            dialog::button_with("voice-cloud-cancel", None, "Cancel", Variant::Outline, !busy, cx)
+            dialog::button_with("voice-cloud-cancel", None, t("Cancel"), Variant::Outline, !busy, cx)
                 .h(px(28.))
                 .when(!busy, |b| b.on_click(cx.listener(|this, _, _, cx| this.close(cx)))),
         );
         if connected {
             let primary = if self.remove {
                 Some(
-                    dialog::button_with("voice-cloud-remove", None, "Remove key", Variant::Destructive, !busy, cx)
+                    dialog::button_with("voice-cloud-remove", None, jsx("Remove key"), Variant::Destructive, !busy, cx)
                         .when(!busy, |b| b.on_click(cx.listener(|this, _, _, cx| this.save_key(Value::Null, false, cx)))),
                 )
             } else if routed {
                 (saved.is_some()).then(|| {
-                    let label = if self.active { "Save" } else { "Save and enable" };
+                    let label = t(if self.active { "Save" } else { "Save and enable" });
                     let enabled = !busy && can_submit;
                     dialog::button_with("voice-cloud-save", None, label, Variant::Primary, enabled, cx)
                         .when(enabled, |b| b.on_click(cx.listener(|this, _, _, cx| this.submit(cx))))
                 })
             } else if self.editing_key() {
-                let label = if self.active { "Save key" } else { "Save and enable" };
+                let label = t(if self.active { "Save key" } else { "Save and enable" });
                 let enabled = !busy && self.credential(cx).is_some();
                 Some(
                     dialog::button_with("voice-cloud-save", None, label, Variant::Primary, enabled, cx)
@@ -458,7 +475,7 @@ impl Render for CloudDialog {
                 )
             } else if saved == Some(true) && !self.active {
                 Some(
-                    dialog::button("voice-cloud-use", None, format!("Use {name}"), Variant::Primary, cx).on_click(cx.listener(|this, _, _, cx| {
+                    dialog::button("voice-cloud-use", None, t_text("Use {1}", &[name], None), Variant::Primary, cx).on_click(cx.listener(|this, _, _, cx| {
                         this.enable(cx);
                         this.close(cx);
                     })),

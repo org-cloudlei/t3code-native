@@ -4,6 +4,8 @@
 //! (`ProjectFaviconPickerDialog.tsx`), pin and archive, actions, the worktree layout commands
 //! its `t3.json` declares (`ProjectWorktreeLayoutSettings.tsx`), and removing it.
 
+use crate::i18n::{t, t_ctx, t_with};
+use crate::ui::settings::kit::jsx;
 use super::panes::{PaneDialog, sm_outline, xs_button};
 use super::{SettingsView, kit};
 use crate::model::shell::Project;
@@ -108,7 +110,7 @@ fn icon_description(project: &Project) -> String {
         _ => project
             .favicon_path
             .clone()
-            .unwrap_or_else(|| "Automatic".into()),
+            .unwrap_or_else(|| t("Automatic")),
     }
 }
 
@@ -179,7 +181,7 @@ impl SettingsView {
         };
         if title.is_empty() {
             self.stores.show_toast(
-                crate::model::toast::Toast::warning("Project title cannot be empty"),
+                crate::model::toast::Toast::warning(t("Project title cannot be empty")),
                 cx,
             );
             // The field shows the saved name again on the next render.
@@ -192,7 +194,7 @@ impl SettingsView {
         }
         self.mutate_project(
             update(&project.id, json!({"title": title})),
-            "Failed to rename project",
+            t("Failed to rename project"),
             |_, _| {},
             cx,
         );
@@ -208,14 +210,14 @@ impl SettingsView {
         self.projects.saving_icon = true;
         self.mutate_project(
             update(&project.id, fields),
-            "Failed to update project icon",
+            t("Failed to update project icon"),
             |this, _| this.projects.saving_icon = false,
             cx,
         );
         cx.notify();
     }
 
-    fn organize_project(&mut self, fields: Value, failure: &'static str, cx: &mut Context<Self>) {
+    fn organize_project(&mut self, fields: Value, failure: String, cx: &mut Context<Self>) {
         let Some(project) = self.selected_project(cx) else {
             return;
         };
@@ -241,18 +243,20 @@ impl SettingsView {
             .filter(|t| t.project_id == project.id)
             .count();
         let mut lines = vec![match threads {
-            0 => format!("Remove project \"{}\"?", project.title),
-            1 => format!("Remove project \"{}\" and delete its 1 thread?", project.title),
-            n => format!("Remove project \"{}\" and delete its {n} threads?", project.title),
+            0 => t_with("Remove project \"{label}\"?", &[("label", &project.title)]),
+            n => t_with(
+                "{count, plural, one {Remove project \"{label}\" and delete its {count} thread?} other {Remove project \"{label}\" and delete its {count} threads?}}",
+                &[("label", &project.title), ("count", &crate::i18n::number(n))],
+            ),
         }];
-        lines.push(format!("Path: {}", project.workspace_root));
-        lines.push(if threads > 0 {
-            "Those threads and any archived threads are deleted from T3 Code. Provider sessions are kept.".into()
+        lines.push(t_with("Path: {path}", &[("path", &project.workspace_root)]));
+        lines.push(t(if threads > 0 {
+            "Those threads and any archived threads are deleted from T3 Code. Provider sessions are kept."
         } else {
-            "Any archived threads are deleted from T3 Code. Provider sessions are kept.".into()
-        });
-        lines.push("This removes only the project entries, not the files on disk.".into());
-        lines.push("This action cannot be undone.".into());
+            "Any archived threads are deleted from T3 Code. Provider sessions are kept."
+        }));
+        lines.push(t("This removes only the project entries, not the files on disk."));
+        lines.push(t("This action cannot be undone."));
         let mut lines = lines.into_iter();
         let title = lines.next().unwrap_or_default();
         let description = lines.collect::<Vec<_>>().join("\n");
@@ -266,7 +270,7 @@ impl SettingsView {
             on_confirm: Rc::new(move |_, cx| {
                 let (id, label) = (id.clone(), label.clone());
                 let _ = view.update(cx, |this, cx| {
-                    let failure = format!("Failed to remove \"{label}\"");
+                    let failure = t_with("Failed to remove \"{title}\"", &[("title", &label)]);
                     this.mutate_project(
                         json!({"type": "project.delete", "commandId": crate::client::new_id(), "projectId": id, "force": true}),
                         failure,
@@ -319,11 +323,11 @@ impl SettingsView {
                 this.projects.layout_saving = None;
                 if let Err(error) = result {
                     this.stores.show_toast(
-                        crate::model::toast::Toast::error(if approved {
+                        crate::model::toast::Toast::error(t(if approved {
                             "Could not approve the command"
                         } else {
                             "Could not revoke the approval"
-                        })
+                        }))
                         .error_description(crate::model::vcs::error_message(&error)),
                         cx,
                     );
@@ -424,7 +428,7 @@ impl SettingsView {
                     .py_2()
                     .tw_sm()
                     .text_color(theme.muted_foreground)
-                    .child("No actions configured.")
+                    .child(jsx("No actions configured."))
                     .into_any_element(),
             ];
         }
@@ -436,7 +440,7 @@ impl SettingsView {
                 .to_owned()
         };
         let flag = |script: &Value, key: &str| script.get(key).and_then(Value::as_bool) == Some(true);
-        let badge = |label: &'static str| {
+        let badge = |label: String| {
             div()
                 .flex_none()
                 .rounded(px(2.))
@@ -468,10 +472,10 @@ impl SettingsView {
                             .text_color(theme.muted_foreground),
                     )
                     .child(div().min_w_0().truncate().child(text(script, "name")))
-                    .when(flag(script, "runOnWorktreeCreate"), |d| d.child(badge("setup")))
-                    .when(flag(script, "runOnSettle"), |d| d.child(badge("on settle")))
+                    .when(flag(script, "runOnWorktreeCreate"), |d| d.child(badge(t_ctx("setup", "badge, action runs when a worktree is created"))))
+                    .when(flag(script, "runOnSettle"), |d| d.child(badge(jsx("on settle"))))
                     .when(!text(script, "previewUrl").is_empty(), |d| {
-                        d.child(badge("preview · desktop only"))
+                        d.child(badge(jsx("preview · desktop only")))
                     });
                 let stores = self.stores.clone();
                 let (edit_project, edit_id) = (project_id.to_owned(), id.clone());
@@ -482,7 +486,7 @@ impl SettingsView {
                     14.,
                     cx,
                 )
-                .tooltip(tip(format!("Edit {}", text(script, "name"))))
+                .tooltip(tip(t_with("Edit {name}", &[("name", &text(script, "name"))])))
                 .when(!enabled, |d| d.opacity(0.64))
                 .when(enabled, |d| {
                     d.on_click(move |_, window, cx| {
@@ -520,24 +524,26 @@ impl SettingsView {
         let enabled = self.panes.access.can("settings:write") || self.panes.access.session.is_none();
         let stores = self.stores.clone();
         let add_project = project_id.to_owned();
-        let add = kit::outline_button_xs("add-action", Some(Lucide::Plus), "Add action", enabled, cx)
+        let add = kit::outline_button_xs("add-action", Some(Lucide::Plus), t("Add action"), enabled, cx)
             .when(enabled, |b| {
                 b.on_click(move |_, window, cx| {
                     ScriptEditor::open(&stores, &add_project, None, window, cx)
                 })
             });
-        let mut row = kit::row("project-actions", "Actions")
-            .desc("Commands that run in this project's checkout or its worktree, with optional shortcuts.")
+        let mut row = kit::row("project-actions", t("Actions"))
+            .desc(t("Commands that run in this project's checkout or its worktree, with optional shortcuts."))
             .control(add);
         if project_id == DEFAULT_SCRIPTS {
             let count = |value: &Value| match value.as_array().map(Vec::len) {
-                Some(1) => "1 item".to_owned(),
-                Some(n) => format!("{n} items"),
-                None => "Not set".to_owned(),
+                Some(n) => t_with(
+                    "{count, plural, one {{count} item} other {{count} items}}",
+                    &[("count", &crate::i18n::number(n))],
+                ),
+                None => t("Not set"),
             };
             row = row.marker(self.marker("project-actions", "defaultProjectScripts", &count, cx));
         }
-        kit::section("Actions")
+        kit::section(t("Actions"))
             .child(row)
             .children(self.render_action_rows(scripts, project_id, enabled, cx))
             .into_any_element()
@@ -554,11 +560,11 @@ impl SettingsView {
                     .text_center()
                     .tw_sm()
                     .text_color(theme.muted_foreground)
-                    .child(if empty {
+                    .child(t(if empty {
                         "Add a project from the sidebar to configure it here."
                     } else {
                         "This project is no longer available."
-                    })
+                    }))
                     .into_any_element(),
             ];
         };
@@ -592,10 +598,10 @@ impl SettingsView {
             .child(
                 div()
                     .text_color(theme.muted_foreground)
-                    .child("Can't find a setting? Keep this project picked above and hop to any other settings page."),
+                    .child(jsx("Can't find a setting? Keep this project picked above and hop to any other settings page.")),
             )
             .into_any_element();
-        let mut overview = kit::section("Project").hidden_title();
+        let mut overview = kit::section(t("Project")).hidden_title();
         if !can_edit {
             overview = overview.child(
                 div()
@@ -603,12 +609,12 @@ impl SettingsView {
                     .py_2()
                     .tw_sm()
                     .text_color(theme.muted_foreground)
-                    .child("This connection cannot change this project."),
+                    .child(t("This connection cannot change this project.")),
             );
         }
         let scratch_reset = project.is_scratch == Some(true) && project.title != SCRATCH_TITLE;
-        let name = kit::row("project-name", "Name")
-            .desc("The shared name for this project group in the sidebar and thread lists.")
+        let name = kit::row("project-name", t("Name"))
+            .desc(t("The shared name for this project group in the sidebar and thread lists."))
             .reset(scratch_reset && can_edit, {
                 let view = cx.entity().downgrade();
                 let id = project.id.clone();
@@ -617,7 +623,7 @@ impl SettingsView {
                     let _ = view.update(cx, |this, cx| {
                         this.mutate_project(
                             update(&id, json!({"title": SCRATCH_TITLE})),
-                            "Failed to rename project",
+                            t("Failed to rename project"),
                             |_, _| {},
                             cx,
                         )
@@ -632,7 +638,7 @@ impl SettingsView {
         let has_icon = project.project_icon.is_some() || project.favicon_path.is_some();
         let saving_icon = self.projects.saving_icon;
         let icon_enabled = can_edit && !saving_icon;
-        let icon = kit::row("project-icon", "Project icon")
+        let icon = kit::row("project-icon", t("Project icon"))
             .desc(icon_description(&project))
             .reset(has_icon && icon_enabled, {
                 let view = cx.entity().downgrade();
@@ -652,13 +658,13 @@ impl SettingsView {
                         cx,
                     ))
                     .child(
-                        sm_outline("project-choose-icon", "Choose icon", icon_enabled, cx)
+                        sm_outline("project-choose-icon", t("Choose icon"), icon_enabled, cx)
                             .when(icon_enabled, |b| {
                                 b.on_click(cx.listener(|this, _, window, cx| this.open_icon_picker(window, cx)))
                             }),
                     )
                     .child(
-                        sm_outline("project-choose-file", "Choose file", icon_enabled, cx)
+                        sm_outline("project-choose-file", jsx("Choose file"), icon_enabled, cx)
                             .when(icon_enabled, |b| {
                                 b.on_click(cx.listener(|this, _, window, cx| this.open_favicon_picker(window, cx)))
                             }),
@@ -672,8 +678,8 @@ impl SettingsView {
             let view = cx.entity().downgrade();
             overview = overview
                 .child(
-                    kit::row("project-pin", "Pin")
-                        .desc("Pinned projects come first in project pickers.")
+                    kit::row("project-pin", t("Pin"))
+                        .desc(t("Pinned projects come first in project pickers."))
                         .control(kit::switch(
                             "project-pin",
                             pinned,
@@ -682,11 +688,11 @@ impl SettingsView {
                                 let _ = view.update(cx, |this, cx| {
                                     this.organize_project(
                                         json!({"pinned": checked}),
-                                        if checked {
+                                        t(if checked {
                                             "Failed to pin project"
                                         } else {
                                             "Failed to unpin project"
-                                        },
+                                        }),
                                         cx,
                                     )
                                 });
@@ -695,16 +701,16 @@ impl SettingsView {
                         )),
                 )
                 .child(
-                    kit::row("project-archive", "Archive")
-                        .desc(if archived {
+                    kit::row("project-archive", t("Archive"))
+                        .desc(t(if archived {
                             "Hidden from project pickers. Threads and files are kept."
                         } else {
                             "Hides the project from project pickers. Threads and files are kept."
-                        })
+                        }))
                         .control(
                             sm_outline(
                                 "project-archive",
-                                if archived { "Unarchive" } else { "Archive" },
+                                t(if archived { "Unarchive" } else { "Archive" }),
                                 !organizing,
                                 cx,
                             )
@@ -712,11 +718,11 @@ impl SettingsView {
                                 b.on_click(cx.listener(move |this, _, _, cx| {
                                     this.organize_project(
                                         json!({"archived": !archived}),
-                                        if archived {
+                                        t(if archived {
                                             "Failed to unarchive project"
                                         } else {
                                             "Failed to archive project"
-                                        },
+                                        }),
                                         cx,
                                     )
                                 }))
@@ -733,10 +739,10 @@ impl SettingsView {
         ];
         sections.extend(self.render_worktree_layout(&project, cx));
         sections.push(
-            kit::section("Danger")
+            kit::section(t("Danger"))
                 .child(
-                    kit::row("project-remove", "Remove project")
-                        .desc("Deletes the project entry and its threads. Files on disk are not touched.")
+                    kit::row("project-remove", t("Remove project"))
+                        .desc(t("Deletes the project entry and its threads. Files on disk are not touched."))
                         .control(
                             xs_like_sm(
                                 dialog::button_with(
@@ -754,7 +760,7 @@ impl SettingsView {
                                         .mx(px(-2.))
                                         .text_color(theme.danger),
                                 )
-                                .child("Remove project"),
+                                .child(t("Remove project")),
                             )
                             .when(can_edit, |b| {
                                 b.on_click(cx.listener(|this, _, window, cx| this.confirm_remove_project(window, cx)))
@@ -779,12 +785,12 @@ impl SettingsView {
             Err(error) => {
                 let id = project.id.clone();
                 return Some(
-                    kit::section("Worktree layout")
+                    kit::section(t("Worktree layout"))
                         .child(
-                            kit::row("layout-error", "Could not load the worktree layout commands")
+                            kit::row("layout-error", t("Could not load the worktree layout commands"))
                                 .desc(error)
                                 .control(
-                                    xs_button("layout-retry", None, "Retry", Variant::Outline, true, cx)
+                                    xs_button("layout-retry", None, t("Retry"), Variant::Outline, true, cx)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.load_layout_commands(id.clone(), cx)
                                         })),
@@ -803,34 +809,33 @@ impl SettingsView {
             return None;
         }
         let saving = self.projects.layout_saving.is_some();
-        let mut section = kit::section("Worktree layout").child(
+        let mut section = kit::section(t("Worktree layout")).child(
             div()
                 .px_4()
                 .py(px(10.))
                 .tw_xs()
-                .child(super::integrations::prose(
-                    &[
-                        ("This project's ", false),
-                        ("t3.json", true),
-                        (" sets up worktree threads with its own commands. They run on this environment's machine with your permissions, and only as approved here: a command whose text changes needs approval again.", false),
-                    ],
+                .child(kit::rich(
+                    "worktree-layout-intro",
+                    "This project's <code>t3.json</code> sets up worktree threads with its own commands. They run on this environment's machine with your permissions, and only as approved here: a command whose text changes needs approval again.",
+                    &[],
                     theme.muted_foreground,
+                    |_, _, _| {},
                     cx,
                 )),
         );
         for command in commands {
             let kind = command.get("kind").and_then(Value::as_str).unwrap_or_default().to_owned();
             let approved = command.get("approved") == Some(&json!(true));
-            let title = if kind == "remove" {
+            let title = t(if kind == "remove" {
                 "Remove command"
             } else {
                 "Create command"
-            };
+            });
             let description = crate::ui::worktree_approval::command_label(&kind);
             let (badge_text, badge_color) = if approved {
-                ("Approved", extra.success_foreground)
+                (jsx("Approved"), extra.success_foreground)
             } else {
-                ("Needs approval", extra.warning_foreground)
+                (t("Needs approval"), extra.warning_foreground)
             };
             let enabled = can_approve && !saving;
             let (id, target) = (project.id.clone(), command.clone());
@@ -843,7 +848,7 @@ impl SettingsView {
                         xs_button(
                             SharedString::from(format!("layout-{kind}-toggle")),
                             None,
-                            if approved { "Revoke" } else { "Approve" },
+                            t(if approved { "Revoke" } else { "Approve" }),
                             if approved { Variant::Ghost } else { Variant::Outline },
                             enabled,
                             cx,
@@ -879,7 +884,7 @@ impl SettingsView {
                     .py_2()
                     .tw_xs()
                     .text_color(theme.muted_foreground)
-                    .child("This connection cannot approve commands. Use a client that can use the terminal."),
+                    .child(jsx("This connection cannot approve commands. Use a client that can use the terminal.")),
             );
         }
         Some(section.into_any_element())
@@ -926,10 +931,10 @@ impl SettingsView {
             other => {
                 let message = match other {
                     Some(Err(error)) => error.clone(),
-                    None if query.is_empty() => "Indexing project files…".into(),
-                    None => "Searching project files…".into(),
-                    _ if query.is_empty() => "No image files found.".into(),
-                    _ => "No matching image files.".into(),
+                    None if query.is_empty() => t("Indexing project files…"),
+                    None => t("Searching project files…"),
+                    _ if query.is_empty() => t("No image files found."),
+                    _ => t("No matching image files."),
                 };
                 vec![
                     div()
@@ -1004,7 +1009,7 @@ impl SettingsView {
             .as_ref()
             .and_then(|id| projects.iter().find(|(pid, _)| pid == id))
             .map(|(_, title)| title.clone())
-            .unwrap_or_else(|| "All projects".into())
+            .unwrap_or_else(|| t("All projects"))
             .into();
         let on_projects = self.pane == super::Pane::Projects;
         let trigger = kit::outline_button("scope-project", None, "", true, cx)
@@ -1036,7 +1041,7 @@ impl SettingsView {
                 menu = menu.child(
                     crate::ui::popup::item("scope-all-projects", cx)
                         .child(check(selected.is_none()))
-                        .child("All projects")
+                        .child(t("All projects"))
                         .on_click(move |_, window, cx| {
                             all_popover.update(cx, |state, cx| state.dismiss(window, cx));
                             let _ = all_view.update(cx, |this, cx| {

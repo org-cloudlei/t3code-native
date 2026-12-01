@@ -3,6 +3,7 @@
 //! `AdvancedSettings.tsx`, `SettingInheritance.tsx`, and the `ui/switch`, `ui/select`,
 //! `ui/button`, `ui/input` and `ui/kbd` primitives they use.
 
+use crate::i18n::{t, t_ctx_with, t_with};
 use crate::ui::popup;
 use crate::ui::widgets::{Typography, lucide, tip};
 use gpui_kit::assets::IconName as Lucide;
@@ -259,7 +260,7 @@ impl Row {
         self.map_select(|s| s.width(width))
     }
 
-    pub fn control_label(self, label: Option<&'static str>) -> Self {
+    pub fn control_label(self, label: Option<impl Into<SharedString>>) -> Self {
         self.map_select(|s| match label {
             Some(label) => s.label(label),
             None => s,
@@ -323,7 +324,7 @@ impl RenderOnce for Row {
                 Lucide::Undo2,
                 cx,
             )
-            .tooltip(tip("Reset to default"))
+            .tooltip(tip(t("Reset to default")))
             .on_click(move |_, window, cx| on_reset(window, cx))
         });
         let marker_group = group_name.clone();
@@ -517,7 +518,9 @@ pub fn select(
         current: current.into(),
         label: None,
         leading: None,
-        width: Some(px(160.)),
+        // A settings row's `[data-slot=select-trigger]:min-w-40` over `w-auto`: it grows with a
+        // longer label (a translation) instead of truncating it.
+        width: None,
         fit: false,
         menu_width: None,
         check: false,
@@ -895,7 +898,7 @@ pub fn advanced(
                     })
                     .size(px(14.)),
                 )
-                .child("Advanced")
+                .child(t("Advanced"))
                 .on_click(move |_, window, cx| on_toggle(window, cx)),
         )
         .when(open, |v| {
@@ -929,7 +932,7 @@ pub fn inheritance(
         Lucide::Layers,
         cx,
     )
-    .tooltip(tip(summary));
+    .tooltip(tip(t(summary)));
     let layers = Rc::new(layers);
     Popover::new(SharedString::from(format!("{id}-inherit")))
         .anchor(Anchor::TopLeft)
@@ -1001,6 +1004,144 @@ pub fn inheritance(
         .into_any_element()
 }
 
+/// Sets an input's placeholder; inputs are built once, so a locale switch sets it again.
+pub fn placeholder(input: &Entity<InputState>, text: String, window: &mut Window, cx: &mut App) {
+    input.update(cx, |state, cx| state.set_placeholder(text, window, cx));
+}
+
+/// The plain-text `<T>` lookups under the names the settings panes use.
+pub use crate::i18n::{t_jsx as jsx, t_jsx_ctx as jsx_ctx};
+
+/// A rich (`<T>`) message flowing as one paragraph in `color`: `<code>` spans in the mono face
+/// on the muted fill (as `integrations::prose`), links underlined and reported to `on_link` by
+/// their element index; a `{i}` value is `values[i - 1]`.
+pub fn rich(
+    id: impl Into<ElementId>,
+    key: &str,
+    values: &[&str],
+    color: Hsla,
+    on_link: impl Fn(u64, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> InteractiveText {
+    use crate::i18n::Rich;
+    #[derive(Clone, Copy, PartialEq)]
+    enum Kind {
+        Text,
+        Code,
+        Link(u64),
+    }
+    fn walk(parts: &[Rich], values: &[&str], kind: Kind, out: &mut Vec<(String, Kind)>) {
+        for part in parts {
+            match part {
+                Rich::Text(text) => out.push((text.clone(), kind)),
+                Rich::Value(index) => {
+                    let value = (*index as usize).checked_sub(1).and_then(|i| values.get(i));
+                    out.push((value.copied().unwrap_or_default().to_owned(), kind));
+                }
+                Rich::Element { tag, index, children, .. } => {
+                    let kind = match tag.as_str() {
+                        "code" | "kbd" => Kind::Code,
+                        "a" | "Link" | "button" | "ExternalLink" | "InlineButton" => Kind::Link(*index),
+                        _ => kind,
+                    };
+                    if kind == Kind::Code {
+                        let mut inner = Vec::new();
+                        walk(children, values, kind, &mut inner);
+                        let code: String = inner.into_iter().map(|(text, _)| text).collect();
+                        out.push((format!("\u{2009}{code}\u{2009}"), kind));
+                    } else {
+                        walk(children, values, kind, out);
+                    }
+                }
+            }
+        }
+    }
+    let theme = cx.theme();
+    let mut segments = Vec::new();
+    walk(&crate::i18n::t_parts(key), values, Kind::Text, &mut segments);
+    let mut text = String::new();
+    let mut runs = Vec::new();
+    let mut links = Vec::new();
+    for (segment, kind) in segments {
+        let start = text.len();
+        text.push_str(&segment);
+        if let Kind::Link(index) = kind {
+            links.push((start..text.len(), index));
+        }
+        runs.push(TextRun {
+            len: segment.len(),
+            font: font(if kind == Kind::Code {
+                theme.mono_font_family.clone()
+            } else {
+                theme.font_family.clone()
+            }),
+            color,
+            background_color: (kind == Kind::Code).then_some(theme.muted),
+            underline: matches!(kind, Kind::Link(_)).then_some(UnderlineStyle {
+                thickness: px(1.),
+                color: None,
+                wavy: false,
+            }),
+            strikethrough: None,
+        });
+    }
+    let ranges: Vec<_> = links.iter().map(|(range, _)| range.clone()).collect();
+    InteractiveText::new(id, StyledText::new(text).with_runs(runs)).on_click(ranges, move |index, window, cx| {
+        if let Some((_, element)) = links.get(index) {
+            on_link(*element, window, cx);
+        }
+    })
+}
+
+/// A rich message as a flex row's children: its text runs, and `value(i)` for each `{i}` or
+/// empty element (`<DeviceToolVersions/>`) wherever it sits, so a translation may move them.
+/// Edge spaces become no-break spaces, which a flex row keeps between its children.
+pub fn rich_children(key: &str, mut value: impl FnMut(u64) -> AnyElement) -> Vec<AnyElement> {
+    fn walk(parts: Vec<crate::i18n::Rich>, value: &mut dyn FnMut(u64) -> AnyElement, out: &mut Vec<AnyElement>) {
+        for part in parts {
+            match part {
+                crate::i18n::Rich::Text(text) => {
+                    let start = text.len() - text.trim_start_matches(' ').len();
+                    let end = text.trim_end_matches(' ').len().max(start);
+                    let text = format!(
+                        "{}{}{}",
+                        "\u{a0}".repeat(start),
+                        &text[start..end],
+                        "\u{a0}".repeat(text.len() - end)
+                    );
+                    out.push(text.into_any_element())
+                }
+                crate::i18n::Rich::Value(index) => out.push(value(index)),
+                crate::i18n::Rich::Element { index, children, .. } if children.is_empty() => out.push(value(index)),
+                crate::i18n::Rich::Element { children, .. } => walk(children, value, out),
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(crate::i18n::t_parts(key), &mut value, &mut out);
+    out
+}
+
+/// `runtimeModeConfig`'s labels, two of which the web tells apart by context.
+pub fn runtime_mode_label(label: &str) -> String {
+    match label {
+        "Supervised" => crate::i18n::t_ctx(label, "permission mode, agent asks before acting"),
+        "Auto" => crate::i18n::t_ctx(label, "permission mode, provider approves routine actions"),
+        label => t(label),
+    }
+}
+
+/// `timestampFormat.ts`'s abbreviated units: `{count}s`, `{count}m`, `{count}h`, `{count}d`.
+pub fn unit_label(count: i64, unit: char) -> String {
+    let (source, context) = match unit {
+        's' => ("{count}s", "seconds, abbreviated"),
+        'm' => ("{count}m", "minutes, abbreviated"),
+        'h' => ("{count}h", "hours, abbreviated"),
+        _ => ("{count}d", "days, abbreviated"),
+    };
+    t_ctx_with(source, context, &[("count", &crate::i18n::number(count))])
+}
+
 /// `{n}m ago` and friends, as the archive and scheduled task rows phrase them.
 pub fn ago(iso: &str) -> String {
     let Ok(at) = chrono::DateTime::parse_from_rfc3339(iso) else {
@@ -1009,10 +1150,11 @@ pub fn ago(iso: &str) -> String {
     let minutes = (chrono::Utc::now() - at.with_timezone(&chrono::Utc))
         .num_minutes()
         .max(0);
+    let count = |n: i64| crate::i18n::number(n);
     match minutes {
-        0 => "just now".into(),
-        1..=59 => format!("{minutes}m ago"),
-        60..=1439 => format!("{}h ago", minutes / 60),
-        _ => format!("{}d ago", minutes / 1440),
+        0 => t("just now"),
+        1..=59 => t_with("{count}m ago", &[("count", &count(minutes))]),
+        60..=1439 => t_with("{count}h ago", &[("count", &count(minutes / 60))]),
+        _ => t_with("{count}d ago", &[("count", &count(minutes / 1440))]),
     }
 }

@@ -2,6 +2,8 @@
 //! `TranscriptionTest`, `useVoiceModels`, `ModelBenchmarks` and `AdvancedSpeechSettings` in
 //! `VoiceSettingsPanel.tsx`).
 
+use crate::i18n::{t, t_ctx, t_text, t_with};
+use crate::ui::settings::kit::jsx;
 use super::VoicePane;
 use crate::environment::EnvId;
 use crate::state::Stores;
@@ -107,7 +109,7 @@ impl VoicePane {
                         if foreground {
                             this.catalog.load_failed = true;
                             Stores::get(cx).show_toast(
-                                crate::state::Toast::error("Could not load transcription models").description(error.message()),
+                                crate::state::Toast::error(t("Could not load transcription models")).description(error.message()),
                                 cx,
                             );
                         }
@@ -162,7 +164,7 @@ impl VoicePane {
                     return;
                 }
                 if let Err(error) = result {
-                    Stores::get(cx).show_toast(crate::state::Toast::error(label).description(error.message()), cx);
+                    Stores::get(cx).show_toast(crate::state::Toast::error(t(label)).description(error.message()), cx);
                 }
                 if download.is_some() {
                     this.catalog.requested_download = None;
@@ -225,8 +227,8 @@ impl VoicePane {
         let supported = match status {
             SpeechStatus::Unsupported { reason } => {
                 return Some(
-                    kit::row("speech-models", "Models")
-                        .desc(format!("This environment can’t transcribe audio: {reason}."))
+                    kit::row("speech-models", t("Models"))
+                        .desc(t_with("This environment can’t transcribe audio: {reason}.", &[("reason", reason)]))
                         .into_any_element(),
                 );
             }
@@ -258,7 +260,7 @@ impl VoicePane {
         }
         let weak = this.downgrade();
         let languages_label = if selected.is_empty() {
-            "All languages".to_owned()
+            t("All languages")
         } else {
             selected.iter().map(|c| speech::language_label(c)).collect::<Vec<_>>().join(", ")
         };
@@ -303,7 +305,7 @@ impl VoicePane {
             .border_1()
             .border_color(theme.border.opacity(0.6))
             .when(sorted.is_empty(), |d| {
-                d.child(div().px_3().py_3().tw_sm().text_color(theme.muted_foreground).child("No models match."))
+                d.child(div().px_3().py_3().tw_sm().text_color(theme.muted_foreground).child(t("No models match.")))
             })
             .children(rendered.into_iter().enumerate().map(|(index, model)| {
                 let mut shown = model.clone();
@@ -337,7 +339,7 @@ impl VoicePane {
                 .gap_2()
                 .child(div().flex_1().min_w_0().child(kit::input_field(&self.browser.existing_path, 400., true, cx).w_full()))
                 .child(
-                    kit::outline_button("speech-models-link", None, "Use existing", enabled, cx).when(enabled, |b| {
+                    kit::outline_button("speech-models-link", None, jsx("Use existing"), enabled, cx).when(enabled, |b| {
                         b.on_click(move |_, window, cx| {
                             let _ = weak.update(cx, |this, cx| this.link(window, cx));
                         })
@@ -345,10 +347,10 @@ impl VoicePane {
                 )
         });
         Some(
-            kit::row("speech-models", "Models")
-                .desc(format!(
-                    "Grades and seconds per 30 s use Handy’s reference {}, not your hardware. Select languages for balanced recommendations.",
-                    tier.label()
+            kit::row("speech-models", t("Models"))
+                .desc(t_with(
+                    "Grades and seconds per 30 s use Handy’s reference {tier}, not your hardware. Select languages for balanced recommendations.",
+                    &[("tier", tier.label())],
                 ))
                 .child(filters)
                 .child(cards)
@@ -371,7 +373,7 @@ impl VoicePane {
         let trigger = kit::outline_button("speech-models-languages", Some(Lucide::Languages), label.to_owned(), true, cx)
             .h(px(32.))
             .max_w(px(224.))
-            .tooltip(tip(format!("Filter by language: {label}")));
+            .tooltip(tip(t_with("Filter by language: {languagesLabel}", &[("languagesLabel", label)])));
         let (weak, selected, search) = (weak.clone(), selected.to_vec(), self.browser.language_search.clone());
         Popover::new("speech-models-languages-menu")
             .anchor(Anchor::TopRight)
@@ -396,7 +398,7 @@ impl VoicePane {
                     list = list.child(
                         crate::ui::popup::item("speech-language-all", cx)
                             .child(check(selected.is_empty()))
-                            .child("All languages")
+                            .child(t("All languages"))
                             .on_click(move |_, _, cx| {
                                 let _ = weak.update(cx, |this, cx| {
                                     this.browser.selection = Some(Vec::new());
@@ -426,7 +428,7 @@ impl VoicePane {
                     );
                 }
                 if visible.is_empty() {
-                    list = list.child(div().px_2().py(px(6.)).tw_sm().text_color(theme.muted_foreground).child("No languages match."));
+                    list = list.child(div().px_2().py(px(6.)).tw_sm().text_color(theme.muted_foreground).child(jsx("No languages match.")));
                 }
                 menu = menu.child(list);
                 menu
@@ -438,11 +440,11 @@ impl VoicePane {
         let sort = self.browser.sort;
         let downloaded = self.browser.downloaded_only;
         let label = if downloaded {
-            format!("Sort and filter models: {}, downloaded only", sort.label())
+            t_with("Sort and filter models: {sort}, downloaded only", &[("sort", &t(sort.label()))])
         } else {
-            format!("Sort and filter models: {}", sort.label())
+            t_with("Sort and filter models: {sort}", &[("sort", &t(sort.label()))])
         };
-        let trigger = kit::outline_button("speech-models-sort", Some(Lucide::ArrowDownUp), sort.label(), true, cx)
+        let trigger = kit::outline_button("speech-models-sort", Some(Lucide::ArrowDownUp), t(sort.label()), true, cx)
             .h(px(32.))
             .tooltip(tip(label));
         let (weak, accuracy) = (weak.clone(), speech::language_label(accuracy_language));
@@ -455,12 +457,12 @@ impl VoicePane {
                 let check = |checked: bool| {
                     div().size(px(16.)).flex_none().when(checked, |d| d.child(lucide(Lucide::Check).size(px(16.))))
                 };
-                let mut menu = crate::ui::popup::menu(cx).min_w(px(200.)).child(crate::ui::popup::label("Sort by", cx));
+                let mut menu = crate::ui::popup::menu(cx).min_w(px(200.)).child(crate::ui::popup::label(jsx("Sort by"), cx));
                 for (index, value) in Sort::ALL.into_iter().enumerate() {
                     let text = if value == Sort::Accuracy {
-                        format!("Most accurate in {accuracy}")
+                        t_with("Most accurate in {language}", &[("language", &accuracy)])
                     } else {
-                        value.label().to_owned()
+                        t(value.label())
                     };
                     let (weak, popover) = (weak.clone(), popover.clone());
                     menu = menu.child(
@@ -480,7 +482,7 @@ impl VoicePane {
                 menu.child(crate::ui::popup::separator(cx)).child(
                     crate::ui::popup::item("speech-downloaded-only", cx)
                         .child(check(downloaded))
-                        .child("Downloaded only")
+                        .child(jsx("Downloaded only"))
                         .on_click(move |_, _, cx| {
                             let _ = weak.update(cx, |this, cx| {
                                 this.browser.downloaded_only = !this.browser.downloaded_only;
@@ -506,7 +508,7 @@ impl VoicePane {
             if state.phase == Phase::Idle {
                 let (weak, field) = (weak.clone(), test.field.clone());
                 controls = controls.child(
-                    kit::outline_button("speech-model-test", Some(Lucide::Mic), "Test model", true, cx).on_click(move |_, window, cx| {
+                    kit::outline_button("speech-model-test", Some(Lucide::Mic), t("Test model"), true, cx).on_click(move |_, window, cx| {
                         let _ = weak.update(cx, |this, cx| {
                             this.test.show = true;
                             cx.notify();
@@ -521,7 +523,7 @@ impl VoicePane {
                 div()
                     .tw_xs()
                     .text_color(theme.muted_foreground)
-                    .child(status.unwrap_or_else(|| "Waiting for the environment to connect".into())),
+                    .child(status.unwrap_or_else(|| t("Waiting for the environment to connect"))),
             );
         }
         let transcript = test.show.then(|| {
@@ -540,12 +542,12 @@ impl VoicePane {
                 (None, Some(transcript)) => div()
                     .tw_sm()
                     .line_height(relative(1.625))
-                    .child(if transcript.is_empty() { "No speech recognized. Try again.".to_owned() } else { transcript.clone() })
+                    .child(if transcript.is_empty() { t("No speech recognized. Try again.") } else { transcript.clone() })
                     .into_any_element(),
                 (None, None) => div()
                     .tw_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Say a sentence. Cleanup is skipped, so you see exactly what the model heard.")
+                    .child(jsx("Say a sentence. Cleanup is skipped, so you see exactly what the model heard."))
                     .into_any_element(),
             };
             let (weak, field) = (weak.clone(), test.field.clone());
@@ -563,7 +565,7 @@ impl VoicePane {
                 .child(div().flex_1().min_w_0().py(px(6.)).child(text))
                 .child(
                     kit::ghost_icon_button("speech-model-test-close", Lucide::X, 28., 16., cx)
-                        .tooltip(tip("Close model test"))
+                        .tooltip(tip(t("Close model test")))
                         .on_click(move |_, _, cx| {
                             field.update(cx, |field, cx| field.cancel(cx));
                             let _ = weak.update(cx, |this, cx| {
@@ -590,12 +592,12 @@ impl VoicePane {
         let streaming = crate::voice::client(&stores, "speechStreaming", cx).as_bool().unwrap_or(true);
         let disabled = self.catalog.controls_disabled();
         let toggle = stores.clone();
-        let streaming_row = kit::row("speech-streaming", "Streaming transcription")
-            .desc(if supported.supports_streaming {
+        let streaming_row = kit::row("speech-streaming", t("Streaming transcription"))
+            .desc(t(if supported.supports_streaming {
                 "Transcribe while recording. Turn off to transcribe after stopping, which may help when live transcription falls behind."
             } else {
                 "This model doesn’t support native streaming."
-            })
+            }))
             .control(kit::switch(
                 "speech-streaming",
                 streaming,
@@ -607,12 +609,12 @@ impl VoicePane {
         let unload = unload_select(supported, disabled, this.downgrade());
         vec![
             streaming_row.into_any_element(),
-            kit::row("speech-hardware", "Hardware")
-                .desc("Auto uses the environment’s GPU when it has one.")
+            kit::row("speech-hardware", t("Hardware"))
+                .desc(t("Auto uses the environment’s GPU when it has one."))
                 .select(hardware)
                 .into_any_element(),
-            kit::row("speech-unload", "Unload model")
-                .desc("Release the model’s memory on the environment after it sits idle.")
+            kit::row("speech-unload", t("Unload model"))
+                .desc(t("Release the model’s memory on the environment after it sits idle."))
                 .select(unload)
                 .into_any_element(),
         ]
@@ -620,19 +622,19 @@ impl VoicePane {
 }
 
 fn hardware_select(supported: &Supported, disabled: bool, pane: WeakEntity<VoicePane>) -> kit::Select {
-    let mut choices = vec![kit::choice("auto", "Auto"), kit::choice("cpu", "CPU")];
+    let mut choices = vec![kit::choice("auto", t("Auto")), kit::choice("cpu", t("CPU"))];
     for (id, name) in &supported.gpu_devices {
         choices.push(kit::choice(format!("gpu:{id}"), name.clone()));
     }
     let label = match supported.acceleration.as_str() {
-        "auto" => "Auto".to_owned(),
-        "cpu" => "CPU".to_owned(),
+        "auto" => t("Auto"),
+        "cpu" => t("CPU"),
         other => supported
             .gpu_devices
             .iter()
             .find(|(id, _)| format!("gpu:{id}") == other)
             .map(|(_, name)| name.clone())
-            .unwrap_or_else(|| "Selected GPU".into()),
+            .unwrap_or_else(|| t("Selected GPU")),
     };
     kit::select("speech-hardware", choices, supported.acceleration.clone(), move |value, _, cx| {
         let _ = pane.update(cx, |this, cx| this.set_acceleration(value.to_string(), cx));
@@ -653,7 +655,13 @@ const UNLOAD: [(&str, &str); 7] = [
 ];
 
 fn unload_select(supported: &Supported, disabled: bool, pane: WeakEntity<VoicePane>) -> kit::Select {
-    let choices = UNLOAD.iter().map(|(value, label)| kit::choice(*value, *label)).collect();
+    let choices = UNLOAD
+        .iter()
+        .map(|(value, label)| {
+            let label = if *value == "never" { t_ctx(label, "unload the speech model") } else { t(label) };
+            kit::choice(*value, label)
+        })
+        .collect();
     kit::select("speech-unload", choices, supported.model_unload_timeout.clone(), move |value, _, cx| {
         let _ = pane.update(cx, |this, cx| this.set_unload_timeout(value.to_string(), cx));
     })
@@ -714,25 +722,30 @@ fn benchmarks(model: &SpeechModel, languages: &[String], tier: Tier, cx: &App) -
             let label = speech::language_label(&code);
             line = line.child(match data.accuracy.get(&code) {
                 Some(score) => h_flex()
-                    .child(format!("{label}: "))
-                    .child(strong(score.grade.clone()))
-                    .child(format!(" ({}% error)", score.error_percent))
+                    .children(kit::rich_children("{1}: <strong>{3}</strong> ({4}% error)", |index| match index {
+                        1 => label.clone().into_any_element(),
+                        3 => strong(score.grade.clone()).into_any_element(),
+                        _ => score.error_percent.to_string().into_any_element(),
+                    }))
                     .into_any_element(),
-                None => div().child(format!("{label}: not benchmarked")).into_any_element(),
+                None => div().child(t_text("{1}: not benchmarked", &[&label], None)).into_any_element(),
             });
         }
         line = line.child(match data.seconds(tier) {
-            None => div().child("Speed: update server for this benchmark").into_any_element(),
-            Some(None) => div().child("Speed: not benchmarked").into_any_element(),
+            None => div().child(jsx("Speed: update server for this benchmark")).into_any_element(),
+            Some(None) => div().child(jsx("Speed: not benchmarked")).into_any_element(),
             Some(Some(seconds)) => h_flex()
-                .child("Speed: ")
-                .child(strong(format!("{} s", (seconds * 100.).round() / 100.)))
-                .child(" / 30 s")
+                .children(kit::rich_children("Speed: <strong>{2} s</strong> / 30 s", |_| {
+                    strong(((seconds * 100.).round() / 100.).to_string()).into_any_element()
+                }))
                 .into_any_element(),
         });
     }
     if model.languages.len() > 1 {
-        line = line.child(format!("{} languages", model.languages.len()));
+        line = line.child(t_with(
+            "{count, plural, one {{count} language} other {{count} languages}}",
+            &[("count", &crate::i18n::number(model.languages.len()))],
+        ));
     } else if model.benchmark.is_none() {
         line = line.child(speech::language_label(model.languages.first().map_or("", String::as_str)));
     }
@@ -777,7 +790,7 @@ fn render_card(card: Card, pane: &WeakEntity<VoicePane>, test: Option<AnyElement
             d.child(div().mt_0p5().tw_xs().line_height(px(18.)).text_color(theme.muted_foreground).child(model.description.clone()))
         })
         .children(model.linked_from.clone().map(|path| {
-            div().mt_0p5().tw_2xs().text_color(theme.muted_foreground).child(format!("Using your file at {path}"))
+            div().mt_0p5().tw_2xs().text_color(theme.muted_foreground).child(t_text("Using your file at {1}", &[&path], None))
         }))
         .child(benchmarks(model, &card.languages, card.tier, cx))
         .when(downloading, |d| {
@@ -794,9 +807,9 @@ fn render_card(card: Card, pane: &WeakEntity<VoicePane>, test: Option<AnyElement
                             .child(div().h_full().w(relative(percent as f32 / 100.)).bg(theme.primary)),
                     )
                     .child(div().mt_1().tw_2xs().text_color(theme.muted_foreground).child(if model.state == ModelState::Verifying {
-                        "Verifying download…".to_owned()
+                        t("Verifying download…")
                     } else {
-                        format!("{percent}% downloaded")
+                        t_with("{percent}% downloaded", &[("percent", &percent.to_string())])
                     })),
             )
         });
@@ -809,7 +822,7 @@ fn render_card(card: Card, pane: &WeakEntity<VoicePane>, test: Option<AnyElement
     let main: AnyElement = if downloading {
         let id = id.clone();
         let button = kit::outline_icon_button(format!("{id}-cancel"), Lucide::X, 14., None, cx)
-            .tooltip(tip(format!("Cancel {} download", model.name)));
+            .tooltip(tip(t_with("Cancel {name} download", &[("name", &model.name)])));
         if card.can_cancel {
             button
                 .on_click(act(Rc::new(move |this, cx| this.model_action("Could not cancel the download", "cancel", id.clone(), cx))))
@@ -819,7 +832,7 @@ fn render_card(card: Card, pane: &WeakEntity<VoicePane>, test: Option<AnyElement
         }
     } else if model.state == ModelState::Downloadable {
         let id = id.clone();
-        kit::outline_button(format!("{id}-download"), Some(Lucide::Download), "Download", !card.busy, cx)
+        kit::outline_button(format!("{id}-download"), Some(Lucide::Download), t("Download"), !card.busy, cx)
             .when(!card.busy, |b| b.on_click(act(Rc::new(move |this, cx| this.download(id.clone(), cx)))))
             .into_any_element()
     } else if model.active {
@@ -834,11 +847,11 @@ fn render_card(card: Card, pane: &WeakEntity<VoicePane>, test: Option<AnyElement
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.secondary_foreground)
             .child(lucide(Lucide::Check).size(px(16.)).mx(px(-2.)))
-            .child("Selected")
+            .child(jsx("Selected"))
             .into_any_element()
     } else {
         let id = id.clone();
-        kit::outline_button(format!("{id}-select"), None, "Use model", !card.busy, cx)
+        kit::outline_button(format!("{id}-select"), None, jsx("Use model"), !card.busy, cx)
             .when(!card.busy, |b| {
                 b.on_click(act(Rc::new(move |this, cx| this.model_action("Could not select the model", "select", id.clone(), cx))))
             })
@@ -847,8 +860,11 @@ fn render_card(card: Card, pane: &WeakEntity<VoicePane>, test: Option<AnyElement
     let delete = (model.state == ModelState::Installed).then(|| {
         let id = id.clone();
         let (path, label) = match &model.linked_from {
-            Some(_) => (Lucide::Unlink.path(), format!("Stop using your {} file; the file stays on disk", model.name)),
-            None => ("icons/trash-2.svg".into(), format!("Delete {}", model.name)),
+            Some(_) => (
+                Lucide::Unlink.path(),
+                t_with("Stop using your {name} file; the file stays on disk", &[("name", &model.name)]),
+            ),
+            None => ("icons/trash-2.svg".into(), t_with("Delete {name}", &[("name", &model.name)])),
         };
         let button = kit::outline_button(format!("{id}-delete"), None, "", true, cx)
             .w(px(28.))

@@ -1,6 +1,7 @@
 //! Environments (`ConnectionsSettings.tsx`'s environments view, in `more/`) and Archive
 //! (`ArchivedThreadsPanel.tsx`).
 
+use crate::i18n::{t, t_ctx, t_with};
 use super::SettingsView;
 use super::kit;
 use crate::model::str_field;
@@ -56,7 +57,7 @@ impl SettingsView {
         let theme = cx.theme().clone();
         let empty = |icon: Lucide, title: String, description: String| {
             vec![
-                kit::section("Archived threads")
+                kit::section(t("Archived threads"))
                     .child(
                         kit::row(
                             "archive-empty",
@@ -78,14 +79,14 @@ impl SettingsView {
             None => {
                 return empty(
                     Lucide::LoaderCircle,
-                    "Loading archived threads".into(),
-                    "Checking connected environments.".into(),
+                    t("Loading archived threads"),
+                    t("Checking connected environments."),
                 );
             }
             Some(Err(error)) => {
                 return empty(
                     Lucide::Archive,
-                    "Could not load archived threads".into(),
+                    t("Could not load archived threads"),
                     error.clone(),
                 );
             }
@@ -102,8 +103,8 @@ impl SettingsView {
         if threads.is_empty() {
             return empty(
                 Lucide::Archive,
-                "No archived threads".into(),
-                "Archived threads will appear here.".into(),
+                t("No archived threads"),
+                t("Archived threads will appear here."),
             );
         }
         let mut projects = list("projects");
@@ -137,14 +138,12 @@ impl SettingsView {
                     .cmp(&at(a))
                     .then_with(|| str_field(b, "id").cmp(&str_field(a, "id")))
             });
-            let title = str_field(project, "title").unwrap_or("Project").to_owned();
+            let title = str_field(project, "title").map_or_else(|| t("Project"), str::to_owned);
             let rows: Vec<AnyElement> = group
                 .into_iter()
                 .map(|thread| {
                     let id = str_field(thread, "id").unwrap_or_default().to_owned();
-                    let name = str_field(thread, "title")
-                        .unwrap_or("New thread")
-                        .to_owned();
+                    let name = str_field(thread, "title").map_or_else(|| t("New thread"), str::to_owned);
                     let created = str_field(thread, "createdAt").unwrap_or_default();
                     let view = cx.entity().downgrade();
                     let unarchive_id = id.clone();
@@ -155,7 +154,7 @@ impl SettingsView {
                         None,
                         cx,
                     )
-                    .tooltip(tip("Unarchive"))
+                    .tooltip(tip(t("Unarchive")))
                     .on_click(move |_, _, cx| {
                         let _ = view.update(cx, |this, cx| {
                             this.stores.dispatch(json!({
@@ -176,7 +175,7 @@ impl SettingsView {
                         Some(theme.danger),
                         cx,
                     )
-                    .tooltip(tip("Delete"))
+                    .tooltip(tip(t_ctx("Delete", "verb, deletes a thread")))
                     .on_click(move |_, window, cx| {
                         let (view, id) = (view.clone(), delete_id.clone());
                         let delete = move |cx: &mut App| {
@@ -193,11 +192,16 @@ impl SettingsView {
                             delete(cx);
                             return;
                         }
+                        let (title, detail) = (
+                            t_with("Delete thread \"{title}\"?", &[("title", &delete_name)]),
+                            t("This permanently clears conversation history for this thread."),
+                        );
+                        let (confirm, cancel) = (t_ctx("Delete", "verb, deletes a thread"), t("Cancel"));
                         let answer = window.prompt(
                             PromptLevel::Warning,
-                            &format!("Delete thread \"{delete_name}\"?"),
-                            Some("This permanently clears conversation history for this thread."),
-                            &["Delete", "Cancel"],
+                            &title,
+                            Some(&detail),
+                            &[confirm.as_str(), cancel.as_str()],
                             cx,
                         );
                         cx.spawn(async move |cx| {
@@ -208,10 +212,10 @@ impl SettingsView {
                         .detach();
                     });
                     kit::row(format!("archived-{id}"), name)
-                        .desc(format!(
-                            "Archived {} · Created {}",
-                            kit::ago(&at(thread)),
-                            kit::ago(created)
+                        .desc(crate::i18n::t_text(
+                            "Archived {1} · Created {2}",
+                            &[&kit::ago(&at(thread)), &kit::ago(created)],
+                            None,
                         ))
                         .control(h_flex().gap_2().child(unarchive).child(delete))
                         .into_any_element()

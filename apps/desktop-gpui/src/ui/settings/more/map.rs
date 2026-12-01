@@ -3,6 +3,7 @@
 //! routes between them, the legend and zoom controls under it, and the details of what is
 //! selected. The scene is laid out by `environment::fleet` and drawn at the view's scale.
 
+use crate::i18n::{t, t_ctx, t_ctx_with, t_with};
 use super::environments::{EnvironmentsPane, Fold, diagnosis_of, status_text, status_title, transport_label};
 use crate::environment::fleet::{self, EnvironmentInput, Layout, RouteInput, RouteState, Segment};
 use crate::environment::routes::route_pill_label;
@@ -50,6 +51,8 @@ pub(super) struct MapState {
     pub(super) width: Rc<Cell<f32>>,
     pub(super) drag: Option<(Point<Pixels>, fleet::View, bool)>,
     pub(super) links: HashMap<EnvId, Links>,
+    /// The locale `query`'s placeholder is in.
+    query_locale: &'static str,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -66,6 +69,7 @@ impl MapState {
             picked: None,
             held: None,
             width: Rc::new(Cell::new(0.)),
+            query_locale: "",
             drag: None,
             links: HashMap::new(),
             _subscriptions: subscriptions,
@@ -91,10 +95,10 @@ fn card_status(view: &EnvironmentView, links: Option<&Links>, offers: bool) -> (
             .all(|r| view.state.refused_routes.iter().any(|id| id == r.id()));
     if view.phase != Phase::Connected {
         if !view.enabled && view.phase != Phase::Unsupported {
-            return ("Off".into(), false);
+            return (t("Off"), false);
         }
         if refused {
-            return ("Sign-in refused".into(), false);
+            return (t("Sign-in refused"), false);
         }
         let text = match view.phase {
             Phase::Connecting => "Connecting…",
@@ -104,17 +108,21 @@ fn card_status(view: &EnvironmentView, links: Option<&Links>, offers: bool) -> (
             Phase::Error => "Connection failed",
             _ => "Not connected",
         };
-        return (text.into(), false);
+        return (t(text), false);
     }
     if !offers {
-        return ("Linked environments is off".into(), false);
+        return (t("Linked environments is off"), false);
     }
     match links {
-        None | Some(Links::Loading) => ("Loading links…".into(), false),
-        Some(Links::Error(_)) => ("Links could not be loaded".into(), true),
-        Some(Links::Loaded(0)) => ("No links out".into(), false),
-        Some(Links::Loaded(1)) => ("1 link out".into(), false),
-        Some(Links::Loaded(n)) => (format!("{n} links out"), false),
+        None | Some(Links::Loading) => (t("Loading links…"), false),
+        Some(Links::Error(_)) => (t("Links could not be loaded"), true),
+        Some(Links::Loaded(n)) => (
+            t_with(
+                "{count, plural, =0 {No links out} one {# link out} other {# links out}}",
+                &[("count", &n.to_string())],
+            ),
+            false,
+        ),
     }
 }
 
@@ -157,7 +165,7 @@ impl EnvironmentsPane {
                     // `PrimaryConnectionTarget` on loopback: "This device".
                     vec![RouteInput {
                         id: "primary".into(),
-                        label: "This device".into(),
+                        label: t("This device"),
                     }]
                 } else {
                     view.routes()
@@ -229,7 +237,7 @@ impl EnvironmentsPane {
         };
         let width = self.map.width.get();
         let inputs = self.inputs(&views, cx);
-        let layout = fleet::layout("This device", &inputs, Some(width));
+        let layout = fleet::layout(&t("This device"), &inputs, Some(width));
         let height = fleet::canvas_height(&layout, width);
         if let Some((_, rect)) = layout.cards.iter().find(|(env, _)| *env == first) {
             let view = self.current_view(&layout, width, height);
@@ -286,12 +294,19 @@ impl EnvironmentsPane {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         self.load_links(views, cx);
+        if self.map.query_locale != crate::i18n::locale() {
+            self.map.query_locale = crate::i18n::locale();
+            kit::placeholder(&self.map.query, t("Find a machine"), window, cx);
+        }
         let theme = cx.theme().clone();
         let matches = self.matches(views, cx);
         let status = matches.as_ref().map(|m| match m.len() {
-            0 => "No machine by that name".to_owned(),
-            1 => "1 match".to_owned(),
-            n => format!("{n} matches"),
+            0 => t("No machine by that name"),
+            n => t_ctx_with(
+                "{count, plural, one {# match} other {# matches}}",
+                "how many machines a search by name found",
+                &[("count", &n.to_string())],
+            ),
         });
         let toolbar = h_flex()
             .flex_wrap()
@@ -315,7 +330,7 @@ impl EnvironmentsPane {
             .child(h_flex().ml_auto().gap_2().child(render_help(cx)));
         let width = self.map.width.get().max(1.);
         let inputs = self.inputs(views, cx);
-        let layout = fleet::layout("This device", &inputs, (width > 1.).then_some(width));
+        let layout = fleet::layout(&t("This device"), &inputs, (width > 1.).then_some(width));
         let height = fleet::canvas_height(&layout, width);
         let view = self.current_view(&layout, width, height);
         let canvas = self.render_canvas(views, &layout, view, height, matches.as_deref(), window, cx);
@@ -514,7 +529,7 @@ impl EnvironmentsPane {
                     .tw(11. * s, 16. * s)
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.muted_foreground)
-                    .child(*title)
+                    .child(t(title))
                     .into_any_element(),
             );
         }
@@ -601,7 +616,7 @@ impl EnvironmentsPane {
                             .truncate()
                             .tw(12. * s, 16. * s)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("This device"),
+                            .child(t("This device")),
                     ),
                 picked,
                 px(c.height * s / 2.),
@@ -677,7 +692,8 @@ impl EnvironmentsPane {
                                             .tw(11. * s, 16. * s)
                                             .text_color(theme.muted_foreground)
                                             .child(format!(
-                                                "Not added · {}",
+                                                "{} · {}",
+                                                t("Not added"),
                                                 super::connect::availability_text(availability)
                                             )),
                                     ),
@@ -850,7 +866,7 @@ impl EnvironmentsPane {
                 let dy = f32::from(event.delta.pixel_delta(window.line_height()).y);
                 let width = this.map.width.get();
                 let views = this.stores.environment_views(cx);
-                let layout = fleet::layout("This device", &this.inputs(&views, cx), Some(width));
+                let layout = fleet::layout(&t("This device"), &this.inputs(&views, cx), Some(width));
                 let height = fleet::canvas_height(&layout, width);
                 let fit = fleet::fit(&layout, width, height);
                 let current = this.map.held.unwrap_or(fit);
@@ -875,7 +891,7 @@ impl EnvironmentsPane {
                 cx.notify();
             }
         };
-        let button = |id: &'static str, icon: Lucide, label: &'static str, enabled: bool, cx: &mut Context<Self>| {
+        let button = |id: &'static str, icon: Lucide, label: String, enabled: bool, cx: &mut Context<Self>| {
             kit::ghost_icon_button(id, icon, 24., 14., cx)
                 .rounded(px(6.))
                 .tooltip(tip(label))
@@ -891,10 +907,10 @@ impl EnvironmentsPane {
             .bg(theme.popover.opacity(0.9))
             .p_0p5()
             .shadow(kit::shadow_xs())
-            .child(button("map-zoom-out", Lucide::Minus, "Zoom out", true, cx).on_click(cx.listener(zoom(0.8))))
-            .child(button("map-zoom-in", Lucide::Plus, "Zoom in", true, cx).on_click(cx.listener(zoom(1.25))))
+            .child(button("map-zoom-out", Lucide::Minus, t("Zoom out"), true, cx).on_click(cx.listener(zoom(0.8))))
+            .child(button("map-zoom-in", Lucide::Plus, t("Zoom in"), true, cx).on_click(cx.listener(zoom(1.25))))
             .child(
-                button("map-fit", Lucide::Maximize, "Fit the map to view", held, cx).when(held, |b| {
+                button("map-fit", Lucide::Maximize, t("Fit the map to view"), held, cx).when(held, |b| {
                     b.on_click(cx.listener(|this, _, _, cx| {
                         this.map.held = None;
                         cx.notify();
@@ -942,24 +958,20 @@ impl EnvironmentsPane {
                     .values()
                     .map(|l| if let Links::Loaded(n) = l { *n } else { 0 })
                     .sum();
-                let machines_text = if machines == 1 {
-                    "1 machine".to_owned()
-                } else {
-                    format!("{machines} machines")
-                };
                 let title = if !loading && loaded && !failed {
-                    let links_text = match links {
-                        0 => "no links".to_owned(),
-                        1 => "1 link".to_owned(),
-                        n => format!("{n} links"),
-                    };
-                    format!("{machines_text}, {links_text}")
+                    t_with(
+                        "{machines, plural, one {# machine} other {# machines}}, {links, plural, =0 {no links} one {# link} other {# links}}",
+                        &[("machines", &machines.to_string()), ("links", &links.to_string())],
+                    )
                 } else {
-                    machines_text
+                    t_with(
+                        "{machines, plural, one {# machine} other {# machines}}",
+                        &[("machines", &machines.to_string())],
+                    )
                 };
                 vec![
                     section()
-                        .child(heading(title, loading.then(|| "Loading links…".to_owned())))
+                        .child(heading(title, loading.then(|| t("Loading links…"))))
                         .into_any_element(),
                 ]
             }
@@ -969,13 +981,16 @@ impl EnvironmentsPane {
                 vec![
                     section()
                         .child(heading(
-                            "This device".into(),
-                            Some(format!("{connected} of {total} connected")),
+                            t("This device"),
+                            Some(t_with(
+                                "{connected} of {total} connected",
+                                &[("connected", &crate::i18n::number(connected)), ("total", &crate::i18n::number(total))],
+                            )),
                         ))
                         .child(
                             div()
                                 .text_color(theme.muted_foreground)
-                                .child("Each line from here is a saved route to an environment."),
+                                .child(t("Each line from here is a saved route to an environment.")),
                         )
                         .into_any_element(),
                 ]
@@ -1001,18 +1016,18 @@ impl EnvironmentsPane {
                 let offers = offers_links(&self.stores.config_for(env, cx).read(cx).config);
                 let links = self.map.links.get(env).cloned();
                 let note = if !view.connected() {
-                    Some("Not connected, so its links are not shown.".to_owned())
+                    Some(t("Not connected, so its links are not shown."))
                 } else if !offers {
-                    Some(format!(
-                        "To link from {}, turn on Linked environments in its Labs settings.",
-                        view.label
+                    Some(t_with(
+                        "To link from {label}, turn on Linked environments in its Labs settings.",
+                        &[("label", &view.label)],
                     ))
                 } else {
                     match &links {
-                        None | Some(Links::Loading) => Some("Loading linked environments…".into()),
-                        Some(Links::Error(error)) => Some(format!(
-                            "Could not load the links {} holds: {error}",
-                            view.label
+                        None | Some(Links::Loading) => Some(t("Loading linked environments…")),
+                        Some(Links::Error(error)) => Some(t_with(
+                            "Could not load the links {label} holds: {error}",
+                            &[("label", &view.label), ("error", error)],
                         )),
                         Some(Links::Loaded(_)) => None,
                     }
@@ -1031,7 +1046,7 @@ impl EnvironmentsPane {
                             kit::outline_button_xs(
                                 "map-reconnect",
                                 None,
-                                "Reconnect",
+                                t("Reconnect"),
                                 view.phase != Phase::Connecting,
                                 cx,
                             )
@@ -1039,9 +1054,10 @@ impl EnvironmentsPane {
                         )
                 });
                 let links_title = match links {
-                    Some(Links::Loaded(0)) if view.connected() => Some("Links to no one".to_owned()),
-                    Some(Links::Loaded(1)) if view.connected() => Some("Links to 1 machine".to_owned()),
-                    Some(Links::Loaded(n)) if view.connected() => Some(format!("Links to {n} machines")),
+                    Some(Links::Loaded(n)) if view.connected() => Some(t_with(
+                        "{count, plural, =0 {Links to no one} one {Links to # machine} other {Links to # machines}}",
+                        &[("count", &n.to_string())],
+                    )),
                     _ => None,
                 };
                 let _ = diagnosis_of;
@@ -1074,7 +1090,10 @@ impl EnvironmentsPane {
                                         .items_center()
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(theme.foreground)
-                                        .child("No known machine links here"),
+                                        .child(t_with(
+                                            "{count, plural, =0 {No known machine links here} one {Linked from # machine} other {Linked from # machines}}",
+                                            &[("count", "0")],
+                                        )),
                                 ),
                         )
                         .into_any_element(),
@@ -1137,7 +1156,7 @@ fn render_legend(cx: &App) -> AnyElement {
     .w(px(22.))
     .h(px(6.))
     .flex_none();
-    let item = |sample: AnyElement, label: &'static str| {
+    let item = |sample: AnyElement, label: String| {
         h_flex().gap_1p5().child(sample).child(label)
     };
     h_flex()
@@ -1148,10 +1167,16 @@ fn render_legend(cx: &App) -> AnyElement {
         .whitespace_nowrap()
         .tw_2xs()
         .text_color(theme.muted_foreground)
-        .child(item(sample(RouteState::InUse, cx).into_any_element(), "In use"))
-        .child(item(sample(RouteState::Standby, cx).into_any_element(), "Standby"))
-        .child(item(sample(RouteState::Down, cx).into_any_element(), "Offline"))
-        .child(item(link.into_any_element(), "Link"))
+        .child(item(sample(RouteState::InUse, cx).into_any_element(), t("In use")))
+        .child(item(
+            sample(RouteState::Standby, cx).into_any_element(),
+            t_ctx("Standby", "a network route that is saved but not carrying traffic"),
+        ))
+        .child(item(sample(RouteState::Down, cx).into_any_element(), t("Offline")))
+        .child(item(
+            link.into_any_element(),
+            t_ctx("Link", "noun, in a map legend: a line joining two linked machines"),
+        ))
         .into_any_element()
 }
 
@@ -1163,10 +1188,10 @@ fn render_help(cx: &App) -> AnyElement {
         .trigger(popup::trigger(
             kit::ghost_icon_button("environments-map-help-button", Lucide::CircleQuestionMark, 24., 14., cx)
                 .rounded(px(6.)),
-        ).tooltip("How to use the map"))
+        ).tooltip(t("How to use the map")))
         .content(|_, _, cx| {
             let theme = cx.theme().clone();
-            let bullet = |text: &'static str| {
+            let bullet = |text: String| {
                 h_flex()
                     .items_start()
                     .gap_2()
@@ -1179,8 +1204,8 @@ fn render_help(cx: &App) -> AnyElement {
                 .gap_1()
                 .tw_xs()
                 .text_color(theme.muted_foreground)
-                .child(bullet("Select a machine to manage it."))
-                .child(bullet("A link reaches one machine and stops there."))
+                .child(bullet(t("Select a machine to manage it.")))
+                .child(bullet(t("A link reaches one machine and stops there.")))
         })
         .into_any_element()
 }

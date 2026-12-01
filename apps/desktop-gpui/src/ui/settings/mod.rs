@@ -33,6 +33,8 @@ mod update_track;
 mod voice;
 mod writing;
 
+use crate::i18n::{t, t_ctx};
+use crate::ui::settings::kit::jsx;
 use crate::prefs::Prefs;
 use crate::state::{Route, Stores};
 use crate::theme;
@@ -146,6 +148,14 @@ impl Pane {
         }
     }
 
+    /// The sidebar's label (`SETTINGS_NAV_LABELS`), which may be shorter than the page title.
+    fn nav_label(self) -> String {
+        match self {
+            Pane::SourceControl | Pane::Access => t_ctx(self.label(), "settings navigation item"),
+            pane => t(pane.label()),
+        }
+    }
+
     fn icon(self) -> Icon {
         let icon = match self {
             Pane::General => Lucide::Settings2,
@@ -245,6 +255,8 @@ pub struct SettingsView {
     devices: devices::DevicesState,
     /// Opening settings moves focus here so Escape and "/" reach the modal.
     pub focus: FocusHandle,
+    /// The locale the long-lived inputs' placeholders are in; they are built once, in English.
+    inputs_locale: &'static str,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -345,8 +357,32 @@ impl SettingsView {
             worktrees_dir,
             branch_prefix,
             focus,
+            inputs_locale: "",
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Puts the placeholders of the inputs Settings keeps in the active locale.
+    fn localize_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let locale = crate::i18n::locale();
+        if self.inputs_locale == locale {
+            return;
+        }
+        self.inputs_locale = locale;
+        let keybindings = self.keybindings.read(cx).search.clone();
+        let placeholders = [
+            (&self.search, t("Search")),
+            (&keybindings, t("Search keybindings")),
+            (&self.worktrees_dir, t("Default")),
+            (&self.branch_prefix, t("No prefix")),
+            (&self.panes.pairing_label, t("e.g. Living room iPad")),
+            (&self.licenses.search, t("Search licenses")),
+            (&self.projects.favicon_query, t("Search image files…")),
+        ];
+        for (input, text) in placeholders {
+            kit::placeholder(input, text, window, cx);
+        }
+        typography::localize(window, cx);
     }
 
     pub fn select(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
@@ -514,7 +550,7 @@ impl SettingsView {
     ) -> Row {
         let checked = self.client(key, cx) == json!(true);
         let (reset, toggle) = (self.stores.clone(), self.stores.clone());
-        kit::row(id, title)
+        kit::row(id, t(title))
             .desc(description.into())
             .reset(self.client(key, cx) != client_default(key), move |_, cx| {
                 set_client(&reset, key, client_default(key), cx)
@@ -539,7 +575,7 @@ impl SettingsView {
     ) -> Row {
         let current = self.client(key, cx);
         let (reset, pick) = (self.stores.clone(), self.stores.clone());
-        kit::row(id, title)
+        kit::row(id, t(title))
             .desc(description.into())
             .reset(current != client_default(key), move |_, cx| {
                 set_client(&reset, key, client_default(key), cx)
@@ -562,7 +598,7 @@ impl SettingsView {
     ) -> Row {
         let value = self.server(key, cx);
         let (reset, toggle) = (self.stores.clone(), self.stores.clone());
-        kit::row(id, title)
+        kit::row(id, t(title))
             .desc(description.into())
             .marker(self.marker(id, key, &on_off, cx))
             .reset(value != server_default(key), move |_, _| {
@@ -597,7 +633,7 @@ impl SettingsView {
                 .unwrap_or(key)
         };
         let (reset, pick) = (self.stores.clone(), self.stores.clone());
-        kit::row(id, title)
+        kit::row(id, t(title))
             .desc(description.into())
             .marker(self.marker(id, key, &format, cx))
             .reset(value != server_default(key), move |_, _| {
@@ -632,17 +668,17 @@ impl SettingsView {
             self.environment_label(cx).into(),
             vec![
                 Layer {
-                    label: "Environment".into(),
+                    label: t("Environment").into(),
                     value: if set {
                         format(&value).into()
                     } else {
-                        "Inherits".into()
+                        t("Inherits").into()
                     },
                     effective: set,
                     set,
                 },
                 Layer {
-                    label: "Default".into(),
+                    label: t_ctx("Default", "built-in default value").into(),
                     value: format(&default).into(),
                     effective: !set,
                     set: true,
@@ -724,24 +760,46 @@ impl SettingsView {
             if on_environment {
                 environment.clone().into()
             } else {
-                "All environments".into()
+                t("All environments").into()
             },
             vec![
-                ("All environments".into(), !on_environment, Some(false)),
+                (t("All environments").into(), !on_environment, Some(false)),
                 (environment.into(), on_environment, Some(true)),
             ],
         );
-        h_flex()
+        let key = if on_environment {
+            "<span><span>Applying settings for</span>{3}</span><span><span>on</span>{6}</span>"
+        } else {
+            "<span><span>Applying settings for</span>{3}</span><span><span>across</span>{6}</span>"
+        };
+        // Each outer span is a word and its menu, kept together while the sentence wraps.
+        let mut menus = [Some(projects), Some(environments.into_any_element())];
+        let mut sentence = h_flex()
             .flex_wrap()
             .gap(px(6.))
             .px_4()
             .tw_sm()
-            .text_color(theme.muted_foreground)
-            .child("Applying settings for")
-            .child(projects)
-            .child(if on_environment { "on" } else { "across" })
-            .child(environments)
-            .into_any_element()
+            .text_color(theme.muted_foreground);
+        for part in crate::i18n::t_parts(key) {
+            let crate::i18n::Rich::Element { children, .. } = part else {
+                continue;
+            };
+            let mut group = h_flex().min_w_0().flex_wrap().gap(px(6.));
+            for child in children {
+                group = match child {
+                    crate::i18n::Rich::Value(3) => group.children(menus[0].take()),
+                    crate::i18n::Rich::Value(6) => group.children(menus[1].take()),
+                    crate::i18n::Rich::Element { children, .. } => group.children(children.into_iter().filter_map(|c| match c {
+                        crate::i18n::Rich::Text(text) => Some(text),
+                        _ => None,
+                    })),
+                    crate::i18n::Rich::Text(text) => group.child(text),
+                    crate::i18n::Rich::Value(_) => group,
+                };
+            }
+            sentence = sentence.child(group);
+        }
+        sentence.into_any_element()
     }
 
     fn render_nav(&self, cx: &mut Context<Self>) -> Div {
@@ -754,7 +812,11 @@ impl SettingsView {
                 .iter()
                 .copied()
                 .filter(|p| *p != Pane::Secrets || self.secrets_enabled(cx))
-                .filter(|p| self.query.is_empty() || p.label().to_lowercase().contains(&self.query))
+                .filter(|p| {
+                    self.query.is_empty()
+                        || p.label().to_lowercase().contains(&self.query)
+                        || p.nav_label().to_lowercase().contains(&self.query)
+                })
                 .collect();
             if visible.is_empty() {
                 continue;
@@ -768,7 +830,7 @@ impl SettingsView {
                         .tw_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(extra.nav_muted.opacity(0.8))
-                        .child(*title),
+                        .child(t(title)),
                 );
             }
             for pane in visible {
@@ -802,7 +864,7 @@ impl SettingsView {
                                     extra.sidebar_icon
                                 }),
                         )
-                        .child(div().truncate().child(pane.label()))
+                        .child(div().truncate().child(pane.nav_label()))
                         .on_click(
                             cx.listener(move |this, _, window, cx| this.select(pane, window, cx)),
                         ),
@@ -818,7 +880,7 @@ impl SettingsView {
                     .text_center()
                     .tw_xs()
                     .text_color(theme.muted_foreground)
-                    .child("No settings found"),
+                    .child(jsx("No settings found")),
             );
         }
         groups
@@ -827,6 +889,7 @@ impl SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.localize_inputs(window, cx);
         let theme = cx.theme().clone();
         let extra = theme::extra(cx);
         let sections = match self.pane {
@@ -898,7 +961,7 @@ impl Render for SettingsView {
                         .mx(px(-2.))
                         .text_color(theme.muted_foreground),
                 )
-                .child("Restore device defaults")
+                .child(jsx("Restore device defaults"))
                 .map(|d| {
                     if changed {
                         d.cursor_pointer()
@@ -1028,7 +1091,7 @@ impl Render for SettingsView {
                                     .tw_sm()
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(
-                                        div().text_color(theme.muted_foreground).child("Settings"),
+                                        div().text_color(theme.muted_foreground).child(t("Settings")),
                                     )
                                     .child(
                                         div()
@@ -1040,12 +1103,12 @@ impl Render for SettingsView {
                                         div()
                                             .truncate()
                                             .text_color(theme.foreground)
-                                            .child(self.pane.label()),
+                                            .child(t(self.pane.label())),
                                     )
                                     .child(
                                         h_flex().ml_auto().gap_1().children(restore).child(
                                             icon_button("settings-close", Lucide::X, 28., 16., cx)
-                                                .tooltip(tip("Close"))
+                                                .tooltip(tip(t("Close")))
                                                 .on_click(close),
                                         ),
                                     ),
@@ -1248,7 +1311,8 @@ fn choice_value(key: &str) -> Value {
 }
 
 fn on_off(value: &Value) -> String {
-    if value == &json!(true) { "On" } else { "Off" }.into()
+    let label = if value == &json!(true) { "On" } else { "Off" };
+    t_ctx(label, "setting value")
 }
 
 #[cfg(test)]

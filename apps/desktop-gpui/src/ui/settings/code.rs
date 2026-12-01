@@ -2,6 +2,8 @@
 //! `SourceControlSettings.tsx`, `SourceControlWritingSettings.tsx`, `WorktreesSettings.tsx`,
 //! `BranchNamingSettings.tsx`, `StorageSettings.tsx`).
 
+use crate::i18n::{t, t_ctx, t_text, t_with};
+use crate::ui::settings::kit::jsx;
 use super::kit::{self, Row, choice};
 use super::{SettingsView, patch};
 use crate::model::str_field;
@@ -22,6 +24,74 @@ fn cleanup_default(key: &str) -> Value {
     }
 }
 
+/// `INSTALL_HINTS` (`packages/client-runtime/src/contractLabels.ts`): the server's fixed
+/// source-control hints, with the values the web fills in.
+const INSTALL_HINTS: &[(&str, &[(&str, &str)])] = &[
+    ("Install Git from {url} or with your package manager.", &[("url", "https://git-scm.com/downloads")]),
+    (
+        "Install Jujutsu with {command} or from {url}.",
+        &[("command", "`brew install jj`"), ("url", "https://github.com/jj-vcs/jj")],
+    ),
+    (
+        "Install the GitHub command-line tool ({cli}) via {url} or your package manager (for example {command}).",
+        &[("cli", "`gh`"), ("url", "https://cli.github.com/"), ("command", "`brew install gh`")],
+    ),
+    (
+        "Install the GitLab command-line tool ({cli}) from {url} or your package manager (for example {command}).",
+        &[("cli", "`glab`"), ("url", "https://gitlab.com/gitlab-org/cli"), ("command", "`brew install glab`")],
+    ),
+    (
+        "Install the Azure command-line tools ({cli}), then enable Azure DevOps support with {command}.",
+        &[("cli", "`az`"), ("command", "`az extension add --name azure-devops`")],
+    ),
+    ("Add a Bitbucket token in Settings → Source control & issues.", &[]),
+    (
+        "Install the Origin CLI with {install}, then run {login}.",
+        &[
+            ("install", "`curl -fsSL https://downloads.cursor.com/origin/install.sh | sh`"),
+            ("login", "`origin auth login`"),
+        ],
+    ),
+    (
+        "Install {fj} 0.6 or later from {fjUrl} and run {fjLogin}, or install {gt} 2.0 or later from {gtUrl} and run {gtLogin} for each Forgejo or Gitea server.",
+        &[
+            ("fj", "`fj`"),
+            ("fjUrl", "https://codeberg.org/forgejo-contrib/forgejo-cli"),
+            ("fjLogin", "`fj --host <server-url> auth add-token`"),
+            ("gt", "`gt`"),
+            ("gtUrl", "https://gitea.com/gitea/cli"),
+            ("gtLogin", "`gt auth login --host <server-url>`"),
+        ],
+    ),
+    (
+        "Install the GitCafe CLI with {install}, then run {login}, save a token in Settings, or set {variable} on the server.",
+        &[
+            ("install", "`bun install -g @gitcafe/cli`"),
+            ("login", "`cafe auth login --host https://git.cafe/api`"),
+            ("variable", "CAFE_TOKEN"),
+        ],
+    ),
+    (
+        "Install the TanStack Source CLI with {install}, then run {login}, save a token in Settings, or set {variable} on the server.",
+        &[
+            ("install", "`curl -fsSL https://source.tanstack.com/install | sh`"),
+            ("login", "`src auth login --web --hostname source.tanstack.com`"),
+            ("variable", "SRC_TOKEN"),
+        ],
+    ),
+];
+
+/// `sourceControlInstallHintText`: one of the server's fixed hints in the active locale.
+fn install_hint(hint: &str) -> String {
+    let english = |source: &str, args: &[(&str, &str)]| {
+        args.iter().fold(source.to_owned(), |text, (key, value)| text.replace(&format!("{{{key}}}"), value))
+    };
+    INSTALL_HINTS
+        .iter()
+        .find(|(source, args)| english(source, args) == hint)
+        .map_or_else(|| hint.to_owned(), |(source, args)| t_with(source, args))
+}
+
 impl SettingsView {
     fn cleanup(&self, key: &str, cx: &App) -> Value {
         self.settings(cx)
@@ -40,8 +110,8 @@ impl SettingsView {
     ) -> Row {
         let value = self.cleanup(key, cx);
         let (reset, toggle) = (self.stores.clone(), self.stores.clone());
-        kit::row(id, title)
-            .desc(description)
+        kit::row(id, t(title))
+            .desc(t(description))
             .reset(value != cleanup_default(key), move |_, _| {
                 patch(
                     &reset,
@@ -76,7 +146,7 @@ impl SettingsView {
                             .tw_sm()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.foreground)
-                            .child("Import projects and their threads"),
+                            .child(t("Import projects and their threads")),
                     )
                     .child(
                         div()
@@ -87,7 +157,7 @@ impl SettingsView {
                     ),
             )
             .child(
-                kit::outline_button("import-projects", None, "Open", true, cx).on_click({
+                kit::outline_button("import-projects", None, jsx("Open"), true, cx).on_click({
                     let stores = self.stores.clone();
                     move |_, _, cx| {
                         stores.navigate(
@@ -176,7 +246,7 @@ impl SettingsView {
                             .tw_sm()
                             .text_color(theme.muted_foreground)
                             .child(
-                                "Choose a project to manage its name, icon, checkouts and actions.",
+                                t("Choose a project to manage its name, icon, checkouts and actions."),
                             ),
                     )
                     .child(kit::group(project_rows, cx))
@@ -211,18 +281,17 @@ impl SettingsView {
         let theme = cx.theme().clone();
         let extra = theme::extra(cx);
         let merge_method = |value: &Value| {
-            match value.as_str() {
+            t(match value.as_str() {
                 Some("merge") => "Merge",
                 Some("squash") => "Squash and merge",
                 Some("rebase") => "Rebase and merge",
                 _ => "Last selected",
-            }
-            .to_owned()
+            })
         };
         let method = self.server("pullRequestMergeMethod", cx);
         let (reset, pick) = (self.stores.clone(), self.stores.clone());
-        let merge = kit::row("pull-request-merge-method", "Default merge method")
-            .desc("Pull requests start with this method. Last selected reuses whatever you chose most recently on this device.")
+        let merge = kit::row("pull-request-merge-method", t("Default merge method"))
+            .desc(t("Pull requests start with this method. Last selected reuses whatever you chose most recently on this device."))
             .marker(self.marker("pull-request-merge-method", "pullRequestMergeMethod", &merge_method, cx))
             .reset(!method.is_null(), move |_, _| {
                 patch(&reset, json!({"pullRequestMergeMethod": null}))
@@ -230,10 +299,10 @@ impl SettingsView {
             .select(kit::select(
                 "pull-request-merge-method",
                 vec![
-                    choice("last", "Last selected"),
-                    choice("merge", "Merge"),
-                    choice("squash", "Squash and merge"),
-                    choice("rebase", "Rebase and merge"),
+                    choice("last", t("Last selected")),
+                    choice("merge", t("Merge")),
+                    choice("squash", t("Squash and merge")),
+                    choice("rebase", t("Rebase and merge")),
                 ],
                 method.as_str().unwrap_or("last").to_owned(),
                 move |value, _, _| {
@@ -248,7 +317,7 @@ impl SettingsView {
         let view = cx.entity().downgrade();
         let rescan =
             kit::ghost_icon_button("rescan-source-control", Lucide::RefreshCw, 24., 14., cx)
-                .tooltip(tip("Rescan Git and hosting integrations"))
+                .tooltip(tip(jsx("Rescan Git and hosting integrations")))
                 .when(self.discovering, |d| d.opacity(0.64))
                 .on_click(move |_, _, cx| {
                     let _ = view.update(cx, |this, cx| {
@@ -374,7 +443,7 @@ impl SettingsView {
             None => (skeleton(), skeleton()),
             Some(Err(error)) => (
                 vec![
-                    kit::row("scan-failed", "Could not scan the server environment")
+                    kit::row("scan-failed", t("Could not scan the server environment"))
                         .desc(error.clone())
                         .into_any_element(),
                 ],
@@ -404,7 +473,7 @@ impl SettingsView {
                                 item,
                                 Some(
                                     kit::badge(
-                                        "Coming Soon",
+                                        jsx("Coming Soon"),
                                         10.,
                                         extra.warning_foreground,
                                         extra.warning_foreground.opacity(0.08),
@@ -413,9 +482,10 @@ impl SettingsView {
                                     .py(px(3.))
                                     .into_any_element(),
                                 ),
-                                format!(
-                                    "Support for {} is coming soon.",
-                                    str_field(item, "label").unwrap_or_default()
+                                t_text(
+                                    "Support for {1} is coming soon.",
+                                    &[str_field(item, "label").unwrap_or_default()],
+                                    None,
                                 )
                                 .into_any_element(),
                                 None,
@@ -433,9 +503,9 @@ impl SettingsView {
                             item,
                             None,
                             if available {
-                                "Available".into_any_element()
+                                t("Available").into_any_element()
                             } else {
-                                format!("Not available on this server: {hint}").into_any_element()
+                                t_text("Not available on this server: {1}", &[&install_hint(hint)], None).into_any_element()
                             },
                             Some(
                                 kit::switch(
@@ -469,16 +539,13 @@ impl SettingsView {
                             .and_then(Value::as_array)
                             .is_some_and(|a| a.iter().any(|e| e.get("authenticated") == Some(&json!(true))));
                         let muted = theme.muted_foreground.opacity(0.8);
+                        let hint = install_hint(hint);
                         let summary: AnyElement = if !available {
-                            format!("Not available on this server: {hint}").into_any_element()
+                            t_text("Not available on this server: {1}", &[&hint], None).into_any_element()
                         } else if auth_status == Some("authenticated") {
                             let reveal = format!("{kind}-auth-account");
                             let revealed = self.integrations_revealed(&reveal);
-                            h_flex()
-                                .flex_wrap()
-                                .gap_x_1()
-                                .child(if account.is_some() { "Authenticated as" } else { "Authenticated" })
-                                .children(account.map(|account| {
+                            let account_chip = account.map(|account| {
                                     let view = cx.entity().downgrade();
                                     div()
                                         .id(SharedString::from(reveal.clone()))
@@ -499,29 +566,43 @@ impl SettingsView {
                                         } else {
                                             super::integrations::redacted(account)
                                         })
-                                }))
+                                        .into_any_element()
+                            });
+                            h_flex()
+                                .flex_wrap()
+                                .gap_x_1()
+                                .map(|row| match account_chip {
+                                    Some(chip) => {
+                                        let mut chip = Some(chip);
+                                        row.children(kit::rich_children("Authenticated as {1}", |_| {
+                                            chip.take().unwrap_or_else(|| div().into_any_element())
+                                        }))
+                                    }
+                                    None => row.child(t("Authenticated")),
+                                })
                                 .children(detail.map(|detail| format!("· {detail}")))
                                 .into_any_element()
                         } else if executable.is_none() && auth_status == Some("unauthenticated") {
-                            format!("Available. {hint}").into_any_element()
+                            t_text("Available. {1}", &[&hint], None).into_any_element()
                         } else if auth_status == Some("unauthenticated") && signed_in_elsewhere {
                             detail
                                 .map(str::to_owned)
-                                .unwrap_or_else(|| format!("Every {label} host is turned off."))
+                                .unwrap_or_else(|| t_text("Every {1} host is turned off.", &[&label], None))
                                 .into_any_element()
                         } else if auth_status == Some("unauthenticated") {
-                            let tail = " tool on the server host to enable change request features.";
-                            let lead = format!("{label} is not authenticated on this server. Sign in or configure credentials using the ");
                             div()
                                 .w_full()
-                                .child(super::integrations::prose(
-                                    &[(&lead, false), (executable.unwrap_or_default(), true), (tail, false)],
+                                .child(kit::rich(
+                                    SharedString::from(format!("{kind}-unauthenticated")),
+                                    "{1} is not authenticated on this server. Sign in or configure credentials using the <code>{3}</code> tool on the server host to enable change request features.",
+                                    &[&label, "", executable.unwrap_or_default()],
                                     muted,
+                                    |_, _, _| {},
                                     cx,
                                 ))
                                 .into_any_element()
                         } else {
-                            format!("Could not verify {label}. {}", detail.unwrap_or(hint)).into_any_element()
+                            t_text("Could not verify {1}. {2}", &[&label, detail.unwrap_or(&hint)], None).into_any_element()
                         };
                         let is_offered = offered
                             .get(&kind)
@@ -530,7 +611,7 @@ impl SettingsView {
                         let stores = self.stores.clone();
                         let toggle_kind = kind.clone();
                         let badge = (auth_status == Some("unauthenticated")).then(|| {
-                            kit::badge("Not authenticated", 11., theme.secondary_foreground, theme.secondary).into_any_element()
+                            kit::badge(t("Not authenticated"), 11., theme.secondary_foreground, theme.secondary).into_any_element()
                         });
                         let expandable = super::integrations::has_host_settings(&kind);
                         let expanded = self.integrations.expanded.contains(&kind);
@@ -545,7 +626,7 @@ impl SettingsView {
                                 14.,
                                 cx,
                             )
-                            .tooltip(tip(format!("Toggle {label} details")))
+                            .tooltip(tip(t_with("Toggle {label} details", &[("label", &label)])))
                             .on_click(move |_, _, cx| {
                                 let kind = expand_kind.clone();
                                 let _ = view.update(cx, |this, cx| {
@@ -583,7 +664,7 @@ impl SettingsView {
                                             },
                                             cx,
                                         )
-                                        .tooltip(tip("Offer when adding or publishing a project")),
+                                        .tooltip(tip(jsx("Offer when adding or publishing a project"))),
                                     )
                                     .into_any_element(),
                             ),
@@ -619,9 +700,9 @@ impl SettingsView {
         let (reset, pick) = (self.stores.clone(), self.stores.clone());
         let writing = kit::row(
             "source-control-writing-style",
-            "Commit and pull request writing",
+            t("Commit and pull request writing"),
         )
-        .desc(writing_description)
+        .desc(t(writing_description))
         .reset(writing_mode != "repo_conventions", move |_, _| {
             patch(
                 &reset,
@@ -632,9 +713,9 @@ impl SettingsView {
             kit::select(
                 "source-control-writing-style",
                 vec![
-                    choice("repo_conventions", "Repository conventions"),
-                    choice("conventional_commits", "Conventional Commits"),
-                    choice("custom", "Custom instructions"),
+                    choice("repo_conventions", t("Repository conventions")),
+                    choice("conventional_commits", t("Conventional Commits")),
+                    choice("custom", t("Custom instructions")),
                 ],
                 writing_mode,
                 move |value, _, _| {
@@ -655,9 +736,9 @@ impl SettingsView {
         let (reset, toggle) = (self.stores.clone(), self.stores.clone());
         let templates = kit::row(
             "follow-change-request-templates",
-            "Follow pull request templates",
+            t("Follow pull request templates"),
         )
-        .desc("Use the repository's pull request template when it has one.")
+        .desc(t("Use the repository's pull request template when it has one."))
         .reset(!follow, move |_, _| {
             patch(
                 &reset,
@@ -678,43 +759,43 @@ impl SettingsView {
         ))
         .into_any_element();
         let mut sections = vec![
-            kit::section("Repositories")
+            kit::section(t("Repositories"))
                 .child(self.server_toggle(
                     "automatic-pull",
                     "Automatically pull",
-                    "Keeps the default branch current when the checkout has no local changes or commits. Projects can override it.",
+                    t("Keeps the default branch current when the checkout has no local changes or commits. Projects can override it."),
                     "defaultAutoPull",
                     cx,
                 ))
                 .child(self.server_toggle(
                     "remove-agent-credits-on-merge",
                     "Remove agent credits when merging",
-                    "Remove recognized agent credit lines from merge and squash messages on hosts that support it, keeping human co-authors. Includes auto-merge. Excludes merge queues, stack merges, and existing commits.",
+                    t("Remove recognized agent credit lines from merge and squash messages on hosts that support it, keeping human co-authors. Includes auto-merge. Excludes merge queues, stack merges, and existing commits."),
                     "removeAgentCreditsOnMerge",
                     cx,
                 ))
                 .child(merge)
                 .into_any_element(),
-            kit::section("Version Control")
+            kit::section(t("Version Control"))
                 .header_action(rescan)
                 .children(vcs_rows)
                 .into_any_element(),
         ];
         if !provider_rows.is_empty() {
             sections.push(
-                kit::section("Source control providers")
+                kit::section(t("Source control providers"))
                     .children(provider_rows)
                     .into_any_element(),
             );
         }
         sections.extend(self.render_issue_trackers(window, cx));
         sections.push(
-            kit::section("Commits & pull requests")
+            kit::section(t("Commits & pull requests"))
                 .child(writing)
                 .child(self.server_toggle(
                     "review-guides",
                     "Review guides (beta)",
-                    "Add a Guide tab to pull requests. An agent explains the changes and points out decisions that need review.",
+                    t("Add a Guide tab to pull requests. An agent explains the changes and points out decisions that need review."),
                     "reviewGuidesEnabled",
                     cx,
                 ))
@@ -732,26 +813,25 @@ impl SettingsView {
     pub(super) fn render_worktrees(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
         let text = |value: &Value| match value.as_str() {
-            Some("") | None => "Empty".to_owned(),
+            Some("") | None => t("Empty"),
             Some(s) => s.to_owned(),
         };
-        let location = kit::row("storage-worktrees-location", "Worktree location")
-            .desc("Folder where new worktrees are created, on any drive, such as D:\\worktrees or ~/worktrees. Existing worktrees stay where they are. Leave empty to use the T3 home folder.")
+        let location = kit::row("storage-worktrees-location", t("Worktree location"))
+            .desc(t("Folder where new worktrees are created, on any drive, such as D:\\worktrees or ~/worktrees. Existing worktrees stay where they are. Leave empty to use the T3 home folder."))
             .marker(self.marker("storage-worktrees-location", "worktreesDirectory", &text, cx))
             .control(kit::input_field(&self.worktrees_dir, 232., false, cx));
         let submodules = self.server("worktreeSubmodules", cx);
         let (reset, pick) = (self.stores.clone(), self.stores.clone());
         let submodule_label = |value: &Value| {
-            match value.as_str() {
+            t(match value.as_str() {
                 Some("top-level") => "Top level only",
                 Some("none") => "Skip",
                 Some("recursive") => "Recursive",
                 _ => "Inherit",
-            }
-            .to_owned()
+            })
         };
-        let submodule_row = kit::row("worktree-submodules", "Submodules")
-            .desc("How new worktrees populate git submodules. Projects and their t3.json can override it.")
+        let submodule_row = kit::row("worktree-submodules", t("Submodules"))
+            .desc(t("How new worktrees populate git submodules. Projects and their t3.json can override it."))
             .marker(self.marker("worktree-submodules", "worktreeSubmodules", &submodule_label, cx))
             .reset(!submodules.is_null(), move |_, _| {
                 patch(&reset, json!({"worktreeSubmodules": null}))
@@ -759,9 +839,9 @@ impl SettingsView {
             .select(kit::select(
                 "worktree-submodules",
                 vec![
-                    choice("recursive", "Recursive"),
-                    choice("top-level", "Top level only"),
-                    choice("none", "Skip"),
+                    choice("recursive", t("Recursive")),
+                    choice("top-level", t("Top level only")),
+                    choice("none", t("Skip")),
                 ],
                 submodules.as_str().unwrap_or("recursive").to_owned(),
                 move |value, _, _| patch(&pick, json!({"worktreeSubmodules": value.as_ref()})),
@@ -771,24 +851,24 @@ impl SettingsView {
         let mut naming_row = self.server_choice(
             "worktree-branch-naming",
             "Worktree branch naming",
-            "Choose how new worktree branches are named from your first message.",
+            t("Choose how new worktree branches are named from your first message."),
             "branchNamingMode",
             vec![
-                choice("static", "Static prefix"),
-                choice("semantic", "Semantic prefix"),
-                choice("custom", "Custom instructions"),
+                choice("static", t("Static prefix")),
+                choice("semantic", t("Semantic prefix")),
+                choice("custom", t("Custom instructions")),
             ],
             cx,
         );
         if naming == json!("semantic") {
-            naming_row = naming_row.status("The model chooses a prefix that describes the work, such as feat/add-search, fix/login-timeout, or refactor/auth.");
+            naming_row = naming_row.status(t("The model chooses a prefix that describes the work, such as feat/add-search, fix/login-timeout, or refactor/auth."));
         }
         let mut branches = vec![naming_row.into_any_element()];
         if naming == json!("static") {
             branches.push(
-                kit::row("branch-prefix", "Branch prefix")
+                kit::row("branch-prefix", t("Branch prefix"))
                     .desc(
-                        "For example, t3 or t3/ produces t3/add-search. Leave empty for no prefix.",
+                        t("For example, t3 or t3/ produces t3/add-search. Leave empty for no prefix."),
                     )
                     .marker(self.marker("branch-prefix", "branchNamePrefix", &text, cx))
                     .control(kit::input_field(&self.branch_prefix, 232., false, cx))
@@ -820,11 +900,10 @@ impl SettingsView {
                         .text_center()
                         .tw_sm()
                         .text_color(theme.foreground)
-                        .child(if days == 1 {
-                            "1 day".to_owned()
-                        } else {
-                            format!("{days} days")
-                        }),
+                        .child(t_with(
+                            "{count, plural, one {{count} day} other {{count} days}}",
+                            &[("count", &crate::i18n::number(days))],
+                        )),
                 )
                 .child(step(
                     "inactive-days-more",
@@ -832,8 +911,8 @@ impl SettingsView {
                     (days + 1).min(3650),
                 ))
         });
-        let inactive = kit::row("storage-worktree-after-days", "Delete inactive worktrees")
-            .desc("Remove worktrees after their threads have been inactive for this many days. Branches and thread history are kept.")
+        let inactive = kit::row("storage-worktree-after-days", t("Delete inactive worktrees"))
+            .desc(t("Remove worktrees after their threads have been inactive for this many days. Branches and thread history are kept."))
             .reset(!after_days.is_null(), move |_, _| {
                 patch(&reset, json!({"storageCleanup": {"worktreeAfterDays": null}}))
             })
@@ -841,7 +920,7 @@ impl SettingsView {
                 h_flex()
                     .gap_2()
                     .when(days_stepper.is_none(), |d| {
-                        d.child(div().tw_sm().text_color(theme.muted_foreground).child("Off"))
+                        d.child(div().tw_sm().text_color(theme.muted_foreground).child(t("Off")))
                     })
                     .children(days_stepper)
                     .child(kit::switch(
@@ -866,9 +945,9 @@ impl SettingsView {
         let (reset, pick) = (self.stores.clone(), self.stores.clone());
         let keep = kit::row(
             "storage-worktree-keep-when",
-            "Keep worktrees with local changes",
+            t("Keep worktrees with local changes"),
         )
-        .desc(keep_description)
+        .desc(t(keep_description))
         .reset(
             keep_when != cleanup_default("worktreeKeepWhen"),
             move |_, _| {
@@ -881,9 +960,9 @@ impl SettingsView {
         .select(kit::select(
             "storage-worktree-keep-when",
             vec![
-                choice("any-local-files", "Any local files"),
-                choice("uncommitted-changes", "Uncommitted changes"),
-                choice("tracked-changes", "Edited tracked files"),
+                choice("any-local-files", t("Any local files")),
+                choice("uncommitted-changes", t("Uncommitted changes")),
+                choice("tracked-changes", t("Edited tracked files")),
             ],
             keep_when
                 .as_str()
@@ -909,19 +988,19 @@ impl SettingsView {
             keep,
         ];
         vec![
-            kit::section("Creation")
+            kit::section(t_ctx("Creation", "settings section about creating worktrees"))
                 .child(location)
                 .child(self.server_toggle(
                     "start-from-origin",
                     "Start from remote",
-                    "Uses the latest commit of the base branch’s tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing.",
+                    t("Uses the latest commit of the base branch’s tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing."),
                     "newWorktreesStartFromOrigin",
                     cx,
                 ))
                 .child(self.fold("worktree-creation", vec![submodule_row], cx))
                 .into_any_element(),
-            kit::section("Branches").children(branches).into_any_element(),
-            kit::section("Cleanup")
+            kit::section(t("Branches")).children(branches).into_any_element(),
+            kit::section(t("Cleanup"))
                 .child(self.cleanup_toggle(
                     "storage-worktree-on-delete",
                     "Delete worktrees with deleted threads",

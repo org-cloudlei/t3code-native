@@ -2,6 +2,7 @@
 //! open, and the small parts they share: `xs` buttons, a server switch with its default,
 //! `FoldedSettingsSection`, and `EnvironmentMachineIcon`.
 
+use crate::i18n::{t, t_ctx};
 use super::SettingsView;
 use super::access::AccessState;
 use super::kit::{self, Layer, Row};
@@ -257,7 +258,7 @@ impl SettingsView {
             .and_then(Value::as_bool)
             .unwrap_or(default);
         let (reset, toggle) = (self.stores.clone(), self.stores.clone());
-        kit::row(id, title)
+        kit::row(id, t(title))
             .desc(description)
             .marker(self.default_marker(id, value != default, on_off(value), on_off(default), cx))
             .reset(value != default, move |_, _| {
@@ -291,13 +292,13 @@ impl SettingsView {
             self.environment_label(cx).into(),
             vec![
                 Layer {
-                    label: "Environment".into(),
-                    value: if set { value.into() } else { "Inherits".into() },
+                    label: t("Environment").into(),
+                    value: if set { value.into() } else { t("Inherits").into() },
                     effective: set,
                     set,
                 },
                 Layer {
-                    label: "Default".into(),
+                    label: t_ctx("Default", "built-in default value").into(),
                     value: default.into(),
                     effective: !set,
                     set: true,
@@ -308,8 +309,8 @@ impl SettingsView {
     }
 }
 
-fn on_off(value: bool) -> &'static str {
-    if value { "On" } else { "Off" }
+fn on_off(value: bool) -> String {
+    t_ctx(if value { "On" } else { "Off" }, "setting value")
 }
 
 /// `Button size="xs"`: 24px tall, 7px across, 12px text, in one of the dialog variants.
@@ -385,7 +386,7 @@ pub(super) fn info_button(id: impl Into<ElementId>, tooltip: &'static str, cx: &
         .rounded(px(4.))
         .text_color(theme.muted_foreground)
         .hover(move |s| s.bg(accent).text_color(foreground))
-        .tooltip(crate::ui::widgets::tip(tooltip))
+        .tooltip(crate::ui::widgets::tip(t(tooltip)))
         .child(lucide(Lucide::Info).size(px(14.)))
         .into_any_element()
 }
@@ -464,7 +465,7 @@ pub(super) fn folded(
                         .tw_sm()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.foreground)
-                        .child(folded.title),
+                        .child(t(folded.title)),
                 )
                 .children(folded.summary.filter(|s| !s.is_empty()).map(|summary| {
                     div()

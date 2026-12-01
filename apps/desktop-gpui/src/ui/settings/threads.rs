@@ -2,6 +2,8 @@
 //! (`SnoozePresetsSettings.tsx`, `ThreadTitleInstructionsSettings.tsx`). Both keep drafts of
 //! their own, so they are views of their own.
 
+use crate::i18n::{t, t_ctx, t_with};
+use crate::ui::settings::kit::jsx;
 use super::kit::{self, choice};
 use super::maintenance::number_field;
 use crate::model::snooze::{self, Day, MAX_MINUTES, MAX_PRESETS, Setting};
@@ -87,16 +89,12 @@ impl Unit {
     }
 
     fn label(self, amount: i64) -> String {
-        let base = match self {
-            Unit::Minutes => "minute",
-            Unit::Hours => "hour",
-            Unit::Days => "day",
+        let source = match self {
+            Unit::Minutes => "{count, plural, one {minute} other {minutes}}",
+            Unit::Hours => "{count, plural, one {hour} other {hours}}",
+            Unit::Days => "{count, plural, one {day} other {days}}",
         };
-        if amount == 1 {
-            base.into()
-        } else {
-            format!("{base}s")
-        }
+        t_with(source, &[("count", &amount.to_string())])
     }
 
     /// `splitMinutes`.
@@ -386,23 +384,24 @@ impl Render for SnoozeRow {
         let now = chrono::Local::now();
         let mut seen_ids = Vec::new();
         let mut seen_wakes = Vec::new();
-        let when_choices: Vec<kit::Choice> = std::iter::once(choice("after", "In"))
-            .chain(Day::ALL.iter().map(|day| choice(day.id(), day.label())))
-            .collect();
+        let when_choices: Vec<kit::Choice> =
+            std::iter::once(choice("after", t_ctx("In", "snooze for a duration, as in: In 2 hours")))
+                .chain(Day::ALL.iter().map(|day| choice(day.id(), t(day.label()))))
+                .collect();
         let rows: Vec<AnyElement> = self
             .presets
             .iter()
             .enumerate()
             .map(|(index, preset)| {
                 let preview: AnyElement = match snooze::resolve(*preset, now) {
-                    None => div().truncate().child("Passed for today").into_any_element(),
+                    None => div().truncate().child(t("Passed for today")).into_any_element(),
                     Some(resolved) if seen_ids.contains(&preset.id()) => {
                         let _ = resolved;
-                        div().truncate().child("Duplicate of an option above").into_any_element()
+                        div().truncate().child(t("Duplicate of an option above")).into_any_element()
                     }
                     Some(resolved) if seen_wakes.contains(&resolved.until) => div()
                         .truncate()
-                        .child("Same time as an option above")
+                        .child(t("Same time as an option above"))
                         .into_any_element(),
                     Some(resolved) => {
                         seen_ids.push(preset.id());
@@ -473,7 +472,10 @@ impl Render for SnoozeRow {
                     }
                     Setting::At { .. } => h_flex()
                         .gap_2()
-                        .child(div().tw_xs().text_color(theme.muted_foreground).child("at"))
+                        .child(div().tw_xs().text_color(theme.muted_foreground).child(t_ctx(
+                            "at",
+                            "before a time of day, as in: Monday at 09:00",
+                        )))
                         .child(
                             div()
                                 .w(px(128.))
@@ -520,9 +522,9 @@ impl Render for SnoozeRow {
                                     16.,
                                     cx,
                                 )
-                                .tooltip(crate::ui::widgets::tip(format!(
-                                    "Remove snooze option {}",
-                                    index + 1
+                                .tooltip(crate::ui::widgets::tip(t_with(
+                                    "Remove snooze option {number}",
+                                    &[("number", &crate::i18n::number(index + 1))],
                                 )))
                                 .on_click(move |_, _, cx| {
                                     let _ = remove_view.update(cx, |this, cx| this.remove(index, cx));
@@ -550,14 +552,14 @@ impl Render for SnoozeRow {
             })
             .collect();
         let at_max = self.presets.len() >= MAX_PRESETS;
-        let add = kit::ghost_button("snooze-add", Some(Lucide::Plus), 14., "Add option", cx)
+        let add = kit::ghost_button("snooze-add", Some(Lucide::Plus), 14., jsx("Add option"), cx)
             .h(px(28.))
             .when(at_max, |b| b.opacity(0.64))
             .on_click(cx.listener(|this, _, window, cx| this.add(window, cx)));
         let changed = !same_presets(&self.presets, &snooze::default_settings());
         let reset = cx.entity().downgrade();
-        kit::row("snooze-options", "Snooze options")
-            .desc("Choices in every snooze menu, listed soonest first. Weekdays mean the next one after today.")
+        kit::row("snooze-options", t("Snooze options"))
+            .desc(t("Choices in every snooze menu, listed soonest first. Weekdays mean the next one after today."))
             .reset(changed, move |window, cx| {
                 let _ = reset.update(cx, |this, cx| this.reset(window, cx));
             })
@@ -569,9 +571,9 @@ impl Render for SnoozeRow {
                     .children(rows)
                     .child(div().tw_xs().text_color(theme.muted_foreground).child(
                         if menu_order.is_empty() {
-                            "Menus offer only Custom…".to_owned()
+                            t("Menus offer only Custom…")
                         } else {
-                            format!("Menu now: {}", menu_order.join(" · "))
+                            t_with("Menu now: {options}", &[("options", &menu_order.join(" · "))])
                         },
                     ))
                     .child(
@@ -583,7 +585,11 @@ impl Render for SnoozeRow {
                                         .pl_2()
                                         .tw_xs()
                                         .text_color(theme.muted_foreground)
-                                        .child(format!("Up to {MAX_PRESETS} options")),
+                                        .child(crate::i18n::t_text(
+                                            "Up to {1} options",
+                                            &[&MAX_PRESETS.to_string()],
+                                            None,
+                                        )),
                                 )
                             }),
                     ),
@@ -595,6 +601,8 @@ pub struct TitleRow {
     stores: Stores,
     input: Entity<TextareaState>,
     edited: bool,
+    /// The locale the placeholder is in.
+    locale: &'static str,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -647,13 +655,19 @@ impl TitleRow {
             stores,
             input,
             edited: false,
+            locale: "en",
             _subscriptions: subscriptions,
         }
     }
 }
 
 impl Render for TitleRow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.locale != crate::i18n::locale() {
+            self.locale = crate::i18n::locale();
+            let placeholder = t("Keep titles to a few words. Lead with the main subject.");
+            self.input.update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
+        }
         let theme = cx.theme().clone();
         let saved = saved_title(&self.stores, cx);
         let reset = self.stores.clone();
@@ -666,8 +680,8 @@ impl Render for TitleRow {
             // `px-[11px] py-[5px]`, less the 4px and 2px the xsmall editor keeps.
             .px(px(7.))
             .py(px(3.));
-        kit::row("thread-title-instructions", "Thread title instructions")
-            .desc("Appended to the prompt for new and regenerated thread titles.")
+        kit::row("thread-title-instructions", t("Thread title instructions"))
+            .desc(t("Appended to the prompt for new and regenerated thread titles."))
             .reset(!saved.is_empty(), move |_, _| {
                 super::patch(&reset, json!({"threadTitleInstructions": ""}))
             })

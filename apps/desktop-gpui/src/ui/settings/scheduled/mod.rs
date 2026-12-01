@@ -5,6 +5,8 @@ mod deliveries;
 mod editor;
 pub mod logic;
 
+use crate::i18n::{t, t_ctx, t_with};
+use crate::ui::settings::kit::jsx;
 use super::SettingsView;
 use super::kit;
 use super::panes::PaneDialog;
@@ -125,7 +127,7 @@ impl SettingsView {
                 this.tasks.busy.remove(&id);
                 if let Err(error) = result {
                     this.stores.show_toast(
-                        Toast::error("Could not update scheduled task")
+                        Toast::error(t("Could not update scheduled task"))
                             .error_description(crate::model::vcs::error_message(&error)),
                         cx,
                     );
@@ -139,8 +141,8 @@ impl SettingsView {
     fn confirm_delete(&mut self, id: String, title: String, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.entity().downgrade();
         self.panes.dialog = Some(PaneDialog::Confirm(dialog::Confirm {
-            title: format!("Delete \"{title}\"?").into(),
-            description: Some("This cannot be undone.".into()),
+            title: t_with("Delete \"{title}\"?", &[("title", &title)]).into(),
+            description: Some(t("This cannot be undone.").into()),
             destructive: true,
             on_confirm: Rc::new(move |_, cx| {
                 let id = id.clone();
@@ -167,7 +169,7 @@ impl SettingsView {
         let connected = self.stores.shell.read(cx).connection == Connection::Connected;
         let label = self.environment_label(cx);
         let empty = |title: &'static str, description: Option<String>| {
-            kit::row(SharedString::from(format!("scheduled-tasks-{title}")), title)
+            kit::row(SharedString::from(format!("scheduled-tasks-{title}")), t(title))
                 .when_some(description, |row, d| row.desc(d))
                 .into_any_element()
         };
@@ -178,7 +180,7 @@ impl SettingsView {
         match (connected, state.as_ref().and_then(|s| str_field(s, "error")), tasks) {
             (false, _, _) => rows.push(empty(
                 "Environment disconnected",
-                Some(format!("Reconnect {label} to view its scheduled tasks.")),
+                Some(t_with("Reconnect {label} to view its scheduled tasks.", &[("label", &label)])),
             )),
             (_, Some(error), _) => {
                 rows.push(empty("Could not load scheduled tasks", Some(error.to_owned())))
@@ -188,13 +190,13 @@ impl SettingsView {
                 if link_missing {
                     rows.push(empty(
                         "Task unavailable",
-                        Some("This task was deleted or belongs to a different project. Check your project filter.".into()),
+                        Some(t("This task was deleted or belongs to a different project. Check your project filter.")),
                     ));
                 }
                 if tasks.is_empty() {
                     rows.push(empty(
                         "No scheduled tasks",
-                        Some("No tasks match this environment and project selection.".into()),
+                        Some(t("No tasks match this environment and project selection.")),
                     ));
                 }
                 let time_zone = state.as_ref().and_then(|s| str_field(s, "timeZone")).map(str::to_owned);
@@ -208,7 +210,7 @@ impl SettingsView {
             crate::environment::machine_kind(config.raw.get("environment"), Some(&config.settings))
         };
         let can_create = connected;
-        let new_task = kit::ghost_button("new-task", Some(Lucide::Plus), 12., "New task", cx)
+        let new_task = kit::ghost_button("new-task", Some(Lucide::Plus), 12., t("New task"), cx)
             .map(|b| {
                 if can_create {
                     b.on_click(cx.listener(|this, _, window, cx| this.open_task_editor(None, window, cx)))
@@ -217,7 +219,7 @@ impl SettingsView {
                 }
             });
         vec![
-            kit::section("Scheduled tasks")
+            kit::section(t("Scheduled tasks"))
                 .plain()
                 .header_action(new_task)
                 .child(
@@ -251,18 +253,26 @@ impl SettingsView {
         let phase = if let Some(reason) = str_field(task, "blockedByPolicy") {
             reason.to_owned()
         } else if !enabled {
-            "Paused".into()
+            t("Paused")
         } else if webhook {
-            "Listening".into()
+            t("Listening")
         } else if next_run.is_some() {
-            format!("Next run {}", logic::relative_label(next_run, jiff::Timestamp::now()))
+            let relative = logic::relative_label(next_run, jiff::Timestamp::now());
+            let mut text = String::new();
+            for part in crate::i18n::t_parts("Next run <ScheduledRelativeLabel/>") {
+                match part {
+                    crate::i18n::Rich::Text(piece) => text.push_str(&piece),
+                    _ => text.push_str(&relative),
+                }
+            }
+            text
         } else {
-            "Not scheduled".into()
+            t("Not scheduled")
         };
         let badge = match str_field(task, "lastRunStatus") {
-            Some("running") => Some(("Running", Tone::Info)),
-            Some("succeeded") => Some(("Succeeded", Tone::Success)),
-            Some("failed") => Some(("Failed", Tone::Error)),
+            Some("running") => Some((t_ctx("Running", "scheduled task run status"), Tone::Info)),
+            Some("succeeded") => Some((t("Succeeded"), Tone::Success)),
+            Some("failed") => Some((t_ctx("Failed", "scheduled task run status"), Tone::Error)),
             _ => None,
         };
         let thread_link = str_field(task, "threadId")
@@ -276,7 +286,7 @@ impl SettingsView {
                     .thread(thread_id)
                     .map(|t| t.title.trim().to_owned())
                     .filter(|t| !t.is_empty())
-                    .unwrap_or_else(|| "Open thread".into());
+                    .unwrap_or_else(|| t("Open thread"));
                 let (stores, thread_id) = (self.stores.clone(), thread_id.to_owned());
                 let foreground = theme.foreground;
                 div()
@@ -343,7 +353,7 @@ impl SettingsView {
             16.,
             cx,
         )
-        .tooltip(tip(format!("Actions for {title}")));
+        .tooltip(tip(t_with("Actions for {title}", &[("title", title)])));
         if busy {
             return div().opacity(0.64).child(trigger).into_any_element();
         }
@@ -359,7 +369,7 @@ impl SettingsView {
                 let theme = cx.theme().clone();
                 let item = |key: &'static str,
                             glyph: Icon,
-                            label: &'static str,
+                            label: String,
                             run: MenuAction| {
                     let (view, popover) = (view.clone(), popover.clone());
                     popup::item(key, cx)
@@ -375,7 +385,7 @@ impl SettingsView {
                 let edit = item(
                     "edit-task",
                     lucide(Lucide::Pencil),
-                    "Edit",
+                    jsx("Edit"),
                     Rc::new(move |this, window, cx| this.open_task_editor(Some(edit_task.clone()), window, cx)),
                 );
                 let second = if webhook {
@@ -383,7 +393,7 @@ impl SettingsView {
                     item(
                         "task-deliveries",
                         lucide(Lucide::Inbox),
-                        "Deliveries",
+                        jsx("Deliveries"),
                         Rc::new(move |this, window, cx| this.open_deliveries(&task, window, cx)),
                     )
                 } else {
@@ -391,7 +401,7 @@ impl SettingsView {
                     item(
                         "run-now",
                         lucide(Lucide::Play),
-                        "Run now",
+                        jsx("Run now"),
                         Rc::new(move |this, _, cx| {
                             this.task_action(id.clone(), "scheduledTasks.runNow", json!({"id": id}), cx)
                         }),
@@ -401,7 +411,7 @@ impl SettingsView {
                 let delete = item(
                     "delete-task",
                     super::providers::layout::trash_2(),
-                    "Delete",
+                    kit::jsx_ctx("Delete", "verb, delete the scheduled task"),
                     Rc::new(move |this, window, cx| this.confirm_delete(id.clone(), title.clone(), window, cx)),
                 );
                 popup::menu(cx)

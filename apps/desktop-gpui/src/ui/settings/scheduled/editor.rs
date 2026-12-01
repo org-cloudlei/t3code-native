@@ -5,6 +5,8 @@
 use super::logic::{
     self, Draft, FilterDraft, FilterOp, ScheduleMode, ThreadMode, WorkspaceMode,
 };
+use crate::i18n::{t, t_ctx, t_with};
+use crate::ui::settings::kit::jsx;
 use crate::model::str_field;
 use crate::model::toast::Toast;
 use crate::model::vcs::{EnvMode, VcsRef, trigger_label};
@@ -124,13 +126,13 @@ impl TaskEditor {
                     .default_value(value)
             })
         };
-        let title = text(&draft.title, "e.g. Check for Sentry issues", window, cx);
+        let title = text(&draft.title, &t("e.g. Check for Sentry issues"), window, cx);
         let prompt = {
             let value = draft.prompt.clone();
             cx.new(|cx| {
                 TextareaState::new(window, cx)
                     .auto_grow(3, 12)
-                    .placeholder("What should the agent do each time this runs?")
+                    .placeholder(t("What should the agent do each time this runs?"))
                     .default_value(value)
             })
         };
@@ -162,12 +164,12 @@ impl TaskEditor {
         let run_date = civil_run_at.and_then(|at| {
             NaiveDate::from_ymd_opt(at.year() as i32, at.month() as u32, at.day() as u32)
         });
-        let max_age = text(&draft.max_delivery_age_minutes, "Run every request", window, cx);
+        let max_age = text(&draft.max_delivery_age_minutes, &t("Run every request"), window, cx);
         let replay_key = text(&draft.replay_key, "{{headers.delivery-id}}", window, cx);
         let coalesce_key = text(&draft.coalesce_key, "{{body.id}}", window, cx);
         let coalesce_window = text(&draft.coalesce_window_seconds, "120", window, cx);
         let signature_header = text(&draft.signature_header, "", window, cx);
-        let signature_prefix = text(&draft.signature_prefix, "None", window, cx);
+        let signature_prefix = text(&draft.signature_prefix, &t("None"), window, cx);
         let has_secret = task
             .as_ref()
             .and_then(|t| t.pointer("/webhook/hasSecret"))
@@ -176,10 +178,10 @@ impl TaskEditor {
         let signature_secret = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder(if has_secret { "Unchanged" } else { "Shared secret" })
+                .placeholder(if has_secret { t("Unchanged") } else { t("Shared secret") })
         });
-        let thread_query = text("", "Search all threads...", window, cx);
-        let branch_query = text("", "Search refs...", window, cx);
+        let thread_query = text("", &t("Search all threads..."), window, cx);
+        let branch_query = text("", &t("Search refs..."), window, cx);
         let mut subscriptions = vec![
             cx.subscribe(&interval, |_, _, event: &InputEvent, cx| {
                 if let InputEvent::Change = event {
@@ -443,7 +445,7 @@ impl TaskEditor {
                 let refs = match result {
                     Ok(Ok(value)) => Ok(refs_of(&value)),
                     Ok(Err(error)) => Err(crate::model::vcs::error_message(&error)),
-                    Err(_) => Err("Failed to load refs.".into()),
+                    Err(_) => Err(t("Failed to load refs.")),
                 };
                 this.refs = Some((cwd, query, refs));
                 cx.notify();
@@ -484,7 +486,7 @@ impl TaskEditor {
                 .pointer("/managedPolicy/organization")
                 .and_then(Value::as_str)
                 .unwrap_or("Your organization");
-            format!("{organization}'s policy does not allow webhook tasks.")
+            t_with("{organization}'s policy does not allow webhook tasks.", &[("organization", organization)])
         })
     }
 
@@ -538,13 +540,13 @@ impl TaskEditor {
         let Some(selection) = selection.filter(|_| {
             !draft.title.trim().is_empty() && !draft.prompt.trim().is_empty() && !project_id.is_empty()
         }) else {
-            self.report("Scheduled task is incomplete", "Add a title, prompt, project, and model.", cx);
+            self.report(t("Scheduled task is incomplete"), t("Add a title, prompt, project, and model."), cx);
             return;
         };
         if draft.schedule_mode == ScheduleMode::Webhook
             && let Err(error) = logic::parse_filters(&draft.filters)
         {
-            self.report("Invalid filter", error, cx);
+            self.report(t("Invalid filter"), error, cx);
             return;
         }
         let Some(schedule) = logic::schedule_from_draft(&draft, &self.tz) else {
@@ -563,7 +565,7 @@ impl TaskEditor {
             && (str_field(&schedule["signature"], "header").unwrap_or_default().is_empty()
                 || (schedule["signature"].get("secret").is_none() && !stored_secret))
         {
-            self.report("Signing secret is required", "Enter the signature header and secret.", cx);
+            self.report(t("Signing secret is required"), t("Enter the signature header and secret."), cx);
             return;
         }
         if schedule["type"] == "interval"
@@ -571,13 +573,13 @@ impl TaskEditor {
                 .as_f64()
                 .is_none_or(|ms| ms.fract() != 0. || ms < logic::MIN_INTERVAL_MS as f64 || ms > 9.0e15)
         {
-            self.report("Invalid interval", "Enter an interval of at least one minute.", cx);
+            self.report(t("Invalid interval"), t("Enter an interval of at least one minute."), cx);
             return;
         }
         if schedule["type"] == "once" && !self.offers_once(cx) {
             self.report(
-                "Once is not available here",
-                "This environment runs an older T3 Code. Update it to schedule a one-time task, or pick another schedule.",
+                t("Once is not available here"),
+                t("This environment runs an older T3 Code. Update it to schedule a one-time task, or pick another schedule."),
                 cx,
             );
             return;
@@ -585,7 +587,7 @@ impl TaskEditor {
         if draft.workspace_mode == WorkspaceMode::ExistingWorktree
             && draft.existing_worktree_path.trim().is_empty()
         {
-            self.report("Checkout path is required", "Enter the path of the checkout to run in.", cx);
+            self.report(t("Checkout path is required"), t("Enter the path of the checkout to run in."), cx);
             return;
         }
         let workspace = match draft.workspace_mode {
@@ -638,7 +640,7 @@ impl TaskEditor {
         cx.notify();
         let reply = self.stores.client.call_with_reply("scheduledTasks.upsert", input);
         cx.spawn(async move |this, cx| {
-            let result = reply.recv().await.unwrap_or_else(|_| Err("Not connected".into()));
+            let result = reply.recv().await.unwrap_or_else(|_| Err(t("Not connected")));
             let _ = this.update(cx, |this, cx| {
                 this.saving = false;
                 match result {
@@ -646,7 +648,7 @@ impl TaskEditor {
                     Err(error) => {
                         this.submitted = false;
                         this.report(
-                            "Could not save scheduled task",
+                            t("Could not save scheduled task"),
                             crate::model::vcs::error_message(&error),
                             cx,
                         );
@@ -711,8 +713,8 @@ impl TaskEditor {
     fn rotate(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.entity().downgrade();
         self.confirm = Some(dialog::Confirm {
-            title: "Rotate this webhook URL?".into(),
-            description: Some("The current URL stops working.".into()),
+            title: t("Rotate this webhook URL?").into(),
+            description: Some(t("The current URL stops working.").into()),
             destructive: true,
             on_confirm: Rc::new(move |_, cx| {
                 let _ = view.update(cx, |this, cx| this.rotate_now(id.clone(), cx));
@@ -730,12 +732,12 @@ impl TaskEditor {
             .client
             .call_with_reply("scheduledTasks.rotateWebhookToken", json!({"id": id}));
         cx.spawn(async move |this, cx| {
-            let result = reply.recv().await.unwrap_or_else(|_| Err("Not connected".into()));
+            let result = reply.recv().await.unwrap_or_else(|_| Err(t("Not connected")));
             let _ = this.update(cx, |this, cx| {
                 this.rotating = false;
                 if let Err(error) = result {
                     this.report(
-                        "Could not rotate webhook URL",
+                        t("Could not rotate webhook URL"),
                         crate::model::vcs::error_message(&error),
                         cx,
                     );
@@ -782,9 +784,9 @@ impl TaskEditor {
                 .thread(id)
                 .map(|t| t.title.trim().to_owned())
                 .filter(|t| !t.is_empty())
-                .unwrap_or_else(|| format!("Thread {id}")),
-            None if draft.thread_mode == ThreadMode::NewThread => "New thread each run".into(),
-            None => "Started by the first run".into(),
+                .unwrap_or_else(|| t_with("Thread {id}", &[("id", id)])),
+            None if draft.thread_mode == ThreadMode::NewThread => t("New thread each run"),
+            None => t("Started by the first run"),
         };
         let modes = self.offers_thread_modes(cx);
         let view = cx.entity().downgrade();
@@ -794,7 +796,7 @@ impl TaskEditor {
                 "scheduled-task-destination",
                 ThreadMode::ALL
                     .iter()
-                    .map(|m| (SharedString::from(m.as_str()), SharedString::from(m.label())))
+                    .map(|m| (SharedString::from(m.as_str()), SharedString::from(t(m.label()))))
                     .collect(),
                 draft.thread_mode.as_str(),
                 enabled,
@@ -830,20 +832,20 @@ impl TaskEditor {
         threads.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         let mut items: Vec<(String, String)> = Vec::new();
         if query.is_empty() {
-            items.push((NEW_THREAD.into(), "New thread each run".into()));
+            items.push((NEW_THREAD.into(), t("New thread each run")));
         }
         if let Some(id) = &bound
             && current_label.to_lowercase().contains(&query)
         {
             items.push((id.clone(), current_label.clone()));
         }
-        items.extend(threads.iter().map(|t| {
+        items.extend(threads.iter().map(|thread| {
             (
-                t.id.clone(),
-                if t.title.is_empty() {
-                    "Untitled thread".into()
+                thread.id.clone(),
+                if thread.title.is_empty() {
+                    t("Untitled thread")
                 } else {
-                    t.title.clone()
+                    thread.title.clone()
                 },
             )
         }));
@@ -898,7 +900,7 @@ impl TaskEditor {
                             .text_center()
                             .tw_sm()
                             .text_color(theme.muted_foreground)
-                            .child("No threads found.")
+                            .child(jsx("No threads found."))
                             .into_any_element()]
                     } else {
                         items
@@ -961,14 +963,14 @@ impl TaskEditor {
                 .into_any_element()
         });
         let detail = match (draft.thread_mode, &bound) {
-            (ThreadMode::NewThread, _) => "Each run starts a new thread with the workspace and model below.",
-            (ThreadMode::Continue, None) => "The first run starts a thread with the workspace and model below. Later runs continue that conversation.",
-            (ThreadMode::FreshSession, None) => "The first run starts a thread with the workspace and model below. Later runs post there, each in a fresh session without earlier runs' context.",
-            (ThreadMode::Continue, Some(_)) => "Each run continues this conversation, in its workspace and with its current model.",
-            (ThreadMode::FreshSession, Some(_)) => "Each run starts a fresh session in this thread, without earlier runs' context.",
+            (ThreadMode::NewThread, _) => t("Each run starts a new thread with the workspace and model below."),
+            (ThreadMode::Continue, None) => t("The first run starts a thread with the workspace and model below. Later runs continue that conversation."),
+            (ThreadMode::FreshSession, None) => t("The first run starts a thread with the workspace and model below. Later runs post there, each in a fresh session without earlier runs' context."),
+            (ThreadMode::Continue, Some(_)) => t("Each run continues this conversation, in its workspace and with its current model."),
+            (ThreadMode::FreshSession, Some(_)) => t("Each run starts a fresh session in this thread, without earlier runs' context."),
         };
         form::field(
-            "Destination",
+            t("Destination"),
             None,
             v_flex()
                 .gap_1p5()
@@ -979,7 +981,7 @@ impl TaskEditor {
                         .gap_1()
                         .child(form::muted(detail, cx))
                         .when(draft.thread_mode != ThreadMode::NewThread, |d| {
-                            d.child(form::muted("Deleting the thread also deletes this task.", cx))
+                            d.child(form::muted(jsx("Deleting the thread also deletes this task."), cx))
                         }),
                 ),
             cx,
@@ -1031,7 +1033,7 @@ impl TaskEditor {
         let status = match &self.refs {
             Some((at, _, Err(error))) if Some(at) == cwd.as_ref() => Some(error.clone()),
             Some((at, _, _)) if Some(at) == cwd.as_ref() => None,
-            _ => Some("Loading refs...".into()),
+            _ => Some(t("Loading refs...")),
         };
         let view = cx.entity().downgrade();
         let search = self.branch_query.clone();
@@ -1114,7 +1116,7 @@ impl TaskEditor {
                             .tw_xs()
                             .cursor_pointer()
                             .tooltip(tip(
-                                "Uses the latest commit of the base branch’s tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing.",
+                                t("Uses the latest commit of the base branch’s tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing."),
                             ))
                             .child(
                                 h_flex()
@@ -1123,7 +1125,7 @@ impl TaskEditor {
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.muted_foreground)
                                     .child(lucide(Lucide::RefreshCw).size_3().flex_none())
-                                    .child(div().truncate().child("Start from remote")),
+                                    .child(div().truncate().child(t("Start from remote"))),
                             )
                             .child(kit::switch("scheduled-task-origin-switch", origin, true, {
                                 let view = toggle_view.clone();
@@ -1153,7 +1155,7 @@ impl TaskEditor {
                     kit::outline_button(
                         "webhook-copy",
                         Some(Lucide::Copy),
-                        if self.copied { "Copied" } else { "Copy" },
+                        if self.copied { t("Copied") } else { t("Copy") },
                         copyable,
                         cx,
                     )
@@ -1170,7 +1172,7 @@ impl TaskEditor {
                 let rotate = {
                     let view = view.clone();
                     let enabled = !self.rotating;
-                    kit::outline_button("webhook-rotate", None, "Rotate", enabled, cx).when(enabled, |b| {
+                    kit::outline_button("webhook-rotate", None, jsx("Rotate"), enabled, cx).when(enabled, |b| {
                         b.on_click(move |_, window, cx| {
                             let _ = view.update(cx, |this, cx| this.rotate(id.clone(), window, cx));
                         })
@@ -1185,10 +1187,10 @@ impl TaskEditor {
                             .child(copy)
                             .child(rotate),
                     )
-                    .children(note.map(|note| form::note(note, cx)))
+                    .children(note.map(|note| form::note(t(note), cx)))
                     .into_any_element()
             }
-            _ => form::muted("The URL appears after you save.", cx).into_any_element(),
+            _ => form::muted(jsx("The URL appears after you save."), cx).into_any_element(),
         };
         let filters = self.filters.iter().enumerate().map(|(index, row)| {
             let number = index + 1;
@@ -1199,7 +1201,7 @@ impl TaskEditor {
                     crate::ui::settings::providers::layout::trash_2(),
                     cx,
                 )
-                .tooltip(tip(format!("Remove filter {number}")))
+                .tooltip(tip(t_with("Remove filter {number}", &[("number", &number.to_string())])))
                 .on_click(move |_, _, cx| {
                     let _ = view.update(cx, |this, cx| {
                         this.filters.retain(|row| row.id != id);
@@ -1213,7 +1215,7 @@ impl TaskEditor {
                     SharedString::from(format!("filter-op-{id}")),
                     FilterOp::ALL
                         .iter()
-                        .map(|op| (SharedString::from(op.as_str()), SharedString::from(op.label())))
+                        .map(|op| (SharedString::from(op.as_str()), SharedString::from(t(op.label()))))
                         .collect(),
                     row.op.as_str(),
                     true,
@@ -1253,7 +1255,7 @@ impl TaskEditor {
         let add_filter = {
             let view = view.clone();
             let enabled = self.filters.len() < logic::MAX_FILTERS;
-            kit::outline_button("add-filter", Some(Lucide::Plus), "Add filter", enabled, cx).when(
+            kit::outline_button("add-filter", Some(Lucide::Plus), jsx("Add filter"), enabled, cx).when(
                 enabled,
                 |b| {
                     b.on_click(move |_, window, cx| {
@@ -1304,12 +1306,21 @@ impl TaskEditor {
             .gap_4()
             .child(url_field)
             .child(form::note(
-                "Each request runs the prompt. Use {{body.path}}, {{headers.name}}, {{query.name}}, {{body}} or {{request}} in the prompt; only what it names reaches the agent.",
+                t_with(
+                    "Each request runs the prompt. Use {bodyPath}, {headerName}, {queryName}, {body} or {request} in the prompt; only what it names reaches the agent.",
+                    &[
+                        ("bodyPath", "{{body.path}}"),
+                        ("headerName", "{{headers.name}}"),
+                        ("queryName", "{{query.name}}"),
+                        ("body", "{{body}}"),
+                        ("request", "{{request}}"),
+                    ],
+                ),
                 cx,
             ))
             .child(form::field(
-                "Skip requests older than",
-                Some("minutes, optional"),
+                t("Skip requests older than"),
+                Some(&t("minutes, optional")),
                 form::input(&self.max_age, cx),
                 cx,
             ))
@@ -1324,9 +1335,9 @@ impl TaskEditor {
                                 v_flex()
                                     .min_w_0()
                                     .gap_1()
-                                    .child(form::label("Filters", None, cx))
+                                    .child(form::label(jsx("Filters"), None, cx))
                                     .child(form::muted(
-                                        "Run only when every filter matches. Other requests are logged as filtered. Separate “is one of” values with commas; a value can't contain a comma.",
+                                        jsx("Run only when every filter matches. Other requests are logged as filtered. Separate “is one of” values with commas; a value can't contain a comma."),
                                         cx,
                                     )),
                             )
@@ -1335,31 +1346,31 @@ impl TaskEditor {
                     .children(filters),
             )
             .child(form::field(
-                "Duplicate request key",
-                Some("template, optional"),
+                t("Duplicate request key"),
+                Some(&t("template, optional")),
                 form::input(&self.replay_key, cx),
                 cx,
             ))
-            .child(form::note("Requests with the same key run only once within 7 days.", cx))
+            .child(form::note(jsx("Requests with the same key run only once within 7 days."), cx))
             .child(form::field(
-                "Coalesce key",
-                Some("template, optional"),
+                t("Coalesce key"),
+                Some(&t("template, optional")),
                 form::input(&self.coalesce_key, cx),
                 cx,
             ))
             .child(form::field(
-                "Coalesce window",
-                Some("seconds, 10–3600"),
+                t("Coalesce window"),
+                Some(&t("seconds, 10–3600")),
                 form::input(&self.coalesce_window, cx),
                 cx,
             ))
             .child(form::note(
-                "Coalescing runs the latest payload once when the window from the first delivery closes. Empty keys run normally.",
+                jsx("Coalescing runs the latest payload once when the window from the first delivery closes. Empty keys run normally."),
                 cx,
             ))
             .child(form::switch_row(
-                "Require signature",
-                "Reject requests without a valid HMAC-SHA256 signature of the body.",
+                jsx("Require signature"),
+                jsx("Reject requests without a valid HMAC-SHA256 signature of the body."),
                 signature_switch,
                 cx,
             ))
@@ -1371,13 +1382,13 @@ impl TaskEditor {
                             h_flex()
                                 .gap_3()
                                 .child(div().flex_1().child(form::field(
-                                    "Header",
+                                    t("Header"),
                                     None,
                                     form::input(&self.signature_header, cx),
                                     cx,
                                 )))
                                 .child(div().flex_1().child(form::field(
-                                    "Prefix",
+                                    t("Prefix"),
                                     None,
                                     form::input(&self.signature_prefix, cx),
                                     cx,
@@ -1386,9 +1397,9 @@ impl TaskEditor {
                         .child(
                             h_flex()
                                 .gap_3()
-                                .child(div().flex_1().child(form::field("Encoding", None, encoding, cx)))
+                                .child(div().flex_1().child(form::field(t("Encoding"), None, encoding, cx)))
                                 .child(div().flex_1().child(form::field(
-                                    "Secret",
+                                    t("Secret"),
                                     None,
                                     form::input(&self.signature_secret, cx),
                                     cx,
@@ -1432,7 +1443,7 @@ impl TaskEditor {
                     });
                 })
         };
-        let weekday = |label: &'static str| {
+        let weekday = |label: String| {
             div()
                 .size(px(cell))
                 .flex()
@@ -1442,7 +1453,7 @@ impl TaskEditor {
                 .text_color(theme.muted_foreground)
                 .child(label)
         };
-        let mut grid = v_flex().child(h_flex().children(["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"].map(weekday)));
+        let mut grid = v_flex().child(h_flex().children((0..7).map(|day| weekday(weekday_short(day)))));
         for week in crate::model::snooze::calendar_weeks(month) {
             let mut row = h_flex();
             for day in week {
@@ -1563,7 +1574,7 @@ impl TaskEditor {
                     });
                 h_flex()
                     .gap_2()
-                    .child(form::label("Run on", None, cx))
+                    .child(form::label(t("Run on"), None, cx))
                     .child(
                         form::frame(cx)
                             .w(px(224.))
@@ -1600,7 +1611,6 @@ impl TaskEditor {
                     None,
                 );
                 const ORDER: [u8; 7] = [1, 2, 3, 4, 5, 6, 0];
-                const SHORT: [&str; 7] = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
                 let days = ORDER
                     .iter()
                     .map(|day| {
@@ -1619,7 +1629,7 @@ impl TaskEditor {
                             });
                         });
                         (
-                            SharedString::from(SHORT[day as usize]),
+                            SharedString::from(weekday_short(day)),
                             self.draft.weekdays.contains(&day),
                             toggle,
                         )
@@ -1631,7 +1641,7 @@ impl TaskEditor {
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(form::label("Run at", None, cx))
+                            .child(form::label(jsx("Run at"), None, cx))
                             .child(self.time_field("scheduled-task-time", &self.time, 128., cx))
                             .children(zone.map(|zone| form::note(zone, cx)))
                             .child(form::note("on", cx)),
@@ -1643,7 +1653,7 @@ impl TaskEditor {
                 let count = self.interval.read(cx).value().trim().parse::<f64>().unwrap_or(f64::NAN);
                 h_flex()
                     .gap_2()
-                    .child(form::label("Run every", None, cx))
+                    .child(form::label(jsx("Run every"), None, cx))
                     .child(div().w(px(96.)).flex_none().child(form::input(&self.interval, cx)))
                     .child(form::note(if count == 1. { "minute" } else { "minutes" }, cx))
                     .into_any_element()
@@ -1701,7 +1711,7 @@ impl Render for TaskEditor {
             let shown = selected_project
                 .as_ref()
                 .map(|(_, title)| div().child(title.clone()))
-                .unwrap_or_else(|| div().text_color(theme.muted_foreground).child("Select a project"));
+                .unwrap_or_else(|| div().text_color(theme.muted_foreground).child(t("Select a project")));
             form::select_with(
                 "scheduled-task-project",
                 shown,
@@ -1723,7 +1733,7 @@ impl Render for TaskEditor {
                 "scheduled-task-workspace",
                 [WorkspaceMode::Worktree, WorkspaceMode::Root, WorkspaceMode::ExistingWorktree]
                     .iter()
-                    .map(|m| (SharedString::from(m.as_str()), SharedString::from(m.label())))
+                    .map(|m| (SharedString::from(m.as_str()), SharedString::from(t(m.label()))))
                     .collect(),
                 self.draft.workspace_mode.as_str(),
                 enabled,
@@ -1777,7 +1787,7 @@ impl Render for TaskEditor {
         let denial = self.webhook_denial(cx);
         let offers_once = self.offers_once(cx);
         let mode = self.draft.schedule_mode;
-        let segment = |id: &'static str, label: &'static str, value: ScheduleMode, allowed: bool| {
+        let segment = |id: &'static str, label: String, value: ScheduleMode, allowed: bool| {
             let view = view.clone();
             form::segment(id, label, mode == value, allowed, cx)
                 .when(allowed && mode != value, |s| {
@@ -1787,14 +1797,14 @@ impl Render for TaskEditor {
                 })
                 .into_any_element()
         };
-        let mut segments = vec![segment("schedule-fixed", "At a time", ScheduleMode::Fixed, true)];
+        let mut segments = vec![segment("schedule-fixed", jsx("At a time"), ScheduleMode::Fixed, true)];
         if offers_once || mode == ScheduleMode::Once {
-            segments.push(segment("schedule-once", "Once", ScheduleMode::Once, true));
+            segments.push(segment("schedule-once", jsx("Once"), ScheduleMode::Once, true));
         }
-        segments.push(segment("schedule-interval", "Every interval", ScheduleMode::Interval, true));
+        segments.push(segment("schedule-interval", jsx("Every interval"), ScheduleMode::Interval, true));
         segments.push(segment(
             "schedule-webhook",
-            "On webhook",
+            t("On webhook"),
             ScheduleMode::Webhook,
             denial.is_none() || mode == ScheduleMode::Webhook,
         ));
@@ -1824,7 +1834,7 @@ impl Render for TaskEditor {
         let save = dialog::button_with(
             "scheduled-task-save",
             None,
-            if editing { "Save task" } else { "Create task" },
+            if editing { t("Save task") } else { t("Create task") },
             Variant::Primary,
             can_save,
             cx,
@@ -1834,50 +1844,50 @@ impl Render for TaskEditor {
         .when(can_save, |b| {
             b.on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
         });
-        let cancel = dialog::button_with("scheduled-task-cancel", None, "Cancel", Variant::Outline, !saving, cx)
+        let cancel = dialog::button_with("scheduled-task-cancel", None, t("Cancel"), Variant::Outline, !saving, cx)
             .h(px(28.))
             .px(px(9.))
             .when(!saving, |b| b.on_click(cx.listener(|this, _, _, cx| this.close(cx))));
         let fields = v_flex()
             .gap_5()
-            .when(!connected, |d| d.child(form::error("Reconnect this environment before saving.", cx)))
-            .child(form::field("Runs on", None, runs_on, cx))
+            .when(!connected, |d| d.child(form::error(jsx("Reconnect this environment before saving."), cx)))
+            .child(form::field(t("Runs on"), None, runs_on, cx))
             .children(tasks_error.map(|error| form::error(error, cx)))
             .when(missing, |d| {
                 d.child(
                     div()
                         .tw_xs()
                         .text_color(theme.danger)
-                        .child("This scheduled task no longer exists."),
+                        .child(jsx("This scheduled task no longer exists.")),
                 )
             })
-            .child(form::field("Name", None, form::input(&self.title, cx), cx))
+            .child(form::field(t("Name"), None, form::input(&self.title, cx), cx))
             .child(self.render_destination(enabled && connected, cx))
             .child(
                 h_flex()
                     .gap_3()
-                    .child(div().flex_1().min_w_0().child(form::field("Project", None, project_select, cx)))
-                    .child(div().flex_1().min_w_0().child(form::field("Workspace", None, workspace_select, cx))),
+                    .child(div().flex_1().min_w_0().child(form::field(t("Project"), None, project_select, cx)))
+                    .child(div().flex_1().min_w_0().child(form::field(t("Workspace"), None, workspace_select, cx))),
             )
             .when(self.draft.workspace_mode == WorkspaceMode::Worktree, |d| {
                 d.child(form::field(
-                    "Base branch",
+                    t("Base branch"),
                     None,
                     self.render_base_branch(enabled && connected, cx),
                     cx,
                 ))
             })
             .when(self.draft.workspace_mode == WorkspaceMode::ExistingWorktree, |d| {
-                d.child(form::field("Checkout path", None, form::input(&self.checkout, cx), cx))
+                d.child(form::field(t("Checkout path"), None, form::input(&self.checkout, cx), cx))
             })
-            .child(form::field("Prompt", None, form::textarea(&self.prompt, cx), cx))
-            .child(form::field("Model", None, model, cx))
+            .child(form::field(t("Prompt"), None, form::textarea(&self.prompt, cx), cx))
+            .child(form::field(t("Model"), None, model, cx))
             .child(
                 v_flex()
                     .gap_3()
                     .when(legacy_interval, |d| {
                         d.child(form::muted(
-                            "This task uses a legacy interval below one minute. Saving updates it to at least one minute.",
+                            jsx("This task uses a legacy interval below one minute. Saving updates it to at least one minute."),
                             cx,
                         ))
                     })
@@ -1886,7 +1896,7 @@ impl Render for TaskEditor {
                             .flex_wrap()
                             .justify_between()
                             .gap_2()
-                            .child(form::label("Schedule", None, cx))
+                            .child(form::label(jsx("Schedule"), None, cx))
                             .child(form::segmented(segments, cx)),
                     )
                     .children(denial.map(|denial| {
@@ -1904,8 +1914,8 @@ impl Render for TaskEditor {
                     .children(schedule_fields),
             )
             .child(form::switch_row(
-                "Enabled",
-                "Disabled tasks stay saved but do not run.",
+                t("Enabled"),
+                jsx("Disabled tasks stay saved but do not run."),
                 enabled_switch,
                 cx,
             ))
@@ -1927,9 +1937,9 @@ impl Render for TaskEditor {
                 dialog::popup("scheduled-task-editor-popup", 576., cx)
                     .child(
                         dialog::header(
-                            if editing { "Edit task" } else { "New task" },
+                            if editing { t("Edit task") } else { t("New task") },
                             Some(
-                                "Run a prompt automatically on an interval, at a fixed time, once at a set date, or when a webhook is called."
+                                jsx("Run a prompt automatically on an interval, at a fixed time, once at a set date, or when a webhook is called.")
                                     .into(),
                             ),
                             cx,
@@ -1987,4 +1997,18 @@ fn managed_notice(text: String, cx: &App) -> Div {
         .text_color(theme.muted_foreground)
         .child(lucide(Lucide::Building2).size(px(14.)).mt_0p5().flex_none())
         .child(div().flex_1().child(text))
+}
+
+/// `WEEKDAY_SHORT`: Sunday is 0.
+fn weekday_short(day: u8) -> String {
+    let (label, context) = match day {
+        0 => ("Su", "two-letter Sunday"),
+        1 => ("Mo", "two-letter Monday"),
+        2 => ("Tu", "two-letter Tuesday"),
+        3 => ("We", "two-letter Wednesday"),
+        4 => ("Th", "two-letter Thursday"),
+        5 => ("Fr", "two-letter Friday"),
+        _ => ("Sa", "two-letter Saturday"),
+    };
+    t_ctx(label, context)
 }

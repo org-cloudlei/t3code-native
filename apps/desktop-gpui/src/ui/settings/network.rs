@@ -4,6 +4,8 @@
 //! shell's bridge (`DesktopServerExposure.ts`) is `crate::exposure` here; applying a change
 //! restarts the server this client launched instead of the whole app.
 
+use crate::i18n::{t, t_with};
+use crate::ui::settings::kit::jsx;
 use super::SettingsView;
 use super::kit;
 use super::panes::{PaneDialog, pretty, wide_input, xs_button};
@@ -342,7 +344,7 @@ impl SettingsView {
         if let Some(message) = failure {
             network.error = Some(message.clone());
             self.stores.show_toast(
-                Toast::error("Could not update network access")
+                Toast::error(t("Could not update network access"))
                     .description(message)
                     .stacked(),
                 cx,
@@ -371,11 +373,11 @@ impl SettingsView {
             );
             self.panes.network.error = Some(message.clone());
             self.stores.show_toast(
-                Toast::error(if enabled {
+                Toast::error(t(if enabled {
                     "Could not set up Tailscale HTTPS"
                 } else {
                     "Could not disable Tailscale HTTPS"
-                })
+                }))
                 .description(message)
                 .stacked(),
                 cx,
@@ -442,7 +444,7 @@ impl SettingsView {
                                     .tw_xs()
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(if expanded {
-                                        "Hide".to_owned()
+                                        t("Hide")
                                     } else {
                                         format!("+{hidden}")
                                     }),
@@ -454,7 +456,7 @@ impl SettingsView {
                         .max_w_full()
                         .items_baseline()
                         .gap_1()
-                        .child(div().flex_none().child("Reachable at"))
+                        .child(div().flex_none().child(jsx("Reachable at")))
                         .child(if hidden > 0 {
                             div()
                                 .id("network-endpoints-toggle")
@@ -482,23 +484,23 @@ impl SettingsView {
                         state.get("endpointUrl").and_then(Value::as_str),
                         state.get("advertisedHost").and_then(Value::as_str),
                     ) {
-                        (Some(url), _) => format!("Reachable at {url}"),
+                        (Some(url), _) => t_with("Reachable at {url}", &[("url", url)]),
                         (None, Some(host)) => {
-                            format!("Exposed on all interfaces. Pairing links use {host}.")
+                            t_with("Exposed on all interfaces. Pairing links use {host}.", &[("host", host)])
                         }
-                        (None, None) => "Exposed on all interfaces.".into(),
+                        (None, None) => t("Exposed on all interfaces."),
                     };
                     pretty(text).into_any_element()
                 }
             }
         } else if state.is_some() {
-            pretty("Limited to this machine.").into_any_element()
+            pretty(t("Limited to this machine.")).into_any_element()
         } else {
-            pretty("Loading…").into_any_element()
+            pretty(t("Loading…")).into_any_element()
         };
         let enabled = state.is_some() && !network.updating;
         let view = cx.entity().downgrade();
-        let mut row = kit::row("access-network", "Network access")
+        let mut row = kit::row("access-network", t("Network access"))
             .desc(description)
             .control(kit::switch(
                 "access-network",
@@ -538,23 +540,21 @@ impl SettingsView {
             Some(endpoint) if str_of(endpoint, "status") == "available" => {
                 str_of(endpoint, "httpBaseUrl").to_owned()
             }
-            Some(_) => {
-                "Use Tailscale Serve to expose this backend through a MagicDNS HTTPS URL.".to_owned()
-            }
+            Some(_) => t("Use Tailscale Serve to expose this backend through a MagicDNS HTTPS URL."),
             None => {
                 let state = network.state.clone().unwrap_or(Value::Null);
                 let off = network.state.is_some()
                     && state.get("mode").and_then(Value::as_str) != Some("network-accessible")
                     && state.get("tailscaleServeEnabled") != Some(&json!(true));
                 if off {
-                    "Turn on Network access to detect Tailscale.".into()
+                    t("Turn on Network access to detect Tailscale.")
                 } else {
-                    "Start Tailscale to set up HTTPS access through MagicDNS.".into()
+                    t("Start Tailscale to set up HTTPS access through MagicDNS.")
                 }
             }
         };
         let updating = network.tailscale_updating;
-        let row = kit::row("access-tailscale", "Tailscale HTTPS").desc(pretty(description));
+        let row = kit::row("access-tailscale", t("Tailscale HTTPS")).desc(pretty(description));
         match tailscale {
             Some(endpoint) => {
                 let available = str_of(&endpoint, "status") == "available";
@@ -613,7 +613,7 @@ impl SettingsView {
                     .bg(card.blend(theme.primary.opacity(0.1)))
                     .tw(10., 14.)
                     .text_color(theme.primary)
-                    .child("Default"),
+                    .child(t("Default")),
             );
         }
         if needs_setup {
@@ -622,7 +622,7 @@ impl SettingsView {
                 xs_button(
                     SharedString::from(format!("endpoint-setup-{id}")),
                     None,
-                    if updating { "Restarting…" } else { "Setup" },
+                    t(if updating { "Restarting…" } else { "Setup" }),
                     Variant::Outline,
                     !updating,
                     cx,
@@ -639,7 +639,7 @@ impl SettingsView {
                 xs_button(
                     SharedString::from(format!("endpoint-disable-{id}")),
                     None,
-                    if updating { "Restarting…" } else { "Disable" },
+                    t(if updating { "Restarting…" } else { "Disable" }),
                     Variant::DestructiveOutline,
                     !updating,
                     cx,
@@ -659,7 +659,7 @@ impl SettingsView {
                 xs_button(
                     SharedString::from(format!("endpoint-default-{id}")),
                     None,
-                    "Set as default",
+                    jsx("Set as default"),
                     Variant::Outline,
                     true,
                     cx,
@@ -728,7 +728,7 @@ impl SettingsView {
                                         .border_color(theme.border.opacity(0.7))
                                         .tw(10., 14.)
                                         .text_color(theme.muted_foreground)
-                                        .child("Setup required"),
+                                        .child(jsx("Setup required")),
                                 )
                             }),
                     )
@@ -744,22 +744,23 @@ impl SettingsView {
         let enabled = self.manages_local_backend() && !updating;
         dialog::popup("network-access-dialog", 512., cx)
             .child(dialog::header(
-                if enabling {
+                t(if enabling {
                     "Enable network access?"
                 } else {
                     "Disable network access?"
-                },
-                Some(if enabling {
-                    "Let your other devices connect to T3 Code over the network. Pair devices to give them access. T3 Code will restart.".into()
-                } else {
-                    "Devices connected over your local network will disconnect. Existing tunnels, such as T3 Connect or Tailscale HTTPS, keep working. T3 Code will restart.".into()
                 }),
+                Some(t(if enabling {
+                    "Let your other devices connect to T3 Code over the network. Pair devices to give them access. T3 Code will restart."
+                } else {
+                    "Devices connected over your local network will disconnect. Existing tunnels, such as T3 Connect or Tailscale HTTPS, keep working. T3 Code will restart."
+                })
+                .into()),
                 cx,
             ))
             .child(
                 dialog::footer(cx)
                     .child(
-                        dialog::button_with("network-cancel", None, "Cancel", Variant::Outline, !updating, cx)
+                        dialog::button_with("network-cancel", None, t("Cancel"), Variant::Outline, !updating, cx)
                             .when(!updating, |b| {
                                 b.on_click(cx.listener(|this, _, window, cx| this.close_pane_dialog(window, cx)))
                             }),
@@ -768,13 +769,13 @@ impl SettingsView {
                         dialog::button_with(
                             "network-confirm",
                             None,
-                            if updating {
+                            t(if updating {
                                 "Restarting…"
                             } else if enabling {
                                 "Restart and enable"
                             } else {
                                 "Restart and disable"
-                            },
+                            }),
                             Variant::Primary,
                             enabled,
                             cx,
@@ -795,14 +796,14 @@ impl SettingsView {
         let enabled = self.manages_local_backend() && !updating;
         dialog::popup("tailscale-disable-dialog", 512., cx)
             .child(dialog::header(
-                "Disable Tailscale HTTPS?",
-                Some("T3 Code will restart the local backend without Tailscale Serve.".into()),
+                jsx("Disable Tailscale HTTPS?"),
+                Some(jsx("T3 Code will restart the local backend without Tailscale Serve.").into()),
                 cx,
             ))
             .child(
                 dialog::footer(cx)
                     .child(
-                        dialog::button_with("tailscale-disable-cancel", None, "Cancel", Variant::Outline, !updating, cx)
+                        dialog::button_with("tailscale-disable-cancel", None, t("Cancel"), Variant::Outline, !updating, cx)
                             .when(!updating, |b| {
                                 b.on_click(cx.listener(|this, _, window, cx| this.close_pane_dialog(window, cx)))
                             }),
@@ -811,7 +812,7 @@ impl SettingsView {
                         dialog::button_with(
                             "tailscale-disable-confirm",
                             None,
-                            if updating { "Restarting…" } else { "Restart and disable" },
+                            t(if updating { "Restarting…" } else { "Restart and disable" }),
                             Variant::Destructive,
                             enabled,
                             cx,
@@ -860,8 +861,8 @@ impl SettingsView {
         let input = network.port_input.clone();
         dialog::popup("tailscale-setup-dialog", 448., cx)
             .child(dialog::header(
-                "Set up Tailscale HTTPS?",
-                Some("T3 Code will restart the local backend with Tailscale Serve enabled and ask Tailscale to proxy HTTPS traffic to this backend.".into()),
+                jsx("Set up Tailscale HTTPS?"),
+                Some(jsx("T3 Code will restart the local backend with Tailscale Serve enabled and ask Tailscale to proxy HTTPS traffic to this backend.").into()),
                 cx,
             ))
             .child(
@@ -876,7 +877,7 @@ impl SettingsView {
                                     .tw_sm()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.foreground)
-                                    .child("HTTPS port"),
+                                    .child(jsx("HTTPS port")),
                             )
                             .child(div().mt_2().child(wide_input(&input, cx)))
                             .when(port.is_none(), |d| {
@@ -885,7 +886,7 @@ impl SettingsView {
                                         .mt_2()
                                         .tw_xs()
                                         .text_color(theme.danger)
-                                        .child("Enter a port from 1 to 65535."),
+                                        .child(jsx("Enter a port from 1 to 65535.")),
                                 )
                             }),
                     )
@@ -902,7 +903,7 @@ impl SettingsView {
                                     .tw_xs()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.muted_foreground)
-                                    .child("HTTPS endpoint"),
+                                    .child(jsx("HTTPS endpoint")),
                             )
                             .child(
                                 div()
@@ -912,14 +913,14 @@ impl SettingsView {
                                     .tw_sm()
                                     .text_color(theme.foreground)
                                     .when_some(pending.clone(), |d, url| d.tooltip(tip(url)))
-                                    .child(pending.unwrap_or_else(|| "Pending MagicDNS endpoint".into())),
+                                    .child(pending.unwrap_or_else(|| t("Pending MagicDNS endpoint"))),
                             ),
                     ),
             )
             .child(
                 dialog::footer(cx)
                     .child(
-                        dialog::button_with("tailscale-setup-cancel", None, "Cancel", Variant::Outline, !updating, cx)
+                        dialog::button_with("tailscale-setup-cancel", None, t("Cancel"), Variant::Outline, !updating, cx)
                             .when(!updating, |b| {
                                 b.on_click(cx.listener(|this, _, window, cx| this.close_pane_dialog(window, cx)))
                             }),
@@ -928,7 +929,7 @@ impl SettingsView {
                         dialog::button_with(
                             "tailscale-setup-confirm",
                             None,
-                            if updating { "Restarting…" } else { "Restart and enable" },
+                            t(if updating { "Restarting…" } else { "Restart and enable" }),
                             Variant::Primary,
                             enabled,
                             cx,
@@ -987,7 +988,7 @@ impl SettingsView {
                     div()
                         .tw_2xs()
                         .text_color(theme.muted_foreground.opacity(0.7))
-                        .child("Reach this machine via"),
+                        .child(jsx("Reach this machine via")),
                 )
                 .children(options.iter().map(|(endpoint, option_url)| {
                     let id = str_of(endpoint, "id").to_owned();
@@ -1038,7 +1039,7 @@ impl SettingsView {
                                 .truncate()
                                 .tw_2xs()
                                 .text_color(theme.muted_foreground.opacity(0.7))
-                                .child(share_hint(endpoint, option_url)),
+                                .child(t(share_hint(endpoint, option_url))),
                         )
                 }))
         });
@@ -1068,7 +1069,7 @@ impl SettingsView {
                         .text_center()
                         .tw_2xs()
                         .text_color(theme.muted_foreground.opacity(0.7))
-                        .child("No QR for this endpoint. Another device scanning a loopback link would dial itself; copy the URL for use on this machine instead."),
+                        .child(jsx("No QR for this endpoint. Another device scanning a loopback link would dial itself; copy the URL for use on this machine instead.")),
                 )
                 .into_any_element()
         };
@@ -1112,7 +1113,7 @@ impl SettingsView {
                                     xs_button(
                                         SharedString::from(format!("share-copy-{link_id}")),
                                         None,
-                                        "Copy link",
+                                        t("Copy link"),
                                         Variant::Ghost,
                                         true,
                                         cx,
@@ -1127,7 +1128,7 @@ impl SettingsView {
                                 xs_button(
                                     SharedString::from(format!("share-code-{link_id}")),
                                     None,
-                                    "Copy code only",
+                                    jsx("Copy code only"),
                                     Variant::Ghost,
                                     true,
                                     cx,

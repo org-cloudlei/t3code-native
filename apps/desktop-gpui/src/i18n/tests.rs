@@ -1,4 +1,4 @@
-use super::{Rich, format_icu, gt_hash, long_date, number_text, ordinal, plural, resolve, set_locale, t, t_ctx, t_parts, t_text};
+use super::{Rich, format_icu, gt_hash, number_text, ordinal, plural, resolve, set_locale, t, t_ctx, t_parts, t_text};
 
 #[test]
 fn resolves_like_the_web() {
@@ -70,9 +70,9 @@ fn plural_categories_match_intl() {
     }
 }
 
-/// Reference values from `Intl.NumberFormat` and `Intl.DateTimeFormat` in Node 24.
+/// Reference values from `Intl.NumberFormat` in Node 24.
 #[test]
-fn numbers_and_dates_match_intl() {
+fn numbers_match_intl() {
     let cases = [
         ("en", "1,234|12,345|1,234,567|-9,876.5|999"),
         ("de", "1.234|12.345|1.234.567|-9.876,5|999"),
@@ -86,22 +86,6 @@ fn numbers_and_dates_match_intl() {
         let got: Vec<String> = ["1234", "12345", "1234567", "-9876.5", "999"].iter().map(|n| number_text(n, locale)).collect();
         assert_eq!(got.join("|"), expected, "{locale}");
     }
-    for (locale, expected) in [
-        ("en", "December 1, 2026|March 9, 2026"),
-        ("de", "1. Dezember 2026|9. März 2026"),
-        ("es", "1 de diciembre de 2026|9 de marzo de 2026"),
-        ("fr", "1 décembre 2026|9 mars 2026"),
-        ("ja", "2026年12月1日|2026年3月9日"),
-        ("ko", "2026년 12월 1일|2026년 3월 9일"),
-        ("pl", "1 grudnia 2026|9 marca 2026"),
-        ("pt-BR", "1 de dezembro de 2026|9 de março de 2026"),
-        ("ru", "1 декабря 2026 г.|9 марта 2026 г."),
-        ("sv", "1 december 2026|9 mars 2026"),
-    ] {
-        set_locale(locale);
-        assert_eq!(format!("{}|{}", long_date(2026, 12, 1), long_date(2026, 3, 9)), expected, "{locale}");
-    }
-    set_locale("en");
 }
 
 #[test]
@@ -159,8 +143,8 @@ fn every_call_site_names_a_catalog_message() {
             let text = std::fs::read_to_string(&path).unwrap_or_default();
             for call in calls(&text) {
                 let found = match call.function {
-                    "t_parts" | "t_text" | "t_fill" | "rich_ranges" | "rich_links" => rich.contains(&call.source),
-                    "t_jsx" | "t_jsx_ctx" => english
+                    "t_parts" | "t_text" | "t_fill" | "rich_ranges" | "rich_links" | "rich_children" => rich.contains(&call.source),
+                    "t_jsx" | "t_jsx_ctx" | "jsx" | "jsx_ctx" => english
                         .get(&gt_hash(&call.source, call.context.as_deref(), "JSX"))
                         .is_some_and(|v| super::plain_text(v).is_some()),
                     _ => matches!(english.get(&gt_hash(&call.source, call.context.as_deref(), "ICU")), Some(Value::String(_))),
@@ -183,8 +167,9 @@ struct Call {
 /// `t("…")`, `t_with("…"`, `t_ctx("…", "…")`, `t_ctx_with(…)`, `t_parts("…")` and `t_text("…"`
 /// calls whose message is a string literal.
 fn calls(text: &str) -> Vec<Call> {
-    const FUNCTIONS: [&str; 11] = [
-        "t_ctx_with", "t_jsx_ctx", "rich_ranges", "rich_links", "t_parts", "t_with", "t_text", "t_fill", "t_jsx", "t_ctx", "t",
+    const FUNCTIONS: [&str; 14] = [
+        "t_ctx_with", "t_jsx_ctx", "rich_children", "rich_ranges", "rich_links", "t_parts", "jsx_ctx", "t_with", "t_text",
+        "t_fill", "t_jsx", "t_ctx", "jsx", "t",
     ];
     let bytes = text.as_bytes();
     let mut out = Vec::new();

@@ -4,9 +4,6 @@
 //! (`hashSource`), so a lookup finds the very entry the web shows, not just one with the same
 //! words. Only the active locale's catalog is parsed, when it is picked.
 
-// TEMPORARY until the translation round adopts every helper; removed when it merges.
-#![allow(dead_code)]
-
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -477,48 +474,6 @@ fn number_text(value: &str, locale: &str) -> String {
 /// `Intl.NumberFormat(locale).format(n)` in the active locale.
 pub fn number(n: impl std::fmt::Display) -> String {
     number_text(&n.to_string(), locale())
-}
-
-/// `Intl.DateTimeFormat(locale, { dateStyle: "long" })` for a calendar date, in the active locale.
-pub fn long_date(year: i32, month: u32, day: u32) -> String {
-    let index = month.clamp(1, 12) as usize - 1;
-    let name = |names: [&'static str; 12]| names[index];
-    match locale() {
-        "de" => format!(
-            "{day}. {} {year}",
-            name(["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"])
-        ),
-        "es" => format!(
-            "{day} de {} de {year}",
-            name(["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"])
-        ),
-        "fr" => format!(
-            "{day} {} {year}",
-            name(["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"])
-        ),
-        "pt-BR" => format!(
-            "{day} de {} de {year}",
-            name(["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"])
-        ),
-        "pl" => format!(
-            "{day} {} {year}",
-            name(["stycznia", "lutego", "marca", "kwietnia", "maja", "czerwca", "lipca", "sierpnia", "września", "października", "listopada", "grudnia"])
-        ),
-        "ru" => format!(
-            "{day} {} {year} г.",
-            name(["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"])
-        ),
-        "sv" => format!(
-            "{day} {} {year}",
-            name(["januari", "februari", "mars", "april", "maj", "juni", "juli", "augusti", "september", "oktober", "november", "december"])
-        ),
-        "ja" | "zh" => format!("{year}年{month}月{day}日"),
-        "ko" => format!("{year}년 {month}월 {day}일"),
-        _ => format!(
-            "{} {day}, {year}",
-            name(["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"])
-        ),
-    }
 }
 
 /// A part of a rich (`<T>`) message: text, an interpolated value (`{1}` in its key), or an

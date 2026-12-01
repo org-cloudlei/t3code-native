@@ -2,6 +2,8 @@
 //! for approval or already trusted here, and revoking one, which first offers to turn approval
 //! on when it is off (a revoked device would otherwise sign straight back in).
 
+use crate::i18n::t;
+use crate::ui::settings::kit::jsx;
 use super::super::SettingsView;
 use super::super::kit;
 use super::super::panes::xs_button;
@@ -56,7 +58,7 @@ impl SettingsView {
             .cloned()
     }
 
-    fn connect_action(&mut self, id: String, path: &'static str, body: Value, failure: &'static str, cx: &mut Context<Self>) {
+    fn connect_action(&mut self, id: String, path: &'static str, body: Value, failure: String, cx: &mut Context<Self>) {
         self.panes.access.connect_busy = Some(id);
         let reply = self.stores.client.http("POST", path, Some(body));
         cx.spawn(async move |this, cx| {
@@ -112,7 +114,7 @@ impl SettingsView {
                 thumbprint.clone(),
                 "/api/auth/connect-devices/revoke",
                 json!({ "proofKeyThumbprint": thumbprint }),
-                "Could not revoke the device",
+                t("Could not revoke the device"),
                 cx,
             ),
             Revoke::Client(session_id) => self.revoke_client(session_id, cx),
@@ -154,12 +156,14 @@ impl SettingsView {
                                     .tw_sm()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.foreground)
-                                    .child("Waiting for approval · ")
-                                    .child(div().font_family(theme.mono_font_family.clone()).child(code)),
+                                    .children(kit::rich_children("Waiting for approval · <span>{2}</span>", |_| {
+                                        div().font_family(theme.mono_font_family.clone()).child(code.clone()).into_any_element()
+                                    })),
                             )
-                            .child(div().tw_xs().text_color(theme.muted_foreground).child(format!(
-                                "{}. Approve only if the device in front of you shows this code.",
-                                describe_device(connect)
+                            .child(div().tw_xs().text_color(theme.muted_foreground).child(crate::i18n::t_text(
+                                "{1}. Approve only if the device in front of you shows this code.",
+                                &[&describe_device(connect)],
+                                None,
                             ))),
                     )
                     .child(
@@ -170,7 +174,7 @@ impl SettingsView {
                                 xs_button(
                                     SharedString::from(format!("connect-deny-{id}")),
                                     None,
-                                    "Deny",
+                                    t("Deny"),
                                     Variant::DestructiveOutline,
                                     can_write && !busy,
                                     cx,
@@ -181,7 +185,7 @@ impl SettingsView {
                                             deny_id.clone(),
                                             "/api/auth/pairing-links/revoke",
                                             json!({ "id": deny_id }),
-                                            "Could not deny the device",
+                                            t("Could not deny the device"),
                                             cx,
                                         )
                                     }))
@@ -191,7 +195,7 @@ impl SettingsView {
                                 xs_button(
                                     SharedString::from(format!("connect-approve-{id}")),
                                     None,
-                                    if busy { "Saving…" } else { "Approve" },
+                                    t(if busy { "Saving…" } else { "Approve" }),
                                     Variant::Primary,
                                     can_write && !busy,
                                     cx,
@@ -202,7 +206,7 @@ impl SettingsView {
                                             approve_id.clone(),
                                             "/api/auth/connect-devices/approve",
                                             json!({ "pairingLinkId": approve_id }),
-                                            "Could not approve the device",
+                                            t("Could not approve the device"),
                                             cx,
                                         )
                                     }))
@@ -217,7 +221,7 @@ impl SettingsView {
             let busy = busy_id.as_deref() == Some(thumbprint.as_str());
             let code = str_of(device, "verificationCode").unwrap_or_default().to_owned();
             let since = str_of(device, "approvedAt").map(timestamp).unwrap_or_default();
-            let title = format!("Revoke {}?", device_name(device));
+            let title = crate::i18n::t_with("Revoke {name}?", &[("name", &device_name(device))]);
             rows.push(
                 h_flex()
                     .px_4()
@@ -242,14 +246,14 @@ impl SettingsView {
                                     .text_color(theme.muted_foreground)
                                     .child(div().font_family(theme.mono_font_family.clone()).child(code))
                                     .child(" · ")
-                                    .child(format!("Trusted since {since}")),
+                                    .child(crate::i18n::t_text("Trusted since {1}", &[&since], None)),
                             ),
                     )
                     .child(
                         xs_button(
                             SharedString::from(format!("connect-revoke-{thumbprint}")),
                             None,
-                            if busy { "Revoking…" } else { "Revoke" },
+                            t(if busy { "Revoking…" } else { "Revoke" }),
                             Variant::DestructiveOutline,
                             can_write && !busy,
                             cx,
@@ -268,7 +272,7 @@ impl SettingsView {
                     .into_any_element(),
             );
         }
-        Some(kit::section("T3 Connect devices").children(rows).into_any_element())
+        Some(kit::section(t("T3 Connect devices")).children(rows).into_any_element())
     }
 }
 
@@ -365,7 +369,7 @@ impl Render for RevokeDialog {
                     .child(
                         dialog::header(
                             self.title.clone(),
-                            Some("Approval for new devices is off, so a revoked device signed in to your T3 Connect account can connect again on its own.".into()),
+                            Some(jsx("Approval for new devices is off, so a revoked device signed in to your T3 Connect account can connect again on its own.").into()),
                             cx,
                         )
                         .child(
@@ -390,13 +394,13 @@ impl Render for RevokeDialog {
                                                 .tw_sm()
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(theme.foreground)
-                                                .child("Require approval for new devices"),
+                                                .child(t("Require approval for new devices")),
                                         )
                                         .child(
                                             div()
                                                 .tw_xs()
                                                 .text_color(theme.muted_foreground)
-                                                .child("The device has to be approved here before it can connect again."),
+                                                .child(jsx("The device has to be approved here before it can connect again.")),
                                         ),
                                 ),
                         ),
@@ -404,14 +408,14 @@ impl Render for RevokeDialog {
                     .child(
                         dialog::footer(cx)
                             .child(
-                                dialog::button_with("revoke-connect-cancel", None, "Cancel", Variant::Outline, !busy, cx)
+                                dialog::button_with("revoke-connect-cancel", None, t("Cancel"), Variant::Outline, !busy, cx)
                                     .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
                             )
                             .child(
                                 dialog::button_with(
                                     "revoke-connect-confirm",
                                     busy.then_some(Lucide::LoaderCircle),
-                                    "Revoke",
+                                    t("Revoke"),
                                     Variant::Destructive,
                                     !busy,
                                     cx,

@@ -1,6 +1,7 @@
 //! Labs (`LabsSettingsPanel.tsx`): the beta switches, their links to other settings pages, and
 //! the agent feedback mode.
 
+use crate::i18n::t;
 use super::kit::{self, choice};
 use super::panes::pretty;
 use super::{Pane, SettingsView, patch};
@@ -35,43 +36,31 @@ const FEEDBACK_MODES: [(&str, &str, &str); 3] = [
 ];
 
 impl SettingsView {
-    /// A description with underlined links (`<Link className="underline underline-offset-2">`).
+    /// A rich description whose elements, by index, link to `links` (`<Link className="underline">`).
     fn linked(
         &self,
         id: &'static str,
-        parts: &[(&'static str, Option<Link>)],
+        key: &'static str,
+        links: &'static [(u64, Link)],
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut text = String::new();
-        let mut ranges = Vec::new();
-        let mut links = Vec::new();
-        for (part, link) in parts {
-            let start = text.len();
-            text.push_str(part);
-            if let Some(link) = link {
-                ranges.push(start..text.len());
-                links.push(*link);
-            }
-        }
-        let underline = HighlightStyle {
-            underline: Some(UnderlineStyle {
-                thickness: px(1.),
-                color: None,
-                wavy: false,
-            }),
-            ..Default::default()
-        };
-        let styled = StyledText::new(text)
-            .with_highlights(ranges.iter().map(|range| (range.clone(), underline)));
         let view = cx.entity().downgrade();
-        InteractiveText::new(id, styled)
-            .on_click(ranges, move |index, window, cx| match links[index] {
-                Link::Pane(pane) => {
-                    let _ = view.update(cx, |this, cx| this.select(pane, window, cx));
+        let color = cx.theme().muted_foreground;
+        kit::rich(
+            id,
+            key,
+            &[],
+            color,
+            move |element, window, cx| match links.iter().find(|(index, _)| *index == element) {
+                Some((_, Link::Pane(pane))) => {
+                    let _ = view.update(cx, |this, cx| this.select(*pane, window, cx));
                 }
-                Link::Url(url) => cx.open_url(url),
-            })
-            .into_any_element()
+                Some((_, Link::Url(url))) => cx.open_url(url),
+                None => {}
+            },
+            cx,
+        )
+        .into_any_element()
     }
 
     pub(super) fn commit_skipped_runs(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -131,8 +120,8 @@ impl SettingsView {
                 cx,
             )
         };
-        let boring_row = kit::row("boring-sidebar", "Boring sidebar (group by project)")
-            .desc(pretty("Group sidebar threads into project folders. Pinned threads stay on top, and Snoozed and Settled stay below the folders."))
+        let boring_row = kit::row("boring-sidebar", t("Boring sidebar (group by project)"))
+            .desc(pretty(t("Group sidebar threads into project folders. Pinned threads stay on top, and Snoozed and Settled stay below the folders.")))
             .control(device_switch("boring-sidebar", "boringSidebarEnabled", boring, cx))
             .when(boring, |row| {
                 row.child(
@@ -144,8 +133,8 @@ impl SettingsView {
                         .pl_3()
                         // The inner row is `px-0 py-2`; the kit row pads 16 by 12.
                         .child(div().mx(px(-16.)).my(px(-4.)).child(
-                            kit::row("boring-sidebar-multiline", "Two-line folder rows")
-                                .desc(pretty("Show folder threads on two lines: the title, then the items you place on the sidebar thread card in Appearance."))
+                            kit::row("boring-sidebar-multiline", t("Two-line folder rows"))
+                                .desc(pretty(t("Show folder threads on two lines: the title, then the items you place on the sidebar thread card in Appearance.")))
                                 .control(device_switch(
                                     "boring-sidebar-multiline",
                                     "boringSidebarMultilineRows",
@@ -162,11 +151,8 @@ impl SettingsView {
                 "Guest links",
                 self.linked(
                     "guest-links-description",
-                    &[
-                        ("Share a thread with a guest who watches it live in a browser and sends messages you approve. Needs T3 Connect: sign in and link this machine in ", None),
-                        ("Sharing & access", Some(Link::Pane(Pane::Access))),
-                        (". Turning it off stops every guest link.", None),
-                    ],
+                    "Share a thread with a guest who watches it live in a browser and sends messages you approve. Needs T3 Connect: sign in and link this machine in <Link>Sharing & access</Link>. Turning it off stops every guest link.",
+                    &[(1, Link::Pane(Pane::Access))],
                     cx,
                 ),
                 "guestSharingEnabled",
@@ -181,11 +167,8 @@ impl SettingsView {
                 "Linked environments",
                 self.linked(
                     "linked-environments-description",
-                    &[
-                        ("Let agents here work on your other machines, and theirs here. Turn it on for each machine, then link them in ", None),
-                        ("Connections", Some(Link::Pane(Pane::Environments))),
-                        (". While off, nothing new starts over a link; running tasks finish.", None),
-                    ],
+                    "Let agents here work on your other machines, and theirs here. Turn it on for each machine, then link them in <Link>Connections</Link>. While off, nothing new starts over a link; running tasks finish.",
+                    &[(1, Link::Pane(Pane::Environments))],
                     cx,
                 ),
                 "linkedEnvironmentsEnabled",
@@ -198,7 +181,7 @@ impl SettingsView {
             self.server_flag(
                 "workflows-beta",
                 "Workflows",
-                pretty("Run multi-step workflows from files in the workflows folder of this server's T3 home. Open them from the command palette. While off, nothing in that folder runs; runs wait until it is on again."),
+                pretty(t("Run multi-step workflows from files in the workflows folder of this server's T3 home. Open them from the command palette. While off, nothing in that folder runs; runs wait until it is on again.")),
                 "workflowsEnabled",
                 false,
                 cx,
@@ -220,8 +203,8 @@ impl SettingsView {
             }
             let reset = self.stores.clone();
             rows.push(
-                kit::row("workflow-skipped-runs", "Skipped runs kept")
-                    .desc(pretty("How many skipped runs each workflow keeps in its history. Older skipped runs are deleted; runs that did something are always kept."))
+                kit::row("workflow-skipped-runs", t("Skipped runs kept"))
+                    .desc(pretty(t("How many skipped runs each workflow keeps in its history. Older skipped runs are deleted; runs that did something are always kept.")))
                     .marker(self.default_marker(
                         "workflow-skipped-runs",
                         kept != DEFAULT_SKIPPED_RUNS,
@@ -240,7 +223,7 @@ impl SettingsView {
             self.server_flag(
                 "prompt-suggestions-beta",
                 "Suggest next prompt",
-                pretty("Show a predicted next message in the empty composer after a Claude or Codex turn. Tab uses it. Each is an extra cached request on your plan. Needs Codex 0.165+. Claude threads update on restart."),
+                pretty(t("Show a predicted next message in the empty composer after a Claude or Codex turn. Tab uses it. Each is an extra cached request on your plan. Needs Codex 0.165+. Claude threads update on restart.")),
                 "promptSuggestionsEnabled",
                 false,
                 cx,
@@ -253,19 +236,8 @@ impl SettingsView {
                 "Simlock device hosts (alpha)",
                 self.linked(
                     "simlock-description",
-                    &[
-                        (
-                            "Let the Device panel lease simulators and emulators from your own ",
-                            None,
-                        ),
-                        ("Simlock", Some(Link::Url(SIMLOCK_URL))),
-                        (" pool, added in ", None),
-                        ("Devices", Some(Link::Pane(Pane::Devices))),
-                        (
-                            ". An alpha that may change or break. T3 Code never installs Simlock.",
-                            None,
-                        ),
-                    ],
+                    "Let the Device panel lease simulators and emulators from your own <a>Simlock</a> pool, added in <Link>Devices</Link>. An alpha that may change or break. T3 Code never installs Simlock.",
+                    &[(1, Link::Url(SIMLOCK_URL)), (2, Link::Pane(Pane::Devices))],
                     cx,
                 ),
                 "simlockDeviceHostsEnabled",
@@ -279,7 +251,7 @@ impl SettingsView {
                 self.server_flag(
                     "worktree-fast-checkout",
                     "Fast worktree checkout",
-                    pretty("On a Mac, clone new worktrees from a checkout cached in the T3 home folder instead of writing every file. Uses Git’s normal checkout when it can’t. Turning it off deletes the cache."),
+                    pretty(t("On a Mac, clone new worktrees from a checkout cached in the T3 home folder instead of writing every file. Uses Git’s normal checkout when it can’t. Turning it off deletes the cache.")),
                     "fastWorktreeCheckout",
                     false,
                     cx,
@@ -299,14 +271,14 @@ impl SettingsView {
                 .unwrap_or(FEEDBACK_MODES[0]);
             let pick = self.stores.clone();
             rows.push(
-                kit::row("agent-feedback", "Agent feedback")
-                    .desc(pretty(description))
-                    .marker(self.default_marker("agent-feedback", mode != "off", label, "Off", cx))
+                kit::row("agent-feedback", t("Agent feedback"))
+                    .desc(pretty(t(description)))
+                    .marker(self.default_marker("agent-feedback", mode != "off", t(label), t("Off"), cx))
                     .select(kit::select(
                         "agent-feedback",
                         FEEDBACK_MODES
                             .iter()
-                            .map(|(k, l, _)| choice(*k, *l))
+                            .map(|(k, l, _)| choice(*k, t(l)))
                             .collect(),
                         mode,
                         move |value, _, _| {
@@ -316,6 +288,6 @@ impl SettingsView {
                     .into_any_element(),
             );
         }
-        vec![kit::section("Beta").children(rows).into_any_element()]
+        vec![kit::section(t("Beta")).children(rows).into_any_element()]
     }
 }

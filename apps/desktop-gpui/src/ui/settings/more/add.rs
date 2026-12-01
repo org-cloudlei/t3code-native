@@ -1,6 +1,8 @@
 //! `AddEnvironmentDialog.tsx`: pair another environment with a host and pairing code (or a
 //! pasted pairing link), or pair a saved one again over another address as a new route.
 
+use crate::i18n::{t, t_with};
+use crate::ui::settings::kit::jsx;
 use crate::environment::EnvId;
 use crate::environment::pairing::parse_pairing_url_fields;
 use crate::environment::ssh::{self, DiscoveredHost};
@@ -63,8 +65,8 @@ impl AddEnvironmentDialog {
         cx: &mut Context<Self>,
     ) -> Self {
         let host = cx.new(|cx| InputState::new(window, cx).placeholder("backend.example.com"));
-        let code = cx.new(|cx| InputState::new(window, cx).placeholder("PAIRCODE"));
-        let ssh_host = cx.new(|cx| InputState::new(window, cx).placeholder("Search hosts or type devbox"));
+        let code = cx.new(|cx| InputState::new(window, cx).placeholder(t("PAIRCODE")));
+        let ssh_host = cx.new(|cx| InputState::new(window, cx).placeholder(t("Search hosts or type devbox")));
         let ssh_user = cx.new(|cx| InputState::new(window, cx).placeholder("root"));
         let ssh_port = cx.new(|cx| InputState::new(window, cx).placeholder("22"));
         let mut subscriptions = vec![
@@ -247,7 +249,7 @@ impl AddEnvironmentDialog {
             .spawn(async move { ssh::provision(&http, &target, expected.as_deref()).await });
         let session = self.session;
         cx.spawn(async move |this, cx| {
-            let result = reply.recv().await.unwrap_or_else(|_| Err("Failed to connect SSH host.".into()));
+            let result = reply.recv().await.unwrap_or_else(|_| Err(t("Failed to connect SSH host.")));
             let _ = this.update(cx, |this, cx| {
                 if this.session != session {
                     return;
@@ -258,10 +260,16 @@ impl AddEnvironmentDialog {
                         this.stores.register_environment(saved, cx);
                         let (title, description) = match &this.route_target {
                             Some((_, target)) => (
-                                "Route added",
-                                format!("{target} can now be reached over SSH {alias}."),
+                                t("Route added"),
+                                t_with(
+                                    "{environment} can now be reached over SSH {host}.",
+                                    &[("environment", target), ("host", &alias)],
+                                ),
                             ),
-                            None => ("Environment connected", format!("{alias} is ready over an SSH-managed tunnel.")),
+                            None => (
+                                t("Environment connected"),
+                                t_with("{host} is ready over an SSH-managed tunnel.", &[("host", &alias)]),
+                            ),
                         };
                         this.stores.toast(ToastKind::Success, title, Some(description.into()), Some(5), cx);
                         this.session += 1;
@@ -316,7 +324,7 @@ impl AddEnvironmentDialog {
         });
         let session = self.session;
         cx.spawn(async move |this, cx| {
-            let result = reply.recv().await.unwrap_or_else(|_| Err("Failed to add backend.".into()));
+            let result = reply.recv().await.unwrap_or_else(|_| Err(t("Failed to add backend.")));
             let _ = this.update(cx, |this, cx| {
                 if this.session != session {
                     return;
@@ -331,13 +339,12 @@ impl AddEnvironmentDialog {
                         this.stores.register_environment(saved, cx);
                         let (title, description) = match &this.route_target {
                             Some((_, target)) => (
-                                "Route added",
-                                format!("{target} now has another way to connect."),
+                                t("Route added"),
+                                t_with("{environment} now has another way to connect.", &[("environment", target)]),
                             ),
                             None => (
-                                "Backend added",
-                                "The environment is saved and will reconnect on app startup."
-                                    .to_owned(),
+                                t("Backend added"),
+                                t("The environment is saved and will reconnect on app startup."),
                             ),
                         };
                         let _ = label;
@@ -365,7 +372,7 @@ impl AddEnvironmentDialog {
         self.error = Some(message.clone());
         self.stores.toast(
             ToastKind::Error,
-            "Could not add backend",
+            t("Could not add backend"),
             Some(message.into()),
             Some(5),
             cx,
@@ -439,14 +446,14 @@ impl AddEnvironmentDialog {
                             .tw_sm()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.foreground)
-                            .child(title),
+                            .child(t(title)),
                     )
                     .child(
                         div()
                             .mt_1()
                             .tw(12., 19.5)
                             .text_color(theme.muted_foreground)
-                            .child(description),
+                            .child(t(description)),
                     ),
             )
     }
@@ -457,7 +464,7 @@ impl AddEnvironmentDialog {
     fn render_ssh(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let adding = self.adding;
-        let label = |text: &'static str| {
+        let label = |text: String| {
             div()
                 .mb(px(6.))
                 .tw_xs()
@@ -471,7 +478,7 @@ impl AddEnvironmentDialog {
         let has_content = loading || !self.ssh_hosts.as_ref().is_some_and(|h| h.is_empty());
         let mut host_field = div()
             .relative()
-            .child(label("SSH host or alias"))
+            .child(label(jsx("SSH host or alias")))
             .child(
                 kit::input_field(&self.ssh_host, 718., false, cx)
                     .w_full()
@@ -487,14 +494,14 @@ impl AddEnvironmentDialog {
         if self.suggestions_open && focused && has_content {
             let typed = self.ssh_host.read(cx).value().trim().to_owned();
             let list = if loading {
-                vec![div().px_3().py_2().tw_xs().text_color(theme.muted_foreground).child("Loading hosts…").into_any_element()]
+                vec![div().px_3().py_2().tw_xs().text_color(theme.muted_foreground).child(jsx("Loading hosts…")).into_any_element()]
             } else if suggestions.is_empty() {
                 vec![div()
                     .px_3()
                     .py_2()
                     .tw_sm()
                     .text_color(theme.muted_foreground)
-                    .child(format!("No hosts match \"{typed}\"."))
+                    .child(crate::i18n::t_text("No hosts match \"{1}\".", &[&typed], None))
                     .into_any_element()]
             } else {
                 suggestions
@@ -544,13 +551,13 @@ impl AddEnvironmentDialog {
             );
         }
         let error = self.error.clone();
-        let button_label = if adding {
+        let button_label = t(if adding {
             "Adding…"
         } else if self.route_target.is_some() {
             "Add route"
         } else {
             "Add environment"
-        };
+        });
         v_flex()
             .gap_3()
             .child(host_field)
@@ -562,14 +569,14 @@ impl AddEnvironmentDialog {
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .child(label("Username"))
+                            .child(label(t("Username")))
                             .child(kit::input_field(&self.ssh_user, 594., false, cx).w_full()),
                     )
                     .child(
                         v_flex()
                             .w(px(112.))
                             .flex_none()
-                            .child(label("Port"))
+                            .child(label(jsx("Port")))
                             .child(kit::input_field(&self.ssh_port, 110., false, cx).w_full()),
                     ),
             )
@@ -600,15 +607,15 @@ impl Render for AddEnvironmentDialog {
         let theme = cx.theme().clone();
         let (title, description) = match &self.route_target {
             Some((_, label)) => (
-                format!("Add a route to {label}"),
-                "Pair this machine again over another address, such as its Tailscale name. It joins the existing routes instead of adding a second machine.".to_owned(),
+                t_with("Add a route to {environment}", &[("environment", label)]),
+                t("Pair this machine again over another address, such as its Tailscale name. It joins the existing routes instead of adding a second machine."),
             ),
             None => (
-                "Add Environment".to_owned(),
-                "Pair another environment to this client.".to_owned(),
+                t("Add Environment"),
+                t("Pair another environment to this client."),
             ),
         };
-        let field = |label: &'static str, input: &Entity<InputState>, width: Option<f32>, cx: &App| {
+        let field = |label: String, input: &Entity<InputState>, width: Option<f32>, cx: &App| {
             v_flex()
                 .when_some(width, |d, w| d.w(px(w)).flex_none())
                 .when(width.is_none(), |d| d.flex_1().min_w_0())
@@ -626,13 +633,13 @@ impl Render for AddEnvironmentDialog {
                 )
         };
         let adding = self.adding;
-        let button_label = if adding {
+        let button_label = t(if adding {
             "Adding…"
         } else if self.route_target.is_some() {
             "Add route"
         } else {
             "Add environment"
-        };
+        });
         let ssh_mode = self.mode == Mode::Ssh;
         let cards = h_flex()
             .gap_3()
@@ -672,15 +679,15 @@ impl Render for AddEnvironmentDialog {
                         h_flex()
                             .items_start()
                             .gap_3()
-                            .child(field("Host", &self.host, None, cx))
-                            .child(field("Pairing code", &self.code, Some(160.), cx)),
+                            .child(field(jsx("Host"), &self.host, None, cx))
+                            .child(field(t("Pairing code"), &self.code, Some(160.), cx)),
                     )
                     .child(
                         div()
                             .mt_1()
                             .tw(10., 14.)
                             .text_color(theme.muted_foreground)
-                            .child("Paste a full pairing URL here to fill both fields automatically."),
+                            .child(jsx("Paste a full pairing URL here to fill both fields automatically.")),
                     ),
             )
             .children(self.error.clone().map(|error| {

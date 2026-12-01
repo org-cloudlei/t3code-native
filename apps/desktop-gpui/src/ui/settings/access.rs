@@ -4,6 +4,8 @@
 //! the pairing links and client sessions it issued. Pairing and revoking use the environment's
 //! `/api/auth` routes; the lists follow `subscribeAuthAccess`.
 
+use crate::i18n::{t, t_ctx, t_with};
+use crate::ui::settings::kit::jsx;
 use super::kit;
 use super::panes::{self, Folded, PaneDialog, machine_icon, pretty, sm_outline, xs_button};
 use super::{SettingsView, patch};
@@ -200,11 +202,11 @@ fn expires_in(iso: &str, now: chrono::DateTime<chrono::Utc>) -> String {
     };
     let total = (at.with_timezone(&chrono::Utc) - now).num_milliseconds();
     if total <= 0 {
-        return "Expired".into();
+        return t("Expired");
     }
     let total = total / 1000;
     if total < 5 {
-        return "Expires in a moment".into();
+        return t("Expires in a moment");
     }
     let (days, hours, minutes, seconds) = (
         total / 86_400,
@@ -223,16 +225,16 @@ fn expires_in(iso: &str, now: chrono::DateTime<chrono::Utc>) -> String {
         0
     };
     for (unit, value, suffix) in [
-        (3, days, "d"),
-        (2, hours, "h"),
-        (1, minutes, "m"),
-        (0, seconds, "s"),
+        (3, days, 'd'),
+        (2, hours, 'h'),
+        (1, minutes, 'm'),
+        (0, seconds, 's'),
     ] {
         if unit <= largest && (unit == largest || value > 0) {
-            parts.push(format!("{value}{suffix}"));
+            parts.push(kit::unit_label(value, suffix));
         }
     }
-    format!("Expires in {}", parts.join(" "))
+    t_with("Expires in {duration}", &[("duration", &parts.join(" "))])
 }
 
 /// `formatElapsedDurationLabel`.
@@ -242,11 +244,11 @@ fn elapsed(iso: &str, now: chrono::DateTime<chrono::Utc>) -> String {
     };
     let seconds = (now - at.with_timezone(&chrono::Utc)).num_seconds();
     match seconds {
-        ..5 => "just now".into(),
-        5..60 => format!("{seconds}s"),
-        60..3600 => format!("{}m", seconds / 60),
-        3600..86_400 => format!("{}h", seconds / 3600),
-        _ => format!("{}d", seconds / 86_400),
+        ..5 => t("just now"),
+        5..60 => kit::unit_label(seconds, 's'),
+        60..3600 => kit::unit_label(seconds / 60, 'm'),
+        3600..86_400 => kit::unit_label(seconds / 3600, 'h'),
+        _ => kit::unit_label(seconds / 86_400, 'd'),
     }
 }
 
@@ -393,16 +395,18 @@ impl AccessState {
 
 /// `summarizeAuthorizedClients`.
 fn summary(sessions: usize, links: usize) -> String {
-    let clients = if sessions == 1 {
-        "1 client".to_owned()
-    } else {
-        format!("{sessions} clients")
-    };
-    match links {
-        0 => clients,
-        1 => format!("{clients} · 1 pairing link"),
-        n => format!("{clients} · {n} pairing links"),
+    let clients = t_with(
+        "{count, plural, one {{count} client} other {{count} clients}}",
+        &[("count", &crate::i18n::number(sessions))],
+    );
+    if links == 0 {
+        return clients;
     }
+    let links = t_with(
+        "{count, plural, one {{count} pairing link} other {{count} pairing links}}",
+        &[("count", &crate::i18n::number(links))],
+    );
+    format!("{clients} · {links}")
 }
 
 impl SettingsView {
@@ -426,7 +430,7 @@ impl SettingsView {
         &mut self,
         path: &'static str,
         body: Option<Value>,
-        failure: &'static str,
+        failure: String,
         cx: &mut Context<Self>,
         done: impl FnOnce(&mut Self, Result<Value, String>, &mut Context<Self>) + 'static,
     ) {
@@ -459,7 +463,7 @@ impl SettingsView {
         self.access_request(
             "/api/auth/pairing-links/revoke",
             Some(json!({ "id": id })),
-            "Could not revoke pairing link",
+            t("Could not revoke pairing link"),
             cx,
             |this, _, _| this.panes.access.revoking_link = None,
         );
@@ -473,7 +477,7 @@ impl SettingsView {
         self.access_request(
             "/api/auth/clients/revoke",
             Some(json!({ "sessionId": session_id })),
-            "Could not revoke client access",
+            t("Could not revoke client access"),
             cx,
             |this, _, _| this.panes.access.revoking_client = None,
         );
@@ -487,21 +491,24 @@ impl SettingsView {
         self.access_request(
             "/api/auth/clients/revoke-others",
             None,
-            "Could not revoke other clients",
+            t("Could not revoke other clients"),
             cx,
             |this, result, cx| {
                 this.panes.access.revoking_others = false;
                 if let Ok(result) = result {
                     let count = result.get("revokedCount").and_then(Value::as_u64).unwrap_or(0);
                     let title = if count == 1 {
-                        "Revoked 1 other client".to_owned()
+                        t("Revoked 1 other client")
                     } else {
-                        format!("Revoked {count} clients")
+                        t_with(
+                            "{count, plural, other {Revoked {count} clients}}",
+                            &[("count", &crate::i18n::number(count))],
+                        )
                     };
                     this.stores.show_toast(
-                        Toast::success(title).description(
+                        Toast::success(title).description(t(
                             "Other paired clients will need a new pairing link before reconnecting.",
-                        ),
+                        )),
                         cx,
                     );
                 }
@@ -580,7 +587,7 @@ impl SettingsView {
                             *creating = false;
                         }
                         this.stores.show_toast(
-                            Toast::error("Could not create pairing URL").error_description(error),
+                            Toast::error(t("Could not create pairing URL")).error_description(error),
                             cx,
                         );
                     }
@@ -656,9 +663,9 @@ impl SettingsView {
         .collect::<Vec<_>>()
         .join(" · ");
         let mut rows: Vec<AnyElement> = vec![
-            kit::row("access-version", "Version")
+            kit::row("access-version", t("Version"))
                 .desc(pretty(if version_text.is_empty() {
-                    "Loading…".to_owned()
+                    t("Loading…")
                 } else {
                     version_text
                 }))
@@ -667,7 +674,7 @@ impl SettingsView {
                         div()
                             .tw_xs()
                             .text_color(theme.muted_foreground)
-                            .child("Up to date"),
+                            .child(t("Up to date")),
                     )
                 })
                 .into_any_element(),
@@ -680,17 +687,19 @@ impl SettingsView {
             let stores = self.stores.clone();
             let copied = url.clone();
             rows.push(
-                kit::row("access-mcp-url", "MCP URL")
-                    .desc(pretty(format!(
-                        "Give this URL to an agent running on this machine: {url}"
+                kit::row("access-mcp-url", t("MCP URL"))
+                    .desc(pretty(t_with(
+                        "Give this URL to an agent running on this machine: {url}",
+                        &[("url", &url)],
                     )))
                     .control(
-                        sm_outline("access-mcp-copy", "Copy", true, cx).on_click(
+                        sm_outline("access-mcp-copy", t("Copy"), true, cx).on_click(
                             move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
                                 stores.show_toast(
-                                    Toast::success("MCP URL copied").description(format!(
-                                        "Add it to an agent, e.g. claude mcp add --transport http t3 {copied}"
+                                    Toast::success(t("MCP URL copied")).description(t_with(
+                                        "Add it to an agent, e.g. claude mcp add --transport http t3 {url}",
+                                        &[("url", &copied)],
                                     )),
                                     cx,
                                 );
@@ -705,8 +714,8 @@ impl SettingsView {
                 && raw.pointer("/managedPolicy/limits/previewTunnel") != Some(&json!(false));
             let stores = self.stores.clone();
             rows.push(
-                kit::row("access-preview-tunnel", "Preview tunnel")
-                    .desc(pretty("Lets other devices open this machine's local servers: browser tabs loaded on the device, Open on this device, and port forwarding. Off: browser tabs stream from this machine."))
+                kit::row("access-preview-tunnel", t("Preview tunnel"))
+                    .desc(pretty(t("Lets other devices open this machine's local servers: browser tabs loaded on the device, Open on this device, and port forwarding. Off: browser tabs stream from this machine.")))
                     .control(kit::switch(
                         "access-preview-tunnel",
                         on,
@@ -776,7 +785,7 @@ impl SettingsView {
                             .py_3()
                             .tw_xs()
                             .text_color(theme.muted_foreground.opacity(0.6))
-                            .child("No pairing links or client sessions.")
+                            .child(jsx("No pairing links or client sessions."))
                             .into_any_element(),
                     );
                 }
@@ -787,7 +796,7 @@ impl SettingsView {
                         .py_3()
                         .tw_xs()
                         .text_color(theme.muted_foreground)
-                        .child("This connection can create access links but cannot view authorized clients.")
+                        .child(jsx("This connection can create access links but cannot view authorized clients."))
                         .into_any_element(),
                 );
             }
@@ -848,12 +857,12 @@ impl SettingsView {
                         .items_start()
                         .justify_between()
                         .gap_3()
-                        .child(div().text_color(theme.foreground).child(title))
+                        .child(div().text_color(theme.foreground).child(t(title)))
                         .child(div().flex_none().text_color(theme.muted_foreground).child(
                             if grants(session, scope) {
-                                "Allowed"
+                                t_ctx("Allowed", "permission state")
                             } else {
-                                "Not granted"
+                                t("Not granted")
                             },
                         ))
                 };
@@ -864,7 +873,7 @@ impl SettingsView {
                     .child(
                         div()
                             .text_color(theme.muted_foreground)
-                            .child("These permissions apply to this client’s current connection."),
+                            .child(jsx("These permissions apply to this client’s current connection.")),
                     )
                     .child(v_flex().gap_2().children(SCOPES.chunks(2).map(|pair| {
                         h_flex()
@@ -879,7 +888,7 @@ impl SettingsView {
                 .py_3()
                 .tw_xs()
                 .text_color(theme.muted_foreground)
-                .child(if !connected {
+                .child(t(if !connected {
                     "Connect to this environment to view this session’s permissions."
                 } else {
                     match session {
@@ -891,7 +900,7 @@ impl SettingsView {
                         }
                         None => "Checking permissions…",
                     }
-                })
+                }))
                 .into_any_element(),
         };
         let muted = theme.muted_foreground;
@@ -906,7 +915,7 @@ impl SettingsView {
                     .tw_sm()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.foreground)
-                    .child("Permissions")
+                    .child(t("Permissions"))
                     .child(
                         lucide(if open {
                             Lucide::ChevronDown
@@ -948,7 +957,7 @@ impl SettingsView {
                     let _ = reset.update(cx, |this, _| this.panes.access.icon_menu = false);
                 }
             })
-            .trigger(popup::trigger(trigger).tooltip("More actions for this machine"))
+            .trigger(popup::trigger(trigger).tooltip(t("More actions for this machine")))
             .content(move |_, _, cx| {
                 let theme = cx.theme().clone();
                 let open = view
@@ -964,7 +973,7 @@ impl SettingsView {
                             .mx(px(-2.))
                             .text_color(theme.muted_foreground.opacity(0.8)),
                     )
-                    .child("Icon")
+                    .child(jsx("Icon"))
                     .child(
                         lucide(Lucide::ChevronRight)
                             .size(px(16.))
@@ -1000,7 +1009,7 @@ impl SettingsView {
                                     .max_w(px(240.))
                                     .tw_sm()
                                     .opacity(0.64)
-                                    .child(lock),
+                                    .child(t(lock)),
                             )
                             .child(popup::separator(cx))
                         })
@@ -1018,7 +1027,7 @@ impl SettingsView {
                                         .flex_none()
                                         .text_color(theme.muted_foreground),
                                 )
-                                .child(div().flex_1().min_w_0().truncate().child(*label))
+                                .child(div().flex_1().min_w_0().truncate().child(t(label)))
                                 .when(value == detected_kind, |d| {
                                     d.child(
                                         div()
@@ -1026,9 +1035,9 @@ impl SettingsView {
                                             .tw_xs()
                                             .text_color(theme.muted_foreground)
                                             .child(if has_detected {
-                                                "detected"
+                                                t_ctx("detected", "machine kind detected automatically")
                                             } else {
-                                                "default"
+                                                t_ctx("default", "machine kind used when none is detected")
                                             }),
                                     )
                                 })
@@ -1065,7 +1074,7 @@ impl SettingsView {
                 xs_button(
                     "access-use-in-another-app",
                     Some(Lucide::Plug),
-                    "Use in another app (MCP)",
+                    jsx("Use in another app (MCP)"),
                     Variant::Outline,
                     true,
                     cx,
@@ -1080,11 +1089,11 @@ impl SettingsView {
                 xs_button(
                     "access-revoke-others",
                     None,
-                    if revoking {
+                    t(if revoking {
                         "Revoking…"
                     } else {
                         "Revoke others"
-                    },
+                    }),
                     Variant::DestructiveOutline,
                     others_enabled,
                     cx,
@@ -1099,7 +1108,7 @@ impl SettingsView {
                             });
                         if revokes_devices {
                             this.request_connect_revoke(
-                                "Revoke all other clients?".into(),
+                                t("Revoke all other clients?"),
                                 connect_devices::Revoke::Others,
                                 window,
                                 cx,
@@ -1114,7 +1123,7 @@ impl SettingsView {
                 xs_button(
                     "access-create-link",
                     Some(Lucide::Plus),
-                    "Create link",
+                    t("Create link"),
                     Variant::Primary,
                     true,
                     cx,
@@ -1158,7 +1167,7 @@ impl SettingsView {
                             div()
                                 .mb_1()
                                 .font_weight(FontWeight::MEDIUM)
-                                .child("Granted scopes"),
+                                .child(jsx("Granted scopes")),
                         )
                         .child(v_flex().gap_0p5().children(scopes.iter().map(|scope| {
                             div()
@@ -1169,11 +1178,10 @@ impl SettingsView {
                 })
                 .build(window, cx)
             })
-            .child(if count == 1 {
-                "1 scope".to_owned()
-            } else {
-                format!("{count} scopes")
-            })
+            .child(t_with(
+                "{count, plural, one {{count} scope} other {{count} scopes}}",
+                &[("count", &crate::i18n::number(count))],
+            ))
             .into_any_element()
     }
 
@@ -1187,15 +1195,15 @@ impl SettingsView {
         let now = chrono::Utc::now();
         let expires = str_of(link, "expiresAt").unwrap_or_default();
         let created = str_of(link, "createdAt").unwrap_or_default();
-        let label = str_of(link, "label").unwrap_or("Pairing link").to_owned();
+        let label = str_of(link, "label").map_or_else(|| t("Pairing link"), str::to_owned);
         let shareable = credential
             .as_deref()
             .and_then(|credential| self.shareable_pairing_url(credential));
         let note = match (&credential, &shareable) {
-            (None, _) => Some("Create a new link to share from this client."),
-            (Some(_), None) => Some(
+            (None, _) => Some(jsx("Create a new link to share from this client.")),
+            (Some(_), None) => Some(jsx(
                 "Copy the token and pair from another client using this backend's reachable host.",
-            ),
+            )),
             (Some(_), Some(_)) => None,
         };
         let share_open = self.panes.network.share_open.contains(&id);
@@ -1204,7 +1212,7 @@ impl SettingsView {
             xs_button(
                 SharedString::from(format!("share-link-{id}")),
                 Some(Lucide::QrCode),
-                "Share",
+                jsx("Share"),
                 Variant::Outline,
                 true,
                 cx,
@@ -1225,7 +1233,7 @@ impl SettingsView {
             xs_button(
                 SharedString::from(format!("copy-code-{id}")),
                 None,
-                "Copy code",
+                t("Copy code"),
                 Variant::Outline,
                 true,
                 cx,
@@ -1251,7 +1259,7 @@ impl SettingsView {
                             .child(Self::status_dot(
                                 SharedString::from(format!("link-dot-{id}")),
                                 extra.warning,
-                                format!("Link created at {}", timestamp(created)),
+                                t_with("Link created at {time}", &[("time", &timestamp(created))]),
                             ))
                             .child(
                                 div()
@@ -1291,7 +1299,7 @@ impl SettingsView {
                     xs_button(
                         SharedString::from(format!("revoke-link-{id}")),
                         None,
-                        if revoking { "Revoking…" } else { "Revoke" },
+                        t(if revoking { "Revoking…" } else { "Revoke" }),
                         Variant::DestructiveOutline,
                         enabled,
                         cx,
@@ -1316,10 +1324,10 @@ impl SettingsView {
         let now = chrono::Utc::now();
         let last = str_of(session, "lastConnectedAt");
         let tooltip = match (live, last) {
-            (true, Some(at)) => format!("Connected for {}", elapsed(at, now)),
-            (true, None) => "Connected".to_owned(),
-            (false, Some(at)) => format!("Last connected at {}", timestamp(at)),
-            (false, None) => "Not connected yet.".to_owned(),
+            (true, Some(at)) => t_with("Connected for {duration}", &[("duration", &elapsed(at, now))]),
+            (true, None) => t("Connected"),
+            (false, Some(at)) => t_with("Last connected at {time}", &[("time", &timestamp(at))]),
+            (false, None) => t("Not connected yet."),
         };
         let client = session.get("client").cloned().unwrap_or(Value::Null);
         let device = str_of(&client, "deviceType")
@@ -1398,7 +1406,7 @@ impl SettingsView {
                                         .text_size(px(10.))
                                         .line_height(px(12.))
                                         .text_color(theme.muted_foreground.opacity(0.8))
-                                        .child("This device"),
+                                        .child(t("This device")),
                                 )
                             }),
                     )
@@ -1422,7 +1430,7 @@ impl SettingsView {
                     xs_button(
                         SharedString::from(format!("revoke-client-{id}")),
                         None,
-                        if revoking { "Revoking…" } else { "Revoke" },
+                        t(if revoking { "Revoking…" } else { "Revoke" }),
                         Variant::DestructiveOutline,
                         enabled,
                         cx,
@@ -1433,7 +1441,7 @@ impl SettingsView {
                         b.on_click(cx.listener(move |this, _, window, cx| {
                             if connect_session {
                                 this.request_connect_revoke(
-                                    format!("Revoke {name}?"),
+                                    t_with("Revoke {name}?", &[("name", &name)]),
                                     connect_devices::Revoke::Client(revoke_id.clone()),
                                     window,
                                     cx,
@@ -1470,7 +1478,7 @@ impl SettingsView {
             .collect();
         let preset = |id: &'static str, label: &'static str, scopes: Vec<&'static str>| {
             let delegatable = delegatable.clone();
-            xs_button(id, None, label, Variant::Outline, !creating, cx).when(!creating, |b| {
+            xs_button(id, None, t(label), Variant::Outline, !creating, cx).when(!creating, |b| {
                 b.on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(PaneDialog::CreateLink {
                         scopes: current, ..
@@ -1516,15 +1524,15 @@ impl SettingsView {
                             div()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.foreground)
-                                .child(*title),
+                                .child(t(title)),
                         )
                         .child(
                             div()
                                 .line_height(px(16.5))
                                 .text_color(theme.muted_foreground)
-                                .child(*description),
+                                .child(t(description)),
                         )
-                        .children(warning.map(|text| div().text_color(extra.warning_foreground).child(text))),
+                        .children(warning.map(|text| div().text_color(extra.warning_foreground).child(t(text)))),
                 )
                 .when(!creating, |d| {
                     d.on_click(cx.listener(move |this, _, _, cx| {
@@ -1536,11 +1544,11 @@ impl SettingsView {
                 })
         });
         let status = if selected.is_empty() {
-            Some((theme.danger, "Select at least one permission."))
+            Some((theme.danger, jsx("Select at least one permission.")))
         } else if selected.contains(&"access:write") {
             Some((
                 extra.warning_foreground,
-                "This client can create or revoke access for other devices.",
+                jsx("This client can create or revoke access for other devices."),
             ))
         } else {
             None
@@ -1557,10 +1565,10 @@ impl SettingsView {
                         div()
                             .tw(20., 27.5)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Create pairing link"),
+                            .child(jsx("Create pairing link")),
                     )
                     .child(div().tw_sm().text_color(theme.muted_foreground).child(
-                        "Generate a one-time link that another device can use to pair with this backend as an authorized client.",
+                        jsx("Generate a one-time link that another device can use to pair with this backend as an authorized client."),
                     )),
             )
             .child(
@@ -1581,7 +1589,7 @@ impl SettingsView {
                                     .tw_xs()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.foreground)
-                                    .child("Client label (optional)"),
+                                    .child(jsx("Client label (optional)")),
                             )
                             .child(panes::wide_input(&self.panes.pairing_label, cx)),
                     )
@@ -1599,12 +1607,12 @@ impl SettingsView {
                                                 div()
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(theme.foreground)
-                                                    .child("Permissions"),
+                                                    .child(t("Permissions")),
                                             )
                                             .child(
                                                 div()
                                                     .text_color(theme.muted_foreground)
-                                                    .child("Limit what the paired client can do."),
+                                                    .child(jsx("Limit what the paired client can do.")),
                                             ),
                                     )
                                     .child(
@@ -1646,7 +1654,7 @@ impl SettingsView {
                         dialog::button_with(
                             "create-link-cancel",
                             None,
-                            "Cancel",
+                            t("Cancel"),
                             Variant::Outline,
                             !creating,
                             cx,
@@ -1661,7 +1669,7 @@ impl SettingsView {
                         dialog::button_with(
                             "create-link-confirm",
                             None,
-                            if creating { "Creating…" } else { "Create link" },
+                            t(if creating { "Creating…" } else { "Create link" }),
                             Variant::Primary,
                             can_create,
                             cx,
@@ -1695,7 +1703,7 @@ impl SettingsView {
                         .pr_8()
                         .tw(20., 27.5)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(format!("Use T3 Code in another app (MCP) · {label}")),
+                        .child(format!("{} · {label}", t("Use T3 Code in another app (MCP)"))),
                 ),
             )
             .child(
@@ -1715,7 +1723,7 @@ impl SettingsView {
                         div()
                             .tw_base()
                             .font_weight(FontWeight::MEDIUM)
-                            .child("T3 Connect is not available in this build."),
+                            .child(t("T3 Connect is not available in this build.")),
                     ),
             )
             .child(

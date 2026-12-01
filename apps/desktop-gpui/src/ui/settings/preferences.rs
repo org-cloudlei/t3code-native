@@ -2,6 +2,8 @@
 //! and SnapShots (`SettingsPanels.tsx`, `ThemeSettings.tsx`, `KeybindingsSettings.tsx`,
 //! `SnapShotSettings.tsx`).
 
+use crate::i18n::{t, t_ctx, t_with};
+use crate::ui::settings::kit::jsx;
 use super::kit::{self, Row, choice};
 use super::{SettingsView, client_default, set_client};
 use crate::prefs::Prefs;
@@ -33,7 +35,7 @@ impl SettingsView {
         &self,
         id: &'static str,
         title: &'static str,
-        description: &'static str,
+        description: impl IntoElement,
         read: fn(&Prefs) -> bool,
         write: fn(&mut Prefs, bool),
         cx: &App,
@@ -42,7 +44,7 @@ impl SettingsView {
         let checked = read(prefs);
         let default = read(&Prefs::default());
         let (reset, toggle) = (self.stores.clone(), self.stores.clone());
-        kit::row(id, title)
+        kit::row(id, t(title))
             .desc(description)
             .reset(checked != default, move |_, cx| {
                 reset
@@ -65,8 +67,8 @@ impl SettingsView {
     pub(super) fn render_general(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let grouping = self.client("sidebarProjectGroupingMode", cx);
         let (reset, toggle) = (self.stores.clone(), self.stores.clone());
-        let project_grouping = kit::row("project-grouping", "Project grouping")
-            .desc("Combine matching repositories across environments.")
+        let project_grouping = kit::row("project-grouping", t("Project grouping"))
+            .desc(jsx("Combine matching repositories across environments."))
             .reset(
                 grouping != client_default("sidebarProjectGroupingMode"),
                 move |_, cx| {
@@ -89,59 +91,59 @@ impl SettingsView {
                 cx,
             ));
         let language = self.client("language", cx);
-        let mut languages = vec![choice("system", "System default")];
+        let mut languages = vec![choice("system", t("System default"))];
         languages.extend(LANGUAGES.iter().map(|(id, name)| choice(*id, *name)));
         vec![
-            kit::section("Notifications")
+            kit::section(t("Notifications"))
                 .child(self.client_choice(
                     "thread-notifications",
                     "Thread notifications",
-                    "System alerts when a thread finishes, fails, or needs input or approval. Applies to this device while T3 Code is open.",
+                    t("System alerts when a thread finishes, fails, or needs input or approval. Applies to this device while T3 Code is open."),
                     "notificationMode",
                     vec![
-                        choice("off", "Off"),
-                        choice("notifications", "Notifications only"),
-                        choice("sound", "Sound only"),
-                        choice("notifications-and-sound", "Notifications with sound"),
+                        choice("off", t("Off")),
+                        choice("notifications", t("Notifications only")),
+                        choice("sound", t("Sound only")),
+                        choice("notifications-and-sound", t("Notifications with sound")),
                     ],
                     cx,
                 ).control_width(224.))
                 .child(self.client_toggle(
                     "in-app-notifications",
                     "In-app notifications",
-                    "Show a toast when another thread finishes, fails, or needs input or approval while this app has focus.",
+                    jsx("Show a toast when another thread finishes, fails, or needs input or approval while this app has focus."),
                     "inAppNotificationsEnabled",
                     cx,
                 ))
                 .into_any_element(),
-            kit::section("Sidebar")
+            kit::section(t("Sidebar"))
                 .child(project_grouping)
                 .child(self.client_choice(
                     "project-order",
                     "Project order",
-                    "Order of projects in the sidebar project picker and command palette.",
+                    jsx("Order of projects in the sidebar project picker and command palette."),
                     "sidebarProjectSortOrder",
                     vec![
-                        choice("updated_at", "Last user message"),
-                        choice("created_at", "Created at"),
-                        choice("manual", "Manual"),
+                        choice("updated_at", t("Last user message")),
+                        choice("created_at", t("Created at")),
+                        choice("manual", t("Manual")),
                     ],
                     cx,
                 ).control_width(176.))
                 .child(self.pref_toggle(
                     "working-shelf",
                     "Working section",
-                    "Fold working and monitoring threads into a Working section. They return to the top of the inbox when they need you. The boring sidebar in Labs has no Working section.",
+                    jsx("Fold working and monitoring threads into a Working section. They return to the top of the inbox when they need you. The boring sidebar in Labs has no Working section."),
                     |p| p.working_shelf,
                     |p, v| p.working_shelf = v,
                     cx,
                 ))
                 .into_any_element(),
-            kit::section("Confirmations")
+            kit::section(t("Confirmations"))
                 .child(self.pref_toggle(
                     "unpin-confirmation",
                     "Unpin confirmation",
-                    "Ask before unpinning a thread from the pinned section.",
+                    jsx("Ask before unpinning a thread from the pinned section."),
                     |p| p.confirm_thread_unpin,
                     |p, v| p.confirm_thread_unpin = v,
                     cx,
@@ -149,7 +151,7 @@ impl SettingsView {
                 .child(self.pref_toggle(
                     "archive-confirmation",
                     "Archive confirmation",
-                    "Require a second click on the inline archive action before a thread is archived.",
+                    jsx("Require a second click on the inline archive action before a thread is archived."),
                     |p| p.confirm_thread_archive,
                     |p, v| p.confirm_thread_archive = v,
                     cx,
@@ -157,7 +159,7 @@ impl SettingsView {
                 .child(self.pref_toggle(
                     "delete-confirmation",
                     "Delete confirmation",
-                    "Ask before deleting a thread and its chat history.",
+                    jsx("Ask before deleting a thread and its chat history."),
                     |p| p.confirm_thread_delete,
                     |p, v| p.confirm_thread_delete = v,
                     cx,
@@ -165,33 +167,33 @@ impl SettingsView {
                 .child(self.client_toggle(
                     "terminal-close-confirmation",
                     "Terminal close confirmation",
-                    "Ask before closing terminals and stopping their running processes.",
+                    jsx("Ask before closing terminals and stopping their running processes."),
                     "confirmTerminalClose",
                     cx,
                 ))
                 .into_any_element(),
-            kit::section("Display")
+            kit::section(t("Display"))
                 .child(self.client_choice(
                     "language",
                     "Language",
-                    "System default follows your browser or OS language.",
+                    jsx("System default follows your browser or OS language."),
                     "language",
                     languages,
                     cx,
                 ).control_label(if LANGUAGES.iter().any(|(id, _)| language == json!(id)) {
                     None
                 } else {
-                    Some("System default")
+                    Some(t("System default"))
                 }))
                 .child(self.client_choice(
                     "time-format",
                     "Time format",
-                    "System default follows your browser or OS clock preference.",
+                    jsx("System default follows your browser or OS clock preference."),
                     "timestampFormat",
                     vec![
-                        choice("locale", "System default"),
-                        choice("12-hour", "12-hour"),
-                        choice("24-hour", "24-hour"),
+                        choice("locale", t("System default")),
+                        choice("12-hour", t("12-hour")),
+                        choice("24-hour", t("24-hour")),
                     ],
                     cx,
                 ))
@@ -207,19 +209,22 @@ impl SettingsView {
         };
         let send = self.client("sendShortcut", cx);
         let follow_up = match send.as_str() {
-            Some("mod-enter-multiline") => format!(
-                "Queue follow-ups while the agent runs or steer the current run. Press {modifier} + Enter for single-line prompts or {modifier} + Shift + Enter for multiline prompts to do the opposite for one message."
+            Some("mod-enter-multiline") => t_with(
+                "Queue follow-ups while the agent runs or steer the current run. Press {modifier} + Enter for single-line prompts or {modifier} + Shift + Enter for multiline prompts to do the opposite for one message.",
+                &[("modifier", modifier)],
             ),
-            Some("mod-enter") => format!(
-                "Queue follow-ups while the agent runs or steer the current run. Press {modifier} + Shift + Enter to do the opposite for one message."
+            Some("mod-enter") => t_with(
+                "Queue follow-ups while the agent runs or steer the current run. Press {modifier} + Shift + Enter to do the opposite for one message.",
+                &[("modifier", modifier)],
             ),
-            _ => format!(
-                "Queue follow-ups while the agent runs or steer the current run. Press {modifier} + Enter to do the opposite for one message."
+            _ => t_with(
+                "Queue follow-ups while the agent runs or steer the current run. Press {modifier} + Enter to do the opposite for one message.",
+                &[("modifier", modifier)],
             ),
         };
         let behavior = self.stores.prefs.read(cx).prefs.follow_up_behavior.clone();
         let (reset, pick) = (self.stores.clone(), self.stores.clone());
-        let follow_up_row = kit::row("follow-up-behavior", "Follow-up behavior")
+        let follow_up_row = kit::row("follow-up-behavior", t("Follow-up behavior"))
             .desc(follow_up)
             .reset(
                 behavior != Prefs::default().follow_up_behavior,
@@ -235,7 +240,7 @@ impl SettingsView {
             .control(
                 kit::select(
                     "follow-up-behavior",
-                    vec![choice("queue", "Queue"), choice("steer", "Steer")],
+                    vec![choice("queue", t("Queue")), choice("steer", t("Steer"))],
                     behavior,
                     move |value, _, cx| {
                         pick.prefs.update(cx, |store, cx| {
@@ -246,19 +251,21 @@ impl SettingsView {
                 .auto_width(),
             );
         let side_target = if self.client("sideThreadOpenTarget", cx) == json!("main") {
-            format!(
-                "Where a click opens a subagent, a side chat, or a thread on a linked environment. {modifier}-click or middle-click opens it in the side panel instead."
+            t_with(
+                "Where a click opens a subagent, a side chat, or a thread on a linked environment. {modifier}-click or middle-click opens it in the side panel instead.",
+                &[("modifier", modifier)],
             )
         } else {
-            format!(
-                "Where a click opens a subagent, a side chat, or a thread on a linked environment. {modifier}-click or middle-click opens it in the main view instead."
+            t_with(
+                "Where a click opens a subagent, a side chat, or a thread on a linked environment. {modifier}-click or middle-click opens it in the main view instead.",
+                &[("modifier", modifier)],
             )
         };
         let skills = self
             .client_toggle(
                 "skills-in-slash-menu",
                 "Show skills in slash menu",
-                "Also include skills in the / command menu. Skills always appear when you type $.",
+                t("Also include skills in the / command menu. Skills always appear when you type $."),
                 "showSkillsInSlashMenu",
                 cx,
             )
@@ -267,75 +274,78 @@ impl SettingsView {
             .client_choice(
                 "send-shortcut",
                 "Send shortcut",
-                "Choose when Enter sends a prompt or inserts a new line",
+                t("Choose when Enter sends a prompt or inserts a new line"),
                 "sendShortcut",
                 vec![
                     choice("enter", "Enter"),
                     choice(
                         "mod-enter-multiline",
-                        format!("{modifier} + Enter for multiline prompts"),
+                        t_with("{modifierLabel} + Enter for multiline prompts", &[("modifierLabel", modifier)]),
                     ),
-                    choice("mod-enter", format!("{modifier} + Enter always")),
+                    choice(
+                        "mod-enter",
+                        t_with("{modifierLabel} + Enter always", &[("modifierLabel", modifier)]),
+                    ),
                 ],
                 cx,
             )
             .select_check()
             .control_auto_width();
         vec![
-            kit::section("Composer")
+            kit::section(t("Composer"))
                 .child(self.client_toggle(
                     "composer-rich-text",
                     "Rich text composer",
-                    "Show formatted Markdown as you type.",
+                    t("Show formatted Markdown as you type."),
                     "composerRichTextEnabled",
                     cx,
                 ))
                 .child(send_row)
                 .child(self.fold("chat-composer", vec![skills], cx))
                 .into_any_element(),
-            kit::section("Follow-ups").child(follow_up_row).into_any_element(),
-            kit::section("Subagents and side chats")
+            kit::section(t("Follow-ups")).child(follow_up_row).into_any_element(),
+            kit::section(t("Subagents and side chats"))
                 .child(self.client_choice(
                     "side-thread-open-target",
                     "Open subagents and side chats in",
                     side_target,
                     "sideThreadOpenTarget",
-                    vec![choice("panel", "Side panel"), choice("main", "Main view")],
+                    vec![choice("panel", t("Side panel")), choice("main", t("Main view"))],
                     cx,
                 ).control_auto_width())
                 .into_any_element(),
-            kit::section("Activity")
+            kit::section(t("Activity"))
                 .child(self.client_choice(
                     "tool-call-visibility",
                     "Tool calls in chat",
-                    "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show.",
+                    t("Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show."),
                     "toolCallVisibility",
                     vec![
-                        choice("showAll", "Show all"),
-                        choice("hideSuccessful", "Hide successful"),
-                        choice("hideAll", "Hide all"),
-                        choice("zen", "Zen"),
+                        choice("showAll", t("Show all")),
+                        choice("hideSuccessful", t("Hide successful")),
+                        choice("hideAll", t("Hide all")),
+                        choice("zen", t_ctx("Zen", "tool call visibility")),
                     ],
                     cx,
                 ))
                 .into_any_element(),
-            kit::section("Screen reader")
+            kit::section(t("Screen reader"))
                 .child(self.client_choice(
                     "screen-reader-announcements",
                     "Screen reader announcements",
-                    "What a screen reader hears from the open thread: a turn starting, needing you, and ending. Status and messages adds what the agent writes before its last message. Everything adds each step.",
+                    t("What a screen reader hears from the open thread: a turn starting, needing you, and ending. Status and messages adds what the agent writes before its last message. Everything adds each step."),
                     "screenReaderAnnouncements",
                     vec![
-                        choice("status", "Status only"),
-                        choice("messages", "Status and messages"),
-                        choice("everything", "Everything"),
+                        choice("status", t("Status only")),
+                        choice("messages", t("Status and messages")),
+                        choice("everything", t("Everything")),
                     ],
                     cx,
                 ).control_width(192.))
                 .child(self.client_toggle(
                     "screen-reader-window-title",
                     "Screen reader window title",
-                    "Start the window title with the thread's status, like Needs approval, and its name, so screen readers read them first when you switch apps. Taskbars, shared screens, and time trackers see it too.",
+                    t("Start the window title with the thread's status, like Needs approval, and its name, so screen readers read them first when you switch apps. Taskbars, shared screens, and time trackers see it too."),
                     "screenReaderWindowTitle",
                     cx,
                 ))
@@ -346,14 +356,14 @@ impl SettingsView {
     pub(super) fn render_diffs(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let collapsed = self.client("diffFilesCollapsed", cx) == json!(true);
         let (reset, pick) = (self.stores.clone(), self.stores.clone());
-        let file_state = kit::row("default-diff-file-state", "Default diff file state")
-            .desc("Start with files expanded or collapsed when opening diffs or a pull request's Code tab.")
+        let file_state = kit::row("default-diff-file-state", t("Default diff file state"))
+            .desc(t("Start with files expanded or collapsed when opening diffs or a pull request's Code tab."))
             .reset(!collapsed, move |_, cx| {
                 set_client(&reset, "diffFilesCollapsed", json!(true), cx)
             })
             .control(kit::select(
                 "default-diff-file-state",
-                vec![choice("expanded", "Expanded"), choice("collapsed", "Collapsed")],
+                vec![choice("expanded", t("Expanded")), choice("collapsed", t("Collapsed"))],
                 if collapsed { "collapsed" } else { "expanded" },
                 move |value, _, cx| {
                     set_client(&pick, "diffFilesCollapsed", json!(value.as_ref() == "collapsed"), cx)
@@ -376,52 +386,55 @@ impl SettingsView {
             .client_choice(
                 "diff-color-scheme",
                 "Diff colors",
-                "Choose colors for additions and deletions, including change counts.",
+                t("Choose colors for additions and deletions, including change counts."),
                 "diffColorScheme",
                 vec![
-                    choice("red-green", "Red & green (default)"),
-                    choice("blue-orange", "Blue & orange"),
+                    choice("red-green", jsx("Red & green (default)")),
+                    choice("blue-orange", t("Blue & orange")),
                 ],
                 cx,
             )
             .control_leading(dots)
-            .control_label(Some(if blue_orange {
+            .control_label(Some(t(if blue_orange {
                 "Blue & orange"
             } else {
                 "Red & green"
-            }));
+            })));
         vec![
-            kit::section("Diffs")
+            kit::section(t("Diffs"))
                 .child(self.client_choice(
                     "diff-layout",
                     "Diff layout",
-                    "Show diffs stacked or side by side. The toggle in the diff toolbar changes this too.",
+                    t("Show diffs stacked or side by side. The toggle in the diff toolbar changes this too."),
                     "diffLayout",
-                    vec![choice("stacked", "Stacked"), choice("split", "Side by side")],
+                    vec![
+                        choice("stacked", t_ctx("Stacked", "diff layout")),
+                        choice("split", t_ctx("Split", "diff layout")),
+                    ],
                     cx,
                 ))
                 .child(self.client_toggle(
                     "hide-whitespace-changes",
                     "Hide whitespace changes",
-                    "Set whether the diff panel ignores whitespace-only edits by default.",
+                    t("Set whether the diff panel ignores whitespace-only edits by default."),
                     "diffIgnoreWhitespace",
                     cx,
                 ))
                 .child(file_state)
                 .child(colors)
                 .into_any_element(),
-            kit::section("Pull requests")
+            kit::section(t("Pull requests"))
                 .child(self.client_toggle(
                     "proactive-panels",
                     "Open pull requests and changes panels proactively",
-                    "Open linked pull requests first. Otherwise, open Changes for edits to at least 3 files or 50 lines.",
+                    t("Open linked pull requests first. Otherwise, open Changes for edits to at least 3 files or 50 lines."),
                     "proactivePanelsEnabled",
                     cx,
                 ))
                 .child(self.client_toggle(
                     "pull-request-links-open-in-app",
                     "Open pull requests in T3 Code",
-                    "Clicking a pull request link opens it in T3 Code. Turn off to open pull request links like any other link, on your git host.",
+                    t("Clicking a pull request link opens it in T3 Code. Turn off to open pull request links like any other link, on your git host."),
                     "pullRequestLinksOpenInApp",
                     cx,
                 ))
@@ -454,18 +467,18 @@ impl SettingsView {
                     .text_color(extra.warning),
             )
             .child(div().child("SnapShots are not available in the native desktop client yet."));
-        let row = kit::row("snap-shot-enabled", div().opacity(0.64).child("SnapShots"))
-            .desc(div().opacity(0.64).child("Capture a window and attach it to your current draft."))
+        let row = kit::row("snap-shot-enabled", div().opacity(0.64).child(t("SnapShots")))
+            .desc(div().opacity(0.64).child(t("Capture a window and attach it to your current draft.")))
             .control(
                 h_flex()
                     .gap_2()
                     .when(enabled, |d| {
-                        d.child(kit::outline_button_xs("snap-shot-setup", None, "Continue setup", false, cx))
+                        d.child(kit::outline_button_xs("snap-shot-setup", None, t("Continue setup"), false, cx))
                     })
                     .child(kit::switch("snap-shot-enabled", enabled, false, |_, _, _| {}, cx)),
             );
         vec![
-            kit::section("SnapShots")
+            kit::section(t("SnapShots"))
                 .child(
                     v_flex()
                         .py_1p5()
