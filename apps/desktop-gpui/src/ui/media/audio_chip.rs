@@ -166,8 +166,96 @@ fn time(seconds: f64) -> String {
     crate::ui::right_panel::preview::audio::audio_time(seconds)
 }
 
+/// `filePreviewKind(file) === "audio"`: an audio type, or a generic type on an audio name.
+fn is_audio(name: &str, mime: &str) -> bool {
+    let mime = mime.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    let generic = mime.is_empty()
+        || matches!(mime.as_str(), "application/octet-stream" | "binary/octet-stream" | "text/plain");
+    mime.starts_with("audio/")
+        || (generic && crate::model::file_preview::kind(name) == crate::model::file_preview::Kind::Audio)
+}
+
+/// A sent message's `userAudio`: its downloadable file attachments that play as audio, by id,
+/// name and type.
+pub fn of_message(item: &serde_json::Value) -> Vec<(String, String, String)> {
+    use serde_json::Value;
+    let Some(attachments) = item.get("attachments").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    attachments
+        .iter()
+        .filter_map(|attachment| {
+            let text = |key: &str| attachment.get(key).and_then(Value::as_str).unwrap_or("").to_owned();
+            let (id, name, mime) = (text("id"), text("name"), text("mimeType"));
+            (text("type") == "file"
+                && attachment.get("downloadable") != Some(&Value::Bool(false))
+                && !id.is_empty()
+                && is_audio(&name, &mime))
+            .then_some((id, name, mime))
+        })
+        .collect()
+}
+
+/// `TimelineUserMessageRow`'s audio: a chip per sound (`flex max-w-full flex-col gap-1`, with
+/// `mb-2` above the message's words), or bubble-shaped chips when the message is only sound.
+pub fn message_audio(item: &serde_json::Value, alone: bool, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    let files = of_message(item);
+    if files.is_empty() {
+        return None;
+    }
+    let chips: Vec<AnyElement> = files
+        .into_iter()
+        .map(|(id, name, mime)| {
+            let source = Source::asset(serde_json::json!({
+                "_tag": "attachment",
+                "attachmentId": id,
+                "fileName": name,
+                "mimeType": mime,
+                "disposition": "inline",
+            }));
+            let chip = chip_shaped(&name, source, None, alone, window, cx);
+            if alone {
+                div()
+                    .w(px(256.))
+                    .rounded(px(16.))
+                    .bg(crate::theme::extra(cx).message_surface)
+                    .px_3()
+                    .py_2()
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .child(chip)
+                    .into_any_element()
+            } else {
+                chip
+            }
+        })
+        .collect();
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .max_w_full()
+            .gap_1()
+            .when(!alone, |d| d.mb_2())
+            .children(chips)
+            .into_any_element(),
+    )
+}
+
 /// The chip for `source`; `open` previews the file in the panel, when it is a workspace file.
 pub fn chip(name: &str, source: Source, open: Option<OpenFile>, window: &mut Window, cx: &mut App) -> AnyElement {
+    chip_shaped(name, source, open, false, window, cx)
+}
+
+/// The chip inline or as its `bubble` shape, whose name fills the row (`gap-2`, `flex-1`).
+fn chip_shaped(
+    name: &str,
+    source: Source,
+    open: Option<OpenFile>,
+    bubble: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let store = store(cx);
     let view = window.current_view();
     let state = store.read(cx).sounds.get(&source).map(|sound| match sound {
@@ -235,7 +323,8 @@ pub fn chip(name: &str, source: Source, open: Option<OpenFile>, window: &mut Win
         .flex_row()
         .items_center()
         .max_w_full()
-        .gap(px((size * 0.2f32).floor()))
+        .when(bubble, |d| d.w_full())
+        .gap(px(if bubble { 8. } else { (size * 0.2f32).floor() }))
         .rounded(px(2.))
         .overflow_hidden()
         .font_weight(FontWeight::MEDIUM)
@@ -278,7 +367,7 @@ pub fn chip(name: &str, source: Source, open: Option<OpenFile>, window: &mut Win
             div()
                 .id("audio-chip-label")
                 .min_w_0()
-                .max_w(px(288.))
+                .map(|d| if bubble { d.flex_1() } else { d.max_w(px(288.)) })
                 .truncate()
                 .when_some(open, |d, open| d.cursor_pointer().on_click(move |_, _, cx| open(cx)))
                 .child(name_label),
@@ -290,6 +379,19 @@ pub fn chip(name: &str, source: Source, open: Option<OpenFile>, window: &mut Win
 #[cfg(test)]
 mod tests {
     use super::middle_truncate;
+
+    #[test]
+    fn sent_audio_is_the_playable_files() {
+        let item = serde_json::json!({"attachments": [
+            {"type": "file", "id": "a", "name": "memo.m4a", "mimeType": "audio/mp4"},
+            {"type": "file", "id": "b", "name": "take.mp3", "mimeType": "application/octet-stream"},
+            {"type": "file", "id": "c", "name": "notes.txt", "mimeType": "text/plain"},
+            {"type": "file", "id": "d", "name": "gone.wav", "mimeType": "audio/wav", "downloadable": false},
+            {"type": "image", "id": "e", "name": "a.png", "mimeType": "image/png"},
+        ]});
+        let ids: Vec<String> = super::of_message(&item).into_iter().map(|(id, ..)| id).collect();
+        assert_eq!(ids, ["a", "b"]);
+    }
 
     #[test]
     fn long_names_keep_their_start_and_extension() {

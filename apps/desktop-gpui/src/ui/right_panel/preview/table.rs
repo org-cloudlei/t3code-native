@@ -342,6 +342,10 @@ pub struct TablePreview {
     rows: RefCell<HashMap<usize, Rc<Vec<SharedString>>>>,
     /// The columns drawn in the last frame; rows measure again when it changes.
     window: Cell<(usize, usize)>,
+    /// Made with the first frame; Select All and Copy reach the table through it.
+    focus: Option<FocusHandle>,
+    /// `selectRenderedContentOnSelectAll` selected the whole table, so Copy copies the file.
+    all: bool,
     _index: Task<()>,
 }
 
@@ -375,6 +379,8 @@ impl TablePreview {
             sizes: None,
             rows: RefCell::default(),
             window: Cell::new((0, 0)),
+            focus: None,
+            all: false,
             _index: task,
         }
     }
@@ -399,6 +405,8 @@ impl TablePreview {
             sizes: None,
             rows: RefCell::default(),
             window: Cell::new((0, 0)),
+            focus: None,
+            all: false,
             _index: Task::ready(()),
         }
     }
@@ -501,14 +509,51 @@ impl TablePreview {
     }
 }
 
-fn cell(text: SharedString, width: f32) -> Div {
+fn cell(text: SharedString, width: f32, selected: Option<Hsla>) -> Div {
     div()
         .w(px(width))
         .flex_none()
         .px_3()
         .py(px(6.))
         .border_r_1()
-        .child(text)
+        .child(marked(text, selected))
+}
+
+/// Text under a select-all: its glyphs on the selection's color, as the browser paints it.
+fn marked(text: SharedString, selected: Option<Hsla>) -> StyledText {
+    let len = text.len();
+    let styled = StyledText::new(text);
+    match selected {
+        Some(color) => styled.with_highlights([(
+            0..len,
+            HighlightStyle {
+                background_color: Some(color),
+                ..HighlightStyle::default()
+            },
+        )]),
+        None => styled,
+    }
+}
+
+impl TablePreview {
+    /// `onCopyAll`: the file itself for a delimited file, the sheet as tab-separated text for
+    /// a spreadsheet's cells.
+    fn copy_all_text(&self) -> String {
+        match &self.cells {
+            None => self.text.to_string(),
+            Some(cells) => super::sheet::to_tsv(
+                &cells
+                    .rows
+                    .iter()
+                    .map(|row| {
+                        row.iter()
+                            .map(|cell| (cell.clone(), super::sheet::is_signed_number_display(cell)))
+                            .collect()
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+        }
+    }
 }
 
 impl Render for TablePreview {
@@ -540,6 +585,8 @@ impl Render for TablePreview {
             .size_full()
         };
         let cells = self.cells.clone();
+        let selected = self.all.then_some(theme.selection);
+        let focus = self.focus.get_or_insert_with(|| cx.focus_handle()).clone();
         let rows = index.count().saturating_sub(1);
         let status = format!(
             "{} · {} · {}",
@@ -660,7 +707,7 @@ impl Render for TablePreview {
                     .get(column)
                     .cloned()
                     .unwrap_or_else(|| column_label(source).into());
-                cell(label.clone(), sizes[column])
+                cell(label.clone(), sizes[column], selected)
                     .id(("table-header", column))
                     .border_color(faint)
                     .whitespace_nowrap()
@@ -703,11 +750,11 @@ impl Render for TablePreview {
                         .bg(theme.background)
                         .text_right()
                         .text_color(theme.muted_foreground)
-                        .child(number.to_string()),
+                        .child(marked(number.to_string().into(), selected)),
                 )
                 .child(div().w(px(leading)).flex_none())
                 .children((first..last).map(|column| {
-                    cell(values.get(column).cloned().unwrap_or_default(), body_sizes[column])
+                    cell(values.get(column).cloned().unwrap_or_default(), body_sizes[column], selected)
                         .border_color(faint)
                         .text_color(theme.foreground)
                 }))
@@ -726,6 +773,33 @@ impl Render for TablePreview {
                     div()
                         .id(("table-scroll", self.name.len()))
                         .debug_selector(|| "Table".into())
+                        .track_focus(&focus)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                if let Some(focus) = &this.focus {
+                                    window.focus(focus, cx);
+                                }
+                                if std::mem::take(&mut this.all) {
+                                    cx.notify();
+                                }
+                            }),
+                        )
+                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                            let keys = &event.keystroke;
+                            if keys.modifiers.secondary(cx) && !keys.modifiers.alt && keys.key == "a" {
+                                cx.stop_propagation();
+                                this.all = true;
+                                cx.notify();
+                            }
+                        }))
+                        .on_action(cx.listener(|this, _: &gpui_kit::base::input::Copy, _, cx| {
+                            if this.all {
+                                cx.write_to_clipboard(ClipboardItem::new_string(this.copy_all_text()));
+                            } else {
+                                cx.propagate();
+                            }
+                        }))
                         .size_full()
                         .overflow_x_scroll()
                         .restrict_scroll_to_axis()
@@ -747,7 +821,17 @@ impl Render for TablePreview {
 
 #[cfg(test)]
 mod tests {
-    use super::{column_label, detect_csv, index, parse_rows};
+    use super::{Cells, TablePreview, column_label, detect_csv, index, parse_rows};
+
+    #[test]
+    fn copy_all_copies_the_whole_sheet() {
+        let rows = vec![vec!["a".into(), "-1".into()], vec!["=x".into(), "b\tc".into()]];
+        let table = TablePreview::cells(
+            "Sheet".into(),
+            Cells { rows, columns: 2, row_indexes: None, column_indexes: None },
+        );
+        assert_eq!(table.copy_all_text(), "a\t-1\r\n'=x\t\"b\tc\"");
+    }
 
     #[test]
     fn records_parse_like_parse_delimited_preview() {

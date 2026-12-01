@@ -14,16 +14,21 @@ use hayro::hayro_syntax::page::Page;
 /// `MAX_FIND_TEXT`.
 pub const MAX_FIND_TEXT: usize = 4 * 1024 * 1024;
 
-/// One run of text and where it sits, as fractions of the page.
+/// One run of text and where it sits, as fractions of the page; and each glyph's end in the
+/// text with its left and right edges.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Run {
     pub text: String,
     pub bounds: [f32; 4],
+    pub glyphs: Vec<(usize, f32, f32)>,
 }
+
+/// A run as the device drew it: its text, box, origin, size and glyphs in device pixels.
+type Drawn = (String, Rect, Point, f64, Vec<(usize, f64, f64)>);
 
 #[derive(Default)]
 struct Glyphs {
-    runs: Vec<(String, Rect, Point, f64)>,
+    runs: Vec<Drawn>,
 }
 
 impl<'a> Device<'a> for Glyphs {
@@ -40,6 +45,7 @@ impl<'a> Device<'a> for Glyphs {
         let mut bounds: Option<Rect> = None;
         let mut origin = None;
         let mut size = 0f64;
+        let mut pieces = Vec::new();
         for (index, glyph) in glyphs.iter().enumerate() {
             let full = props.transform * glyph.transform();
             match glyph.as_unicode() {
@@ -57,6 +63,7 @@ impl<'a> Device<'a> for Glyphs {
             let top = full * Point::new(0., 800.);
             let bottom = full * Point::new(0., -200.);
             let rect = Rect::from_points(top, bottom).union_pt(end).union_pt(start);
+            pieces.push((text.len(), start.x.min(end.x), start.x.max(end.x)));
             bounds = Some(bounds.map_or(rect, |b| b.union(rect)));
             origin.get_or_insert(start);
             size = size.max(em);
@@ -64,7 +71,7 @@ impl<'a> Device<'a> for Glyphs {
         if let (Some(bounds), Some(origin)) = (bounds, origin)
             && !text.is_empty()
         {
-            self.runs.push((text, bounds, origin, size));
+            self.runs.push((text, bounds, origin, size, pieces));
         }
     }
 }
@@ -86,22 +93,27 @@ pub fn page_runs(page: &Page<'_>) -> Vec<Run> {
     hayro::hayro_interpret::interpret_page(page, &mut context, &mut device);
     let mut runs: Vec<Run> = Vec::with_capacity(device.runs.len());
     let mut previous: Option<(Rect, Point, f64)> = None;
-    for (mut text, bounds, origin, size) in device.runs {
+    let (w, h) = (f64::from(width).max(1.), f64::from(height).max(1.));
+    for (mut text, bounds, origin, size, pieces) in device.runs {
+        let mut shift = 0;
         if let Some((last_bounds, last_origin, last_size)) = previous {
             let size = size.max(last_size).max(1.);
             if (origin.y - last_origin.y).abs() > size * 0.5 {
                 if let Some(last) = runs.last_mut() {
                     last.text.push('\n');
+                    if let Some(glyph) = last.glyphs.last_mut() {
+                        glyph.0 = last.text.len();
+                    }
                 }
             } else if origin.x - last_bounds.x1 > size * 0.15
                 && !text.starts_with(char::is_whitespace)
                 && !runs.last().is_some_and(|r| r.text.ends_with(char::is_whitespace))
             {
                 text.insert(0, ' ');
+                shift = 1;
             }
         }
         previous = Some((bounds, origin, size));
-        let (w, h) = (f64::from(width).max(1.), f64::from(height).max(1.));
         runs.push(Run {
             text,
             bounds: [
@@ -110,9 +122,30 @@ pub fn page_runs(page: &Page<'_>) -> Vec<Run> {
                 (bounds.x1 / w) as f32,
                 (bounds.y1 / h) as f32,
             ],
+            glyphs: pieces
+                .into_iter()
+                .map(|(end, x0, x1)| (end + shift, (x0 / w) as f32, (x1 / w) as f32))
+                .collect(),
         });
     }
     runs
+}
+
+/// The runs as the page's selectable text: each glyph a piece on its run's line.
+pub fn selectable(runs: &[Run]) -> super::text_layer::PageText {
+    let mut text = String::new();
+    let mut pieces = Vec::new();
+    for run in runs {
+        let base = text.len();
+        text.push_str(&run.text);
+        for (end, x0, x1) in &run.glyphs {
+            pieces.push((base + end, [*x0, run.bounds[1], *x1, run.bounds[3]]));
+        }
+        if let Some(last) = pieces.last_mut() {
+            last.0 = text.len();
+        }
+    }
+    super::text_layer::PageText { text, pieces }
 }
 
 /// `foldPdfFindCharacters`: lowercase, final sigma as sigma, curly quotes as straight ones.
@@ -269,6 +302,12 @@ pub(crate) mod tests {
         assert!(!includes(&first, "budget"));
         let [x0, y0, x1, y1] = runs[0].bounds;
         assert!(x0 > 0.1 && x0 < 0.13 && x1 > x0 && y0 < y1 && y1 < 0.12, "{:?}", runs[0].bounds);
+        let page = super::selectable(&runs);
+        assert_eq!(page.text, "Quarterly outlook\nRisk and budget.");
+        assert_eq!(page.pieces.len(), page.text.chars().count() - 1);
+        assert_eq!(page.pieces.last().map(|p| p.0), Some(page.text.len()));
+        let lefts: Vec<f32> = page.pieces.iter().take(9).map(|p| p.1[0]).collect();
+        assert!(lefts.windows(2).all(|w| w[1] > w[0]), "{lefts:?}");
     }
 
     #[test]

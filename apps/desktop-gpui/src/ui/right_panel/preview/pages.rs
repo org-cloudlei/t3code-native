@@ -820,12 +820,6 @@ impl PagesView {
         }
     }
 
-    /// Another page in the same frame, at the same reading size.
-    pub fn set_details(&mut self, details: Details, cx: &mut Context<Self>) {
-        self.details = details;
-        cx.notify();
-    }
-
     pub fn set_document(&mut self, document: Arc<Document>, cx: &mut Context<Self>) {
         self.list.reset(document.blocks.len());
         self.document = document;

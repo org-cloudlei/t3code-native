@@ -1234,7 +1234,10 @@ impl ChatView {
                 // `stripAttachmentOnlyBootstrapPrompt`: media sent without words has no bubble.
                 let words = !text.trim().is_empty() && text != commands::ATTACHMENT_ONLY_PROMPT;
                 let media = self.user_media(turn, words, window, cx);
-                let media_only = media.is_some() && !words;
+                let audio_only = !words && media.is_none();
+                let audio = crate::ui::media::audio_chip::message_audio(&turn.raw, audio_only, window, cx);
+                let audio_only = audio_only && audio.is_some();
+                let media_only = media.is_some() && !words && audio.is_none();
                 let media_above = media.is_some() && words;
                 let bubble = v_flex()
                     .items_end()
@@ -1249,14 +1252,14 @@ impl ChatView {
                     .when(!media_only, |d| d.child(
                         div()
                             .max_w(relative(0.8))
-                            .p_3()
+                            .when(!audio_only, |d| d.p_3().bg(extra.message_surface))
                             .rounded(px(16.))
                             .when(media_above, |d| d.rounded_tr(px(6.)))
-                            .bg(extra.message_surface)
                             .tw_sm()
                             .line_height(relative(1.625))
                             .text_color(extra.message_foreground)
-                            .child(
+                            .children(audio)
+                            .when(!audio_only, |d| d.child(
                                 super::markdown::user_markdown(
                                     format!("msg-{}", turn.id),
                                     &text,
@@ -1264,7 +1267,7 @@ impl ChatView {
                                 )
                                 .find(self.find_marks(turn, cx))
                                 .place(self.place(cx)),
-                            ),
+                            )),
                     ))
                     .child(actions);
                 Self::lane(v_flex().children(preamble).child(bubble), 16.)

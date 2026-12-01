@@ -74,6 +74,8 @@ pub fn visible_pages(offsets: &[f32], count: usize, scroll_top: f32, height: f32
 enum Job {
     Open(String),
     Render { page: usize, width: u32 },
+    /// A page's selectable text.
+    Text(usize),
     /// An empty query only stops the search under way.
     Find { query: String, generation: u64 },
 }
@@ -95,6 +97,7 @@ enum Event {
         hits: Hits,
         done: bool,
     },
+    Text(usize, super::text_layer::PageText),
     FindFailed {
         generation: u64,
         message: String,
@@ -139,6 +142,9 @@ pub struct PdfPreview {
     password: Option<(Entity<InputState>, Subscription)>,
     find: Find,
     focus: FocusHandle,
+    /// The text layers of the pages near the view, and the pages whose text was asked for.
+    texts: HashMap<usize, (Rc<super::text_layer::PageText>, Option<Rc<super::text_layer::Layer>>)>,
+    asked: std::collections::HashSet<usize>,
     _events: Option<Task<()>>,
 }
 
@@ -159,6 +165,8 @@ impl PdfPreview {
             password: None,
             find: Find::default(),
             focus: cx.focus_handle(),
+            texts: HashMap::new(),
+            asked: Default::default(),
             _events: None,
         };
         this.load(cx);
@@ -170,6 +178,8 @@ impl PdfPreview {
         self.pages.clear();
         self.rendered.clear();
         self.in_flight = None;
+        self.texts.clear();
+        self.asked.clear();
         // `WorkspaceBrowserPreview`: a PDF reads through the host `media-file` route.
         let reply = fetch::bytes(self.target.resource(false, false), fetch::MAX_DOCUMENT, cx);
         self.open(reply, cx);
@@ -234,6 +244,9 @@ impl PdfPreview {
                 if let Some(Some(page)) = first {
                     self.jump = Some(page);
                 }
+            }
+            Event::Text(page, text) => {
+                self.texts.insert(page, (Rc::new(text), None));
             }
             Event::FindFailed { generation, message } if generation == self.find.generation => {
                 self.find.searching = false;
@@ -608,6 +621,14 @@ fn serve(bytes: Vec<u8>, jobs: async_channel::Receiver<Job>, events: async_chann
                 continue;
             }
             Some(Job::Open(_)) => continue,
+            Some(Job::Text(page)) => {
+                let (Some(source), Some(slot)) = (pages.get(page), texts.get_mut(page)) else { continue };
+                let runs = slot.get_or_insert_with(|| pdf_text::page_runs(source));
+                if events.send_blocking(Event::Text(page, pdf_text::selectable(runs))).is_err() {
+                    return;
+                }
+                continue;
+            }
             None => {
                 let Some((query, generation, next, hits, size)) = search.as_mut() else {
                     continue;
@@ -747,6 +768,21 @@ impl Render for PdfPreview {
             Status::Ready => {
                 let visible = visible_pages(&offsets, count, top, f32::from(viewport.height));
                 self.request(&visible, width, window);
+                self.texts.retain(|page, _| visible.contains(page));
+                self.asked.retain(|page| visible.contains(page));
+                for &page in &visible {
+                    match self.texts.get_mut(&page) {
+                        Some((_, layer @ None)) => *layer = Some(super::text_layer::Layer::new(window, cx)),
+                        Some(_) => {}
+                        None => {
+                            if self.asked.insert(page)
+                                && let Some(jobs) = &self.jobs
+                            {
+                                let _ = jobs.try_send(Job::Text(page));
+                            }
+                        }
+                    }
+                }
                 let left = GAP.max((f32::from(viewport.width) - width) / 2.);
                 let pages: Vec<AnyElement> = visible
                     .iter()
@@ -790,6 +826,18 @@ impl Render for PdfPreview {
                                 )
                             })
                             .children(marks)
+                            .when_some(self.texts.get(&index), |d, (text, layer)| {
+                                d.when_some(layer.clone(), |d, layer| {
+                                    d.child(super::text_layer::TextLayer {
+                                        id: ("pdf-text", index).into(),
+                                        layer,
+                                        text: text.clone(),
+                                        order: index as u64,
+                                        color: rgba(0x4a90e266).into(),
+                                        links: Vec::new(),
+                                    })
+                                })
+                            })
                             .into_any_element()
                     })
                     .collect();
@@ -818,7 +866,7 @@ impl Render for PdfPreview {
             .min_h_0()
             .min_w_0()
             .tw_xs()
-            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 let keys = &event.keystroke;
                 if keys.modifiers.secondary(cx) && keys.key == "f"
                     && let Some(input) = &find
@@ -826,7 +874,17 @@ impl Render for PdfPreview {
                     cx.stop_propagation();
                     input.update(cx, |state, cx| state.focus(window, cx));
                 }
-            })
+                // `selectRenderedContentOnSelectAll`: the text of the pages drawn.
+                if keys.modifiers.secondary(cx) && !keys.modifiers.alt && keys.key == "a" {
+                    cx.stop_propagation();
+                    for (text, layer) in this.texts.values() {
+                        if let Some(layer) = layer {
+                            layer.select_all(text, cx);
+                        }
+                    }
+                    window.refresh();
+                }
+            }))
             .child(bar)
             .child(
                 div()

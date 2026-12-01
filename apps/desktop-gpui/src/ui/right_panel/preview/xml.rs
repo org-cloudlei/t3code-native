@@ -63,6 +63,52 @@ fn expanded(uri: Option<&str>, local: &str) -> String {
     }
 }
 
+/// HTML parsed by the browser's rules (parse5's tag soup recovery), as the same tree a
+/// well-formed chapter makes: SVG and MathML names keep their prefixes.
+pub fn html_tree(source: &str) -> XmlNode {
+    use html5ever::tendril::TendrilSink;
+    use markup5ever_rcdom::{Handle, NodeData, RcDom};
+    let dom = html5ever::parse_document(RcDom::default(), Default::default()).one(source);
+    fn convert(node: &Handle, depth: usize, count: &mut usize) -> Option<XmlNode> {
+        *count += 1;
+        if depth > MAX_DEPTH || *count > MAX_NODES {
+            return None;
+        }
+        match &node.data {
+            NodeData::Text { contents } => Some(XmlNode { name: "#text".into(), text: contents.borrow().to_string(), ..XmlNode::default() }),
+            NodeData::Element { name, attrs, .. } => {
+                let local = name.local.to_string();
+                let prefix = match &*name.ns {
+                    "http://www.w3.org/2000/svg" => "svg:",
+                    "http://www.w3.org/1998/Math/MathML" => "math:",
+                    _ => "",
+                };
+                let local = if local == "fedropshadow" { "feDropShadow".to_owned() } else { local };
+                Some(XmlNode {
+                    name: format!("{prefix}{local}"),
+                    attrs: attrs
+                        .borrow()
+                        .iter()
+                        .map(|attr| {
+                            let prefix = attr.name.prefix.as_ref().map(|p| format!("{p}:")).unwrap_or_default();
+                            (format!("{prefix}{}", attr.name.local), attr.value.to_string())
+                        })
+                        .collect(),
+                    children: node.children.borrow().iter().filter_map(|child| convert(child, depth + 1, count)).collect(),
+                    text: String::new(),
+                })
+            }
+            _ => None,
+        }
+    }
+    let mut count = 0;
+    XmlNode {
+        name: "root".into(),
+        children: dom.document.children.borrow().iter().filter_map(|child| convert(child, 0, &mut count)).collect(),
+        ..XmlNode::default()
+    }
+}
+
 /// `parseXml`.
 pub fn parse(source: &str) -> Result<XmlNode, &'static str> {
     if source.len() > MAX_SOURCE || source.contains("<!ENTITY") || source.contains("<!entity") {

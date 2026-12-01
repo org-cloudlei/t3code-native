@@ -6,6 +6,7 @@ use super::{Retry, Target, failure, fetch, loading};
 use crate::ui::widgets::{Typography, lucide, tip};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{ActiveTheme, h_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::cell::Cell;
 use std::io::Cursor;
@@ -46,13 +47,21 @@ enum Command {
     Volume(f32),
 }
 
+/// `playbackRate`'s choices in Chromium's overflow menu.
+pub const RATES: [f32; 8] = [0.25, 0.5, 0.75, 1., 1.25, 1.5, 1.75, 2.];
+
 pub enum Report {
     Ended,
     Failed,
 }
 
 /// The playback thread: the device and player live there, made on play and dropped on pause.
-fn serve(bytes: Shared, commands: std::sync::mpsc::Receiver<Command>, reports: async_channel::Sender<Report>) {
+fn serve(
+    bytes: Shared,
+    rate: super::stretch::Rate,
+    commands: std::sync::mpsc::Receiver<Command>,
+    reports: async_channel::Sender<Report>,
+) {
     let mut playing: Option<(rodio::MixerDeviceSink, rodio::Player)> = None;
     while let Ok(command) = commands.recv() {
         match command {
@@ -63,13 +72,14 @@ fn serve(bytes: Shared, commands: std::sync::mpsc::Receiver<Command>, reports: a
                     let mut sink = rodio::DeviceSinkBuilder::open_default_sink().ok()?;
                     sink.log_on_drop(false);
                     let player = rodio::Player::connect_new(sink.mixer());
-                    let decoder = rodio::Decoder::new(Cursor::new(bytes.clone())).ok()?;
-                    player.append(decoder);
+                    let mut decoder = rodio::Decoder::new(Cursor::new(bytes.clone())).ok()?;
+                    use rodio::Source;
+                    let _ = decoder.try_seek(from);
+                    player.append(super::stretch::Stretch::new(decoder, rate.clone()));
                     let ended = reports.clone();
                     player.append(rodio::source::EmptyCallback::new(Box::new(move || {
                         let _ = ended.try_send(Report::Ended);
                     })));
-                    let _ = player.try_seek(from);
                     player.set_volume(volume);
                     player.play();
                     Some((sink, player))
@@ -98,19 +108,29 @@ pub struct Player {
     position: Duration,
     started: Option<Instant>,
     pub muted: bool,
+    /// The volume slider's level, apart from mute.
+    pub volume: f32,
+    rate: super::stretch::Rate,
 }
 
 impl Player {
     /// Reads the sound's length and starts its thread; run it off the UI thread. Reports arrive
     /// on the receiver.
     pub fn open(bytes: Vec<u8>) -> Result<(Self, async_channel::Receiver<Report>), String> {
-        let bytes = Shared(Arc::new(bytes));
+        Self::open_shared(Arc::new(bytes))
+    }
+
+    /// `open` over bytes another view keeps, such as a book's.
+    pub fn open_shared(bytes: Arc<Vec<u8>>) -> Result<(Self, async_channel::Receiver<Report>), String> {
+        let bytes = Shared(bytes);
         let total = duration(&bytes)?;
         let (commands, inbox) = std::sync::mpsc::channel();
         let (reports, events) = async_channel::unbounded();
+        let rate = super::stretch::Rate::default();
+        let shared = rate.clone();
         std::thread::Builder::new()
             .name("audio-preview".into())
-            .spawn(move || serve(bytes, inbox, reports))
+            .spawn(move || serve(bytes, shared, inbox, reports))
             .map_err(|error| error.to_string())?;
         Ok((
             Self {
@@ -119,6 +139,8 @@ impl Player {
                 position: Duration::ZERO,
                 started: None,
                 muted: false,
+                volume: 1.,
+                rate,
             },
             events,
         ))
@@ -129,12 +151,33 @@ impl Player {
     }
 
     pub fn elapsed(&self) -> Duration {
-        let position = self.position + self.started.map_or(Duration::ZERO, |at| at.elapsed());
+        let played = self.started.map_or(Duration::ZERO, |at| at.elapsed().mul_f32(self.rate.get()));
+        let position = self.position + played;
         self.total.map_or(position, |total| position.min(total))
     }
 
-    fn volume(&self) -> f32 {
-        if self.muted { 0. } else { 1. }
+    fn level(&self) -> f32 {
+        if self.muted { 0. } else { self.volume }
+    }
+
+    pub fn rate(&self) -> f32 {
+        self.rate.get()
+    }
+
+    /// `playbackRate`: playback goes on from where it stands at the new rate.
+    pub fn set_rate(&mut self, rate: f32) {
+        if self.playing() {
+            self.position = self.elapsed();
+            self.started = Some(Instant::now());
+        }
+        self.rate.set(rate);
+    }
+
+    /// The volume slider: any level above zero also unmutes, as Chromium's slider does.
+    pub fn set_volume(&mut self, volume: f32) {
+        self.volume = volume.clamp(0., 1.);
+        self.muted = self.volume == 0.;
+        let _ = self.commands.send(Command::Volume(self.level()));
     }
 
     pub fn play_from(&mut self, from: Duration) {
@@ -142,7 +185,7 @@ impl Player {
         self.started = Some(Instant::now());
         let _ = self.commands.send(Command::Play {
             from,
-            volume: self.volume(),
+            volume: self.level(),
         });
     }
 
@@ -173,7 +216,10 @@ impl Player {
 
     pub fn set_muted(&mut self, muted: bool) {
         self.muted = muted;
-        let _ = self.commands.send(Command::Volume(self.volume()));
+        if !muted && self.volume == 0. {
+            self.volume = 1.;
+        }
+        let _ = self.commands.send(Command::Volume(self.level()));
     }
 
     /// The end of the sound: back to the start, paused.
@@ -207,30 +253,68 @@ enum State {
     Ready(Player),
 }
 
+/// Chromium's overflow menu: its first page, or the playback speeds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Menu {
+    Main,
+    Speed,
+}
+
+/// Where a control bar's sound comes from: a file, or bytes a book holds.
+enum Origin {
+    File(Target),
+    Bytes(String, Arc<Vec<u8>>),
+}
+
 pub struct AudioPreview {
-    target: Target,
+    origin: Origin,
     state: State,
     track: Rc<Cell<Bounds<Pixels>>>,
+    volume_track: Rc<Cell<Bounds<Pixels>>>,
+    /// The volume slider shows while the pointer is over the mute button or the slider.
+    volume_open: bool,
+    menu: Option<Menu>,
     _load: Option<Task<()>>,
     ticker: Option<Task<()>>,
 }
 
 impl AudioPreview {
     pub fn new(target: Target, cx: &mut Context<Self>) -> Self {
-        let mut this = Self {
-            target,
+        let mut this = Self::with_origin(Origin::File(target));
+        this.load(cx);
+        this
+    }
+
+    fn with_origin(origin: Origin) -> Self {
+        Self {
+            origin,
             state: State::Loading,
             track: Rc::default(),
+            volume_track: Rc::default(),
+            volume_open: false,
+            menu: None,
             _load: None,
             ticker: None,
-        };
-        this.load(cx);
+        }
+    }
+
+    /// An `<audio controls>` in a book's page: Chromium's 300px bar over the book's bytes.
+    pub fn embedded(name: String, bytes: Arc<Vec<u8>>, cx: &mut Context<Self>) -> Self {
+        let mut this = Self::with_origin(Origin::Bytes(name, bytes.clone()));
+        this._load = Some(cx.spawn(async move |this, cx| {
+            let opened = cx.background_executor().spawn(async move { Player::open_shared(bytes) }).await;
+            let _ = this.update(cx, |this, cx| this.ready(opened, cx));
+        }));
         this
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
         self.state = State::Loading;
-        let reply = fetch::bytes(self.target.resource(false, false), MAX_AUDIO, cx);
+        let target = match &self.origin {
+            Origin::File(target) => target.clone(),
+            Origin::Bytes(..) => return,
+        };
+        let reply = fetch::bytes(target.resource(false, false), MAX_AUDIO, cx);
         self._load = Some(cx.spawn(async move |this, cx| {
             let Ok(bytes) = reply.recv().await else { return };
             this.update(cx, |this, cx| this.open(bytes, cx)).ok();
@@ -246,17 +330,20 @@ impl AudioPreview {
         };
         self._load = Some(cx.spawn(async move |this, cx| {
             let opened = cx.background_executor().spawn(async move { Player::open(bytes) }).await;
-            let Ok((player, events)) = opened else {
-                let _ = this.update(cx, |this, cx| {
-                    this.state = State::Failed;
-                    cx.notify();
-                });
-                return;
-            };
-            let _ = this.update(cx, |this, cx| {
-                this.state = State::Ready(player);
-                cx.notify();
-            });
+            let _ = this.update(cx, |this, cx| this.ready(opened, cx));
+        }));
+    }
+
+    /// The opened sound, and its reports until the view goes.
+    fn ready(&mut self, opened: Result<(Player, async_channel::Receiver<Report>), String>, cx: &mut Context<Self>) {
+        let Ok((player, events)) = opened else {
+            self.state = State::Failed;
+            cx.notify();
+            return;
+        };
+        self.state = State::Ready(player);
+        cx.notify();
+        self._load = Some(cx.spawn(async move |this, cx| {
             while let Ok(report) = events.recv().await {
                 let alive = this
                     .update(cx, |this, cx| {
@@ -300,6 +387,117 @@ impl AudioPreview {
             cx.notify();
         }
     }
+
+    fn set_volume(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        let bounds = self.volume_track.get();
+        let width = f32::from(bounds.size.width).max(1.);
+        if let Some(player) = self.player() {
+            player.set_volume(f32::from(x - bounds.origin.x) / width);
+            cx.notify();
+        }
+    }
+
+    fn set_rate(&mut self, rate: f32, cx: &mut Context<Self>) {
+        if let Some(player) = self.player() {
+            player.set_rate(rate);
+        }
+        self.menu = None;
+        cx.notify();
+    }
+
+    /// The overflow menu, over the bar's right end as Chromium places it.
+    fn render_menu(&self, menu: Menu, rate: f32, pill: Hsla, ink: Hsla, cx: &mut Context<Self>) -> AnyElement {
+        let hover = ink.opacity(0.08);
+        let row = |id: SharedString, icon: Option<Lucide>, label: SharedString| {
+            div()
+                .id(id)
+                .h(px(48.))
+                .px(px(16.))
+                .flex()
+                .items_center()
+                .gap(px(16.))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .child(
+                    div()
+                        .size(px(24.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .children(icon.map(|icon| lucide(icon).size(px(20.)).text_color(ink.opacity(0.6)))),
+                )
+                .child(div().tw(14., 20.).text_color(ink.opacity(0.87)).child(label))
+        };
+        let items: Vec<AnyElement> = match menu {
+            Menu::Main => vec![
+                row("audio-download".into(), Some(Lucide::Download), "Download".into())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.menu = None;
+                        match &this.origin {
+                            Origin::File(target) => super::download(target, cx),
+                            Origin::Bytes(name, bytes) => super::save_as(name.clone(), Rc::new(bytes.to_vec()), cx),
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                row("audio-speed".into(), Some(Lucide::Gauge), "Playback speed".into())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.menu = Some(Menu::Speed);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            ],
+            Menu::Speed => std::iter::once(
+                row("audio-speed-back".into(), Some(Lucide::ArrowLeft), "Playback speed".into())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.menu = Some(Menu::Main);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            )
+            .chain(RATES.iter().enumerate().map(|(index, value)| {
+                let value = *value;
+                let label: SharedString = if value == 1. { "Normal".into() } else { format_rate(value).into() };
+                row(SharedString::from(format!("audio-rate-{index}")), (rate == value).then_some(Lucide::Check), label)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_rate(value, cx)))
+                    .into_any_element()
+            }))
+            .collect(),
+        };
+        div()
+            .id("audio-menu")
+            .debug_selector(|| "Media controls menu".into())
+            .absolute()
+            .right(px(1.))
+            .bottom(px(1.))
+            .min_w(px(180.))
+            .max_h(px(250.))
+            .overflow_y_scroll()
+            .py(px(5.))
+            .rounded(px(2.))
+            .bg(pill.blend(white().opacity(if ink == white() { 0. } else { 1. })))
+            .shadow(vec![BoxShadow {
+                color: hsla(0., 0., 0., 0.4),
+                offset: point(px(0.), px(1.)),
+                blur_radius: px(9.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                cx.notify();
+            }))
+            .children(items)
+            .into_any_element()
+    }
+}
+
+/// A rate as Chromium's menu lists it: `0.25`, `1.5`, `2`.
+fn format_rate(rate: f32) -> String {
+    let text = format!("{rate:.2}");
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
 impl Render for AudioPreview {
@@ -319,6 +517,8 @@ impl Render for AudioPreview {
         let total = player.total;
         let playing = player.playing();
         let muted = player.muted;
+        let level = if muted { 0. } else { player.volume };
+        let rate = player.rate();
         let elapsed = player.elapsed();
         let fraction = total.map_or(0., |total| {
             (elapsed.as_secs_f32() / total.as_secs_f32().max(0.001)).clamp(0., 1.)
@@ -339,7 +539,11 @@ impl Render for AudioPreview {
         };
         let rail = ink.opacity(0.2);
         let hover = ink.opacity(0.08);
-        let name: SharedString = self.target.name().into();
+        let name: SharedString = match &self.origin {
+            Origin::File(target) => target.name().into(),
+            Origin::Bytes(name, _) => name.clone().into(),
+        };
+        let embedded = matches!(self.origin, Origin::Bytes(..));
         let button = |id: &'static str, icon: Lucide, label: &'static str| {
             div()
                 .id(id)
@@ -360,7 +564,6 @@ impl Render for AudioPreview {
             .id("audio-controls")
             .debug_selector(move || name.to_string())
             .w_full()
-            .max_w(px(576.))
             .h(px(54.))
             .px(px(11.))
             .gap(px(6.))
@@ -430,18 +633,102 @@ impl Render for AudioPreview {
                     ),
             )
             .child(
-                button(
-                    "audio-mute",
-                    if muted { Lucide::VolumeX } else { Lucide::Volume2 },
-                    if muted { "Unmute" } else { "Mute" },
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(player) = this.player() {
-                        player.set_muted(!player.muted);
+                h_flex()
+                    .id("audio-volume")
+                    .flex_none()
+                    .h(px(32.))
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        if this.volume_open != *hovered {
+                            this.volume_open = *hovered;
+                            cx.notify();
+                        }
+                    }))
+                    .when(self.volume_open, |d| {
+                        let volume_track = self.volume_track.clone();
+                        d.child(
+                            div()
+                                .id("audio-volume-slider")
+                                .debug_selector(|| "Volume".into())
+                                .relative()
+                                .w(px(56.))
+                                .h(px(32.))
+                                .mx(px(6.))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .child(
+                                    canvas(move |bounds, _, _| volume_track.set(bounds), |_, _, _, _| {})
+                                        .absolute()
+                                        .size_full(),
+                                )
+                                .child(
+                                    div()
+                                        .relative()
+                                        .w_full()
+                                        .h(px(4.))
+                                        .rounded_full()
+                                        .bg(rail)
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .left_0()
+                                                .top_0()
+                                                .h_full()
+                                                .w(relative(level))
+                                                .rounded_full()
+                                                .bg(ink.opacity(0.87)),
+                                        )
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .top(px(-4.))
+                                                .left(relative(level))
+                                                .ml(px(-6.))
+                                                .size(px(12.))
+                                                .rounded_full()
+                                                .bg(ink.opacity(0.87)),
+                                        ),
+                                )
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, event: &MouseDownEvent, _, cx| this.set_volume(event.position.x, cx)),
+                                )
+                                .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                                    if event.pressed_button == Some(MouseButton::Left) {
+                                        this.set_volume(event.position.x, cx);
+                                    }
+                                })),
+                        )
+                    })
+                    .child(
+                        button(
+                            "audio-mute",
+                            if muted || level == 0. { Lucide::VolumeX } else { Lucide::Volume2 },
+                            if muted { "Unmute" } else { "Mute" },
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(player) = this.player() {
+                                player.set_muted(!player.muted);
+                                cx.notify();
+                            }
+                        })),
+                    ),
+            )
+            .child(
+                button("audio-more", Lucide::EllipsisVertical, "Show more media controls").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.menu = match this.menu {
+                            Some(_) => None,
+                            None => Some(Menu::Main),
+                        };
                         cx.notify();
-                    }
-                })),
+                    },
+                )),
             );
+        let menu = self.menu.map(|menu| self.render_menu(menu, rate, pill, ink, cx));
+        if embedded {
+            return div().relative().w(px(300.)).max_w_full().child(bar).children(menu).into_any_element();
+        }
         div()
             .flex_1()
             .min_h_0()
@@ -450,7 +737,7 @@ impl Render for AudioPreview {
             .items_center()
             .justify_center()
             .p_6()
-            .child(bar)
+            .child(div().relative().w_full().max_w(px(576.)).child(bar).children(menu))
             .into_any_element()
     }
 }
@@ -480,6 +767,9 @@ mod tests {
 
     #[test]
     fn times_and_durations_read_like_the_web() {
+        assert_eq!(super::format_rate(0.25), "0.25");
+        assert_eq!(super::format_rate(1.5), "1.5");
+        assert_eq!(super::format_rate(2.), "2");
         assert_eq!(audio_time(0.), "0:00");
         assert_eq!(audio_time(65.9), "1:05");
         assert_eq!(audio_time(600.), "10:00");

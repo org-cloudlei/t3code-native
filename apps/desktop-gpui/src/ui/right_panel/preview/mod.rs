@@ -4,13 +4,17 @@
 
 pub mod archive;
 pub mod audio;
+pub mod css;
 pub mod document;
 pub mod epub;
+pub mod epub_doc;
+pub mod epub_view;
 pub mod fetch;
 pub mod font;
 pub mod html;
 pub mod image;
 pub mod markdown;
+pub mod mathml;
 pub mod mermaid;
 pub mod mode;
 pub mod notebook;
@@ -22,8 +26,12 @@ pub mod pages;
 pub mod pdf;
 pub mod pdf_text;
 pub mod rtf;
+pub mod sheet;
+pub mod sheet_grid;
 pub mod sqlite;
+pub mod stretch;
 pub mod table;
+pub mod text_layer;
 pub mod woff2;
 pub mod xml;
 
@@ -84,6 +92,23 @@ impl Target {
             resource["disposition"] = json!("attachment");
         }
         resource
+    }
+}
+
+/// `externalUrl` (`office/links.ts`): a document's link address, normalized, when it is a web or
+/// mail address; any other, such as `javascript:` or `file:`, stays text.
+pub fn external_url(href: &str) -> Option<String> {
+    let url = url::Url::parse(href.trim()).ok()?;
+    matches!(url.scheme(), "http" | "https" | "mailto").then(|| url.to_string())
+}
+
+/// A preview's `window.open(url, "_blank")`: Electron's window-open handler hands web addresses to
+/// the system browser and refuses every other.
+pub fn open_external(url: &str, cx: &mut App) {
+    if let Ok(url) = url::Url::parse(url)
+        && matches!(url.scheme(), "http" | "https")
+    {
+        cx.open_url(url.as_str());
     }
 }
 

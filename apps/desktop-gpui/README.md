@@ -120,8 +120,9 @@ manifest) and an empty `stitched_shaders.metal` in gpui-pre-apple's `OUT_DIR`.
   device streams (Expo simulators).
 - **Settings:** SnapShots, adding or editing Expo and Simlock device sources, and secret-reference
   API keys; switching the update track only saves it (the native app has no updater yet).
-- **Files:** an EPUB's own styles, fonts and media, Excel cell selection, PowerPoint notes, links
-  inside Office files, PDF text selection.
+- **Files:** links and text selection in Word documents (the native BetterOffice engine exposes no
+  layout), resizing Excel rows and columns and frozen panes, video inside EPUB books, and EPUB
+  floats and positioned boxes.
 - **Everything else:** auto-update and installers.
 
 ## Performance
