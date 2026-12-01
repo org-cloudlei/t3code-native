@@ -497,6 +497,8 @@ pub struct Select {
     label: Option<SharedString>,
     leading: Option<AnyElement>,
     width: Option<Pixels>,
+    /// `shrink-0 whitespace-nowrap`: exactly as wide as the label, with no row minimum.
+    fit: bool,
     menu_width: Option<Pixels>,
     check: bool,
     enabled: bool,
@@ -516,6 +518,7 @@ pub fn select(
         label: None,
         leading: None,
         width: Some(px(160.)),
+        fit: false,
         menu_width: None,
         check: false,
         enabled: true,
@@ -543,6 +546,13 @@ impl Select {
 
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(px(width));
+        self
+    }
+
+    /// The composer-control pickers in settings (`TraitsPicker`): the label's own width.
+    pub fn fit_width(mut self) -> Self {
+        self.width = None;
+        self.fit = true;
         self
     }
 
@@ -586,6 +596,7 @@ impl RenderOnce for Select {
             .h(px(28.))
             .map(|d| match self.width {
                 Some(width) => d.w(width),
+                None if self.fit => d.flex_none(),
                 None => d.min_w(px(160.)),
             })
             .pl(px(9.))

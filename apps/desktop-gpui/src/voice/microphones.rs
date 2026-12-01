@@ -184,7 +184,11 @@ pub fn list() -> async_channel::Receiver<Result<Vec<Device>, String>> {
                 devices
                     .enumerate()
                     .filter_map(|(index, device)| {
-                        let device_id = device.id().ok()?.to_string();
+                        let id = device.id().ok()?;
+                        if !chromium_lists_input(id.host().name(), id.id()) {
+                            return None;
+                        }
+                        let device_id = id.to_string();
                         let label = device
                             .description()
                             .map(|d| d.name().to_owned())
@@ -205,9 +209,25 @@ pub fn list() -> async_channel::Receiver<Result<Vec<Device>, String>> {
     result
 }
 
+/// Chromium's `IsAlsaDeviceAvailable` for capture: ALSA's pseudo devices never show as
+/// microphones.
+fn chromium_lists_input(host: &str, id: &str) -> bool {
+    const INVALID: [&str; 5] = ["default", "dmix", "null", "pulse", "surround"];
+    !host.eq_ignore_ascii_case("alsa") || !INVALID.iter().any(|prefix| id.starts_with(prefix))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alsa_pseudo_devices_are_not_microphones() {
+        assert!(!chromium_lists_input("ALSA", "null"));
+        assert!(!chromium_lists_input("ALSA", "default"));
+        assert!(!chromium_lists_input("ALSA", "surround51"));
+        assert!(chromium_lists_input("ALSA", "sysdefault:CARD=PCH"));
+        assert!(chromium_lists_input("CoreAudio", "default"));
+    }
 
     fn device(id: &str, label: &str) -> Device {
         Device {

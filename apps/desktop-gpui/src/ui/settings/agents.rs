@@ -209,7 +209,7 @@ pub(super) fn model_picker(
                     .size(px(16.))
                     .text_color(theme.muted_foreground),
             )
-            .width(93.)
+            .fit_width()
             .menu_width(160.),
         )
     });
