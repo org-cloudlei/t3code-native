@@ -4,7 +4,10 @@
 
 use super::super::webview::{DRAWS_OVER_PAGE, PageCommand};
 use super::super::{MenuState, dropdown, icon_xs};
+use super::annotate::{Annotation, AnnotationEvent};
+use super::device_toolbar::DeviceToolbar;
 use super::{BrowserEvent, BrowserStore, TabKey};
+use crate::model::browser::viewport::{self as viewport_model, Viewport};
 use crate::model::browser::{self as model, NavStatus};
 use crate::state::Stores;
 use crate::ui::dialog::{self, Variant};
@@ -15,6 +18,8 @@ use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 /// `ZoomIndicator`'s `HIDE_AFTER_MS`.
@@ -46,6 +51,13 @@ pub struct BrowserView {
     /// `data-workspace-focus-default`: a new tab puts the keyboard in its address bar.
     focus_address: bool,
     focus: FocusHandle,
+    /// The annotation overlay while the page is annotated (`pickActive`).
+    annotation: Option<(Entity<Annotation>, [Subscription; 2])>,
+    toolbar: Option<Entity<DeviceToolbar>>,
+    /// The page's area, measured as it paints.
+    body: Rc<Cell<Bounds<Pixels>>>,
+    /// The screenshot capture in flight.
+    screenshot: Option<u64>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -118,8 +130,98 @@ impl BrowserView {
             details_open: false,
             focus_address: true,
             focus,
+            annotation: None,
+            toolbar: None,
+            body: Rc::new(Cell::new(Bounds::default())),
+            screenshot: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    fn body_size(&self) -> viewport_model::Size {
+        let size = self.body.get().size;
+        viewport_model::size(f64::from(f32::from(size.width)), f64::from(f32::from(size.height)))
+    }
+
+    /// `handlePickElement`: starts an annotation, or cancels the one in progress.
+    fn toggle_annotation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((annotation, _)) = self.annotation.take() {
+            annotation.update(cx, |annotation, cx| annotation.cancel(cx));
+            cx.notify();
+            return;
+        }
+        let Some(key) = self.key.clone() else { return };
+        if self.page(cx).is_none() {
+            return;
+        }
+        self.blur_page(cx);
+        let store = self.store.clone();
+        let can_send = crate::ui::composer::ComposerView::main(cx).is_some();
+        let annotation = cx.new(|cx| Annotation::new(store, key, can_send, window, cx));
+        let subscription = cx.subscribe_in(&annotation, window, |this, _, event, window, cx| match event {
+            AnnotationEvent::Done => {
+                this.annotation = None;
+                if let Some(page) = this.page(cx) {
+                    page.focus(window, cx);
+                }
+                cx.notify();
+            }
+        });
+        let frame_in = cx.observe(&annotation, |_, _, cx| cx.notify());
+        self.annotation = Some((annotation, [subscription, frame_in]));
+        cx.notify();
+    }
+
+    /// `handleCapture`: Shift records, which this app can't yet.
+    fn capture(&mut self, record: bool, cx: &mut Context<Self>) {
+        if record {
+            self.stores.show_toast(
+                crate::model::toast::Toast::error("Unable to start recording")
+                    .description("Recording isn't available in this app yet."),
+                cx,
+            );
+            return;
+        }
+        let Some(key) = self.key.clone() else { return };
+        self.screenshot = self.store.update(cx, |store, _| store.capture(&key));
+    }
+
+    /// `handlePictureInPicture`: the page floats over the chat, and the panel closes.
+    fn float(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.key.clone() else { return };
+        let source = Some(self.body_size()).filter(|s| s.width > 0. && s.height > 0.);
+        super::super::update(&self.stores, &key.0, cx, |panel| panel.is_open = false);
+        self.store.update(cx, |store, cx| store.float(&key, source, cx));
+    }
+
+    fn toggle_separate(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.key.clone() else { return };
+        self.store.update(cx, |store, cx| super::separate::toggle(store, &key, cx));
+    }
+
+    /// `handleToggleDeviceToolbar`.
+    fn toggle_device_toolbar(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.key.clone() else { return };
+        let current = self.store.read(cx).viewport(&key);
+        let next = if matches!(current, Viewport::Fill) {
+            let default = self
+                .stores
+                .prefs
+                .read(cx)
+                .prefs
+                .client
+                .get("browserDefaultViewport")
+                .and_then(|v| serde_json::from_value::<Viewport>(v.clone()).ok())
+                .unwrap_or_default();
+            let zoom = self.store.read(cx).page(&key).map_or(1., |p| p.zoom);
+            let panel = Some(self.body_size()).filter(|s| s.width > 0.);
+            viewport_model::toggle_viewport(&default, panel, zoom)
+        } else {
+            Viewport::Fill
+        };
+        self.store
+            .update(cx, |store, cx| store.resize_viewport(&key, next, cx))
+            .detach();
     }
 
     fn status(&self, cx: &App) -> NavStatus {
@@ -137,6 +239,22 @@ impl BrowserView {
     fn store_event(&mut self, event: &BrowserEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             BrowserEvent::Exposed => cx.notify(),
+            BrowserEvent::Captured(key, id, png) if Some(key) == self.key.as_ref() && Some(*id) == self.screenshot => {
+                self.screenshot = None;
+                match png.as_ref() {
+                    Ok(png) => {
+                        let url = self.status(cx).url().unwrap_or_default().to_owned();
+                        super::capture::save_screenshot(&self.stores, key.0.clone(), url, png.clone(), cx);
+                    }
+                    Err(error) => {
+                        self.stores.show_toast(
+                            crate::model::toast::Toast::error("Unable to capture screenshot")
+                                .error_description(error.clone()),
+                            cx,
+                        );
+                    }
+                }
+            }
             // A page in a child window took the keyboard; the app's own focus steps aside. A
             // native view (macOS) already holds GPUI's focus.
             BrowserEvent::PageFocused(key) if Some(key) == self.key.as_ref() && !DRAWS_OVER_PAGE => {
@@ -320,11 +438,6 @@ impl BrowserView {
         if !query.is_empty() {
             self.find(query, forward, false, cx);
         }
-    }
-
-    fn not_ported(&self, what: &str, cx: &mut App) {
-        self.stores
-            .notify(format!("{what} isn’t available in this app yet."), None, cx);
     }
 
     fn set_covered(&self, covered: bool, cx: &mut App) {
@@ -529,22 +642,27 @@ impl BrowserView {
             .child(nav)
             .children(badge)
             .child(address)
-            .child(
-                button(
-                    "preview-annotate",
-                    Lucide::MousePointerClick,
-                    if unreachable {
-                        "Page didn't load. Pick is unavailable until the page renders".into()
+            .child({
+                let picking = self.annotation.is_some();
+                let primary = theme.primary;
+                icon_xs("preview-annotate", Lucide::MousePointerClick, false, picking, cx)
+                    .debug_selector(|| "preview-annotate".into())
+                    .when(picking, |d| d.bg(theme.secondary).text_color(primary))
+                    .tooltip(tip(if unreachable {
+                        "Page didn't load. Pick is unavailable until the page renders"
+                    } else if picking {
+                        "Cancel annotation (Esc)"
                     } else {
-                        "Annotate elements, regions, and drawings".into()
-                    },
-                    tab && !unreachable,
-                    cx,
-                )
-                .when(tab && !unreachable, |b| {
-                    b.on_click(cx.listener(|this, _, _, cx| this.not_ported("Annotation", cx)))
-                }),
-            )
+                        "Annotate elements, regions, and drawings"
+                    }))
+                    .map(|b| {
+                        if tab && !unreachable && has_page {
+                            b.on_click(cx.listener(|this, _, window, cx| this.toggle_annotation(window, cx)))
+                        } else {
+                            b.opacity(0.64).cursor_default()
+                        }
+                    })
+            })
             .child(
                 button(
                     "preview-capture",
@@ -554,7 +672,9 @@ impl BrowserView {
                     cx,
                 )
                 .when(has_page && !unreachable, |b| {
-                    b.on_click(cx.listener(|this, _, _, cx| this.not_ported("Screenshots", cx)))
+                    b.on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                        this.capture(event.modifiers().shift, cx)
+                    }))
                 }),
             )
             .child(
@@ -566,9 +686,7 @@ impl BrowserView {
                     cx,
                 )
                 .when(has_page && !unreachable, |b| {
-                    b.on_click(
-                        cx.listener(|this, _, _, cx| this.not_ported("The floating preview", cx)),
-                    )
+                    b.on_click(cx.listener(|this, _, _, cx| this.float(cx)))
                 }),
             )
             .child(more);
@@ -587,6 +705,103 @@ impl BrowserView {
         div().relative().child(row).children(progress).into_any_element()
     }
 
+    /// The emulated viewport, while the device toolbar shows; the toolbar's drag wins.
+    fn device_viewport(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Viewport> {
+        let key = self.key.clone()?;
+        let setting = self.store.read(cx).viewport(&key);
+        if matches!(setting, Viewport::Fill) {
+            self.toolbar = None;
+            return None;
+        }
+        let store = self.store.clone();
+        let toolbar = self
+            .toolbar
+            .get_or_insert_with(|| cx.new(|cx| DeviceToolbar::new(store, key, window, cx)))
+            .clone();
+        Some(toolbar.read(cx).effective(cx))
+    }
+
+    /// The page in its box: filling the area, or laid out under the device toolbar at its
+    /// viewport (`HostedBrowserWebview`), with the annotation overlay in its place while one runs.
+    fn render_page(
+        &mut self,
+        page: &super::Page,
+        viewport: Option<Viewport>,
+        annotation: Option<Entity<Annotation>>,
+        covered: bool,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, bool) {
+        let theme = cx.theme().clone();
+        let Some(key) = self.key.clone() else {
+            return (div().into_any_element(), false);
+        };
+        let zoom = self.store.read(cx).page(&key).map_or(1., |p| p.zoom);
+        let container = self.body_size();
+        let Some(viewport) = viewport.filter(|_| container.width > 0. && container.height > 0.) else {
+            self.store.update(cx, |store, _| store.apply_zoom(&key, zoom));
+            if let Some(annotation) = annotation {
+                return (div().absolute().inset_0().child(annotation).into_any_element(), false);
+            }
+            // Under a menu that the page's child window would cover.
+            if covered {
+                return (div().into_any_element(), false);
+            }
+            // A page in a child window can't sit under the find bar, so it starts below.
+            let inset = if self.find_open && !DRAWS_OVER_PAGE {
+                FIND_INSET * 2. + FIND_HEIGHT
+            } else {
+                0.
+            };
+            let body = div()
+                .absolute()
+                .inset_0()
+                .pt(px(inset))
+                .child(page.element())
+                .into_any_element();
+            return (body, true);
+        };
+        let layout = viewport_model::device_layout(container, &viewport, zoom);
+        self.store
+            .update(cx, |store, _| store.apply_zoom(&key, viewport_model::page_zoom(zoom, &layout)));
+        let toolbar = self.toolbar.clone();
+        let rails = toolbar
+            .as_ref()
+            .map(|toolbar| toolbar.update(cx, |toolbar, cx| {
+                toolbar.set_width(container.width as f32);
+                toolbar.render_rails(&layout, container, zoom, cx)
+            }))
+            .unwrap_or_default();
+        let (x, y, width, height) = (layout.x as f32, layout.y as f32, layout.width as f32, layout.height as f32);
+        let boxed = || div().absolute().left(px(x)).top(px(y)).w(px(width)).h(px(height));
+        let shown = annotation.is_none() && !covered;
+        let content = match annotation {
+            Some(annotation) => boxed().child(annotation).into_any_element(),
+            None if covered => div().into_any_element(),
+            None => boxed().child(page.element()).into_any_element(),
+        };
+        let body = div()
+            .absolute()
+            .inset_0()
+            .overflow_hidden()
+            .bg(theme.muted.opacity(0.35))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(x - 1.))
+                    .top(px(y - 1.))
+                    .w(px(width + 2.))
+                    .h(px(height + 2.))
+                    .border_1()
+                    .border_color(theme.border.opacity(0.7))
+                    .shadow_sm(),
+            )
+            .child(content)
+            .children(toolbar)
+            .children(rails)
+            .into_any_element();
+        (body, shown)
+    }
+
     /// `PreviewMoreMenu`.
     fn render_menu(
         &self,
@@ -597,6 +812,13 @@ impl BrowserView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
+        let (separate, device_toolbar) = match &self.key {
+            Some(key) => {
+                let store = self.store.read(cx);
+                (store.separate_open(key), !matches!(store.viewport(key), Viewport::Fill))
+            }
+            None => (false, false),
+        };
         let item = |id: &'static str, label: &'static str, enabled: bool, cx: &mut Context<Self>| {
             popup::item(id, cx)
                 .child(div().flex_1().child(label))
@@ -701,26 +923,32 @@ impl BrowserView {
                 }))
             }))
             .child(
-                item("preview-window", "Open separate preview window", enabled, cx).when(
+                item(
+                    "preview-window",
+                    if separate { "Close separate preview window" } else { "Open separate preview window" },
                     enabled,
-                    |d| {
-                        d.on_click(cx.listener(move |this, _, _, cx| {
-                            close(this, cx);
-                            this.not_ported("The separate preview window", cx)
-                        }))
-                    },
-                ),
+                    cx,
+                )
+                .when(enabled, |d| {
+                    d.on_click(cx.listener(move |this, _, _, cx| {
+                        close(this, cx);
+                        this.toggle_separate(cx)
+                    }))
+                }),
             )
             .child(
-                item("preview-device-toolbar", "Show device toolbar", enabled, cx).when(
+                item(
+                    "preview-device-toolbar",
+                    if device_toolbar { "Hide device toolbar" } else { "Show device toolbar" },
                     enabled,
-                    |d| {
-                        d.on_click(cx.listener(move |this, _, _, cx| {
-                            close(this, cx);
-                            this.not_ported("The device toolbar", cx)
-                        }))
-                    },
-                ),
+                    cx,
+                )
+                .when(enabled, |d| {
+                    d.on_click(cx.listener(move |this, _, _, cx| {
+                        close(this, cx);
+                        this.toggle_device_toolbar(cx)
+                    }))
+                }),
             )
             .child(
                 item("preview-appearance", "Appearance", enabled, cx)
@@ -1246,22 +1474,16 @@ impl Render for BrowserView {
                 self.render_unreachable(&url, code, &description, cx)
             }
             _ => match (&page, error) {
-                // Under a menu that the page's child window would cover.
-                (Some(_), _) if covered => div().into_any_element(),
                 (Some(page), _) => {
-                    page_shown = true;
-                    // A page in a child window can't sit under the find bar, so it starts below.
-                    let inset = if self.find_open && !DRAWS_OVER_PAGE {
-                        FIND_INSET * 2. + FIND_HEIGHT
-                    } else {
-                        0.
-                    };
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .pt(px(inset))
-                        .child(page.element())
-                        .into_any_element()
+                    let viewport = self.device_viewport(window, cx);
+                    let annotation = self
+                        .annotation
+                        .as_ref()
+                        .map(|(a, _)| a.clone())
+                        .filter(|a| a.read(cx).has_frame());
+                    let (body, shown) = self.render_page(page, viewport, annotation, covered, cx);
+                    page_shown = shown;
+                    body
                 }
                 (None, Some(error)) => message(&error, cx),
                 (None, None) => div().into_any_element(),
@@ -1269,6 +1491,20 @@ impl Render for BrowserView {
         };
         let shown = page_shown.then(|| self.key.clone()).flatten();
         self.store.update(cx, |store, _| store.show_only(shown));
+        if page_shown
+            && let Some(key) = &self.key
+        {
+            // Shown in the panel, the page isn't the floating one any more.
+            let floating = self.store.read(cx).floating_tab(&key.0).as_ref() == Some(key);
+            if floating && self.stores.layout.read(cx).right_open(&key.0) {
+                let thread = key.0.clone();
+                self.store.update(cx, |store, cx| store.unfloat(&thread, cx));
+            }
+        }
+        let body_bounds = self.body.clone();
+        let measure = canvas(move |bounds, _, _| body_bounds.set(bounds), |_, _, _, _| {})
+            .absolute()
+            .inset_0();
         let zoom_pill = (zoom_shown && page_shown && DRAWS_OVER_PAGE).then(|| {
             div()
                 .absolute()
@@ -1335,6 +1571,7 @@ impl Render for BrowserView {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
+                    .child(measure)
                     .child(body)
                     .children(zoom_pill)
                     .children(find),

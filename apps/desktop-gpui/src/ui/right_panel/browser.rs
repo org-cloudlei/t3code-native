@@ -3,8 +3,14 @@
 //! web view (`webview`) the way Electron's host shows a `<webview>` guest. The store keeps the
 //! server's sessions, each tab's live page and the recent URLs; `view` draws a tab.
 
+mod annotate;
+mod capture;
+mod device_toolbar;
+mod mini_player;
+mod separate;
 mod view;
 
+pub use mini_player::render_mini_player;
 pub use view::{BrowserView, Project};
 
 use super::webview::{Page, PageCommand, PageEvent, PageId, PageOptions, WebViews};
@@ -45,6 +51,8 @@ pub struct PageState {
     pub color_scheme: &'static str,
     pub profile_id: String,
     last_report: Option<Value>,
+    /// The zoom the page was last given: the tab's zoom times the device toolbar's fit.
+    applied_zoom: f64,
 }
 
 impl PageState {
@@ -72,6 +80,21 @@ pub enum BrowserEvent {
     PageFocused(TabKey),
     /// The page left GPUI content uncovered; the window draws it again.
     Exposed,
+    /// A [`BrowserStore::capture`]'s PNG.
+    Captured(TabKey, u64, Arc<Result<Vec<u8>, String>>),
+    /// A [`BrowserStore::call`]'s answer.
+    Returned(TabKey, u64, Value),
+    /// A watched page drew something new.
+    Painted(TabKey),
+}
+
+/// The floating preview of a thread (`PreviewMiniPlayerState` for a browser source).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Floating {
+    pub tab_id: String,
+    pub placement: model::mini_player::Placement,
+    /// The page's size in the panel when it was floated (`fittedSourceContent`).
+    pub source: Option<model::viewport::Size>,
 }
 
 pub struct BrowserStore {
@@ -89,6 +112,13 @@ pub struct BrowserStore {
     pub covered: bool,
     covering: HashSet<&'static str>,
     servers_wanted: bool,
+    next_request: u64,
+    /// The floating preview per thread.
+    pub floating: HashMap<String, Floating>,
+    /// The separate preview windows, by tab.
+    separate: HashMap<TabKey, AnyWindowHandle>,
+    /// Tabs whose pages report paints, and how many watchers each has.
+    watched: HashMap<TabKey, usize>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -163,8 +193,154 @@ impl BrowserStore {
             covered: false,
             covering: HashSet::new(),
             servers_wanted: false,
+            next_request: 0,
+            floating: HashMap::new(),
+            separate: HashMap::new(),
+            watched: HashMap::new(),
             _subscriptions: subscriptions,
         }
+    }
+
+    fn request_id(&mut self) -> u64 {
+        self.next_request += 1;
+        self.next_request
+    }
+
+    /// A PNG of the tab's page, answered by [`BrowserEvent::Captured`].
+    pub fn capture(&mut self, key: &TabKey) -> Option<u64> {
+        let page = self.pages.get(key)?.page.clone()?;
+        let id = self.request_id();
+        page.send(PageCommand::Capture(id));
+        Some(id)
+    }
+
+    /// `window.__t3Pick[name](...args)` in the tab's page, answered by [`BrowserEvent::Returned`].
+    pub fn call(&mut self, key: &TabKey, name: &'static str, args: Value) -> Option<u64> {
+        let page = self.pages.get(key)?.page.clone()?;
+        let id = self.request_id();
+        page.send(PageCommand::Call { id, name, args });
+        Some(id)
+    }
+
+    /// Counts a watcher of the tab's paints in or out.
+    pub fn watch_frames(&mut self, key: &TabKey, on: bool) {
+        let count = self.watched.entry(key.clone()).or_default();
+        let was = *count > 0;
+        *count = if on { *count + 1 } else { count.saturating_sub(1) };
+        let now = *count > 0;
+        if !now {
+            self.watched.remove(key);
+        }
+        if was != now
+            && let Some(page) = self.pages.get(key).and_then(|p| p.page.clone())
+        {
+            page.send(PageCommand::WatchFrames(now));
+        }
+    }
+
+    /// Gives the page the tab's zoom times the device toolbar's fit, when that changed.
+    pub fn apply_zoom(&mut self, key: &TabKey, factor: f64) {
+        let Some(state) = self.pages.get_mut(key) else {
+            return;
+        };
+        if (state.applied_zoom - factor).abs() < 1e-6 {
+            return;
+        }
+        state.applied_zoom = factor;
+        if let Some(page) = &state.page {
+            page.send(PageCommand::Zoom(factor));
+        }
+    }
+
+    pub fn viewport(&self, key: &TabKey) -> model::viewport::Viewport {
+        self.snapshot(key).map(|s| s.viewport.clone()).unwrap_or_default()
+    }
+
+    /// `commitBrowserViewportChange`: `preview.resize`, then the session it answers with.
+    pub fn resize_viewport(
+        &mut self,
+        key: &TabKey,
+        viewport: model::viewport::Viewport,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
+        let reply = self.stores.client.call_with_reply(
+            "preview.resize",
+            json!({"threadId": key.0, "tabId": key.1, "viewport": viewport.to_json()}),
+        );
+        // Shown at once; the server's answer settles it.
+        if let Some(snapshot) = self
+            .threads
+            .get_mut(&key.0)
+            .and_then(|t| t.sessions.get_mut(&key.1))
+        {
+            snapshot.viewport = viewport;
+        }
+        cx.notify();
+        let key = key.clone();
+        cx.spawn(async move |this, cx| {
+            let result = reply.recv().await;
+            this.update(cx, |this, cx| match result {
+                Ok(Ok(snapshot)) => {
+                    if let Ok(snapshot) = serde_json::from_value::<Snapshot>(snapshot) {
+                        this.threads
+                            .entry(key.0.clone())
+                            .or_default()
+                            .sessions
+                            .insert(key.1.clone(), snapshot);
+                    }
+                    cx.notify();
+                    true
+                }
+                Ok(Err(error)) => {
+                    this.stores.show_toast(
+                        crate::model::toast::Toast::error("Unable to resize browser viewport")
+                            .error_description(error),
+                        cx,
+                    );
+                    this.watch_thread(&key.0, cx);
+                    false
+                }
+                Err(_) => false,
+            })
+            .unwrap_or(false)
+        })
+    }
+
+    /// The floating preview of the route's thread, when its tab still has a session.
+    pub fn floating_tab(&self, thread_id: &str) -> Option<TabKey> {
+        let floating = self.floating.get(thread_id)?;
+        let key = (thread_id.to_owned(), floating.tab_id.clone());
+        self.snapshot(&key).is_some().then_some(key)
+    }
+
+    /// `usePreviewMiniPlayerStore.open` for a browser tab.
+    pub fn float(&mut self, key: &TabKey, source: Option<model::viewport::Size>, cx: &mut Context<Self>) {
+        let placement = self
+            .floating
+            .get(&key.0)
+            .map(|f| f.placement)
+            .unwrap_or_default();
+        self.floating.insert(
+            key.0.clone(),
+            Floating {
+                tab_id: key.1.clone(),
+                placement,
+                source,
+            },
+        );
+        mini_player::notify_host(cx);
+        cx.notify();
+    }
+
+    pub fn unfloat(&mut self, thread_id: &str, cx: &mut Context<Self>) {
+        if self.floating.remove(thread_id).is_some() {
+            mini_player::notify_host(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn separate_open(&self, key: &TabKey) -> bool {
+        self.separate.contains_key(key)
     }
 
     pub fn snapshot(&self, key: &TabKey) -> Option<&Snapshot> {
@@ -367,8 +543,12 @@ impl BrowserStore {
             cx.notify();
             return;
         };
+        if self.watched.contains_key(key) {
+            page.send(PageCommand::WatchFrames(true));
+        }
         self.ids.insert(page.id(), key.clone());
         let state = self.pages.get_mut(key).expect("inserted above");
+        state.applied_zoom = state.zoom;
         state.pending_url = None;
         state.url = url;
         state.loading = true;
@@ -416,6 +596,9 @@ impl BrowserStore {
             PageCommand::Zoom(factor) => {
                 state.zoom = *factor;
                 state.zoomed_at = Some(Instant::now());
+                // The view gives the page this zoom times the device toolbar's fit.
+                cx.notify();
+                return;
             }
             PageCommand::Reload | PageCommand::HardReload => state.failed = None,
             PageCommand::StopFind => state.find = None,
@@ -463,14 +646,21 @@ impl BrowserStore {
         }
     }
 
-    /// Hides every page but `shown`'s, as Electron parks guests that aren't on screen.
+    /// Hides every page but `shown`'s and the floating one's, as Electron parks guests that
+    /// aren't on screen.
     pub fn show_only(&mut self, shown: Option<TabKey>) {
         let shown = shown.filter(|_| !self.covered);
         if self.shown == shown && shown.is_some() {
             return;
         }
+        let floating: Vec<TabKey> = self
+            .floating
+            .iter()
+            .map(|(thread, f)| (thread.clone(), f.tab_id.clone()))
+            .collect();
         for (key, state) in &self.pages {
             if Some(key) != shown.as_ref()
+                && !(floating.contains(key) && !self.covered)
                 && let Some(page) = &state.page
             {
                 page.hide();
@@ -485,6 +675,10 @@ impl BrowserStore {
         {
             self.ids.remove(&page.id());
             page.hide();
+        }
+        self.watched.remove(key);
+        if self.floating.get(&key.0).is_some_and(|f| f.tab_id == key.1) {
+            self.floating.remove(&key.0);
         }
     }
 
@@ -531,6 +725,21 @@ impl BrowserStore {
         let Some(key) = self.ids.get(&id).cloned() else {
             return;
         };
+        match event {
+            PageEvent::Captured { id, png } => {
+                cx.emit(BrowserEvent::Captured(key, id, Arc::new(png)));
+                return;
+            }
+            PageEvent::Returned { id, value } => {
+                cx.emit(BrowserEvent::Returned(key, id, value));
+                return;
+            }
+            PageEvent::Painted => {
+                cx.emit(BrowserEvent::Painted(key));
+                return;
+            }
+            _ => {}
+        }
         let project = self.project_of(&key.0, cx);
         let Some(state) = self.pages.get_mut(&key) else {
             return;
@@ -599,7 +808,10 @@ impl BrowserStore {
                 cx.emit(BrowserEvent::PageFocused(key.clone()));
                 return;
             }
-            PageEvent::Exposed => {}
+            PageEvent::Exposed
+            | PageEvent::Captured { .. }
+            | PageEvent::Returned { .. }
+            | PageEvent::Painted => {}
         }
         self.report(&key, cx);
         cx.notify();

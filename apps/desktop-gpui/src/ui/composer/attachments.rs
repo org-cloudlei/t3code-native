@@ -230,6 +230,12 @@ impl ComposerView {
         self.focus(window, cx);
     }
 
+    /// An image made in the app, such as a preview annotation's screenshot.
+    pub(super) fn attach_bytes(&mut self, name: String, bytes: Vec<u8>, window: &mut Window, cx: &mut Context<Self>) {
+        let bytes: Arc<[u8]> = Arc::from(bytes);
+        self.intake(vec![(name, bytes.len() as u64, Source::Bytes(bytes))], window, cx);
+    }
+
     /// A pasted image, named as a browser names one (`image.png`).
     fn attach_image(&mut self, image: &Image, window: &mut Window, cx: &mut Context<Self>) {
         let name = format!("image.{}", image.format.extension());

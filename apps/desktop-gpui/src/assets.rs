@@ -12,6 +12,19 @@ const LOGOS: &[(&str, &[u8])] = &[
         "app-icons/PreviewError.svg",
         include_bytes!("../assets/icons/PreviewError.svg"),
     ),
+    // `ScreenRotationIcon` and `BrowserViewportResizeHandles`' corner grips.
+    (
+        "app-icons/ScreenRotation.svg",
+        include_bytes!("../assets/icons/ScreenRotation.svg"),
+    ),
+    (
+        "app-icons/ResizeCorner.svg",
+        include_bytes!("../assets/icons/ResizeCorner.svg"),
+    ),
+    (
+        "app-icons/ResizeCornerMirrored.svg",
+        include_bytes!("../assets/icons/ResizeCornerMirrored.svg"),
+    ),
     (
         "app-icons/OpenAI.svg",
         include_bytes!("../assets/icons/OpenAI.svg"),

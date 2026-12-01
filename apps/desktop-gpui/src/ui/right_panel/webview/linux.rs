@@ -416,9 +416,54 @@ impl Host {
                     settings.set_gtk_application_prefer_dark_theme(dark.unwrap_or(false));
                 }
             }
-            PageCommand::Stop | PageCommand::Find { .. } | PageCommand::StopFind => {}
+            PageCommand::Capture(capture) => {
+                let events = self.events.clone();
+                webview.webview().snapshot(
+                    webkit2gtk::SnapshotRegion::Visible,
+                    webkit2gtk::SnapshotOptions::NONE,
+                    None::<&gio::Cancellable>,
+                    move |result| {
+                        let png = result
+                            .map_err(|error| error.to_string())
+                            .and_then(|surface| surface_png(&surface));
+                        let _ = events.try_send((id, PageEvent::Captured { id: capture, png }));
+                    },
+                );
+            }
+            PageCommand::Stop
+            | PageCommand::Find { .. }
+            | PageCommand::StopFind
+            | PageCommand::Call { .. }
+            | PageCommand::WatchFrames(_) => {}
         }
     }
+}
+
+/// A snapshot's premultiplied native-endian ARGB, as PNG.
+fn surface_png(surface: &gtk::cairo::Surface) -> Result<Vec<u8>, String> {
+    let image = gtk::cairo::ImageSurface::try_from(surface.clone())
+        .map_err(|_| "The page's snapshot isn't an image.".to_owned())?;
+    let (width, height, stride) = (image.width(), image.height(), image.stride());
+    if width <= 0 || height <= 0 {
+        return Err("The page has nothing to capture.".into());
+    }
+    let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
+    image
+        .with_data(|data| {
+            for row in data.chunks(stride as usize).take(height as usize) {
+                for pixel in row[..width as usize * 4].as_chunks::<4>().0 {
+                    let argb = u32::from_ne_bytes([pixel[0], pixel[1], pixel[2], pixel[3]]);
+                    let alpha = (argb >> 24) as u8;
+                    let unpremultiply = |channel: u32| {
+                        let channel = (channel & 0xff) as u16;
+                        if alpha == 0 { 0 } else { (channel * 255 / u16::from(alpha)).min(255) as u8 }
+                    };
+                    rgba.extend([unpremultiply(argb >> 16), unpremultiply(argb >> 8), unpremultiply(argb), alpha]);
+                }
+            }
+        })
+        .map_err(|error| error.to_string())?;
+    super::encode_png(rgba, width as u32, height as u32)
 }
 
 /// The GIO and WebKit errors a main-frame load fails with, by Chromium's names; `None` for a

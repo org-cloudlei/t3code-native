@@ -58,6 +58,8 @@ pub enum PageEvent {
         forward: bool,
     },
     /// A main-frame load that failed, as Chromium names its errors where the platform says why.
+    /// Only WebKitGTK reports these: wry gives WKWebView and WebView2 no failed-load callback.
+    #[cfg_attr(any(target_os = "macos", target_os = "windows"), allow(dead_code))]
     LoadFailed {
         url: String,
         code: i32,
@@ -81,6 +83,12 @@ pub enum PageEvent {
     /// The page's window moved off GPUI content (hidden, or cut out); the window must draw
     /// that content again.
     Exposed,
+    /// A [`PageCommand::Capture`]'s PNG of what the page shows, or why there is none.
+    Captured { id: u64, png: Result<Vec<u8>, String> },
+    /// What a [`PageCommand::Call`] returned (`null` when it threw).
+    Returned { id: u64, value: serde_json::Value },
+    /// The page drew something new, while frames are watched ([`PageCommand::WatchFrames`]).
+    Painted,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -104,6 +112,16 @@ pub enum PageCommand {
     ClearData,
     /// `prefers-color-scheme`: `None` follows the system.
     ColorScheme(Option<bool>),
+    /// A PNG of the page's viewport, answered by [`PageEvent::Captured`].
+    Capture(u64),
+    /// Calls `window.__t3Pick[name](...args)`, answered by [`PageEvent::Returned`].
+    Call {
+        id: u64,
+        name: &'static str,
+        args: serde_json::Value,
+    },
+    /// Whether the page reports [`PageEvent::Painted`].
+    WatchFrames(bool),
 }
 
 /// The pages of the window and the channel their events arrive on.
@@ -168,6 +186,8 @@ impl WebViews {
 struct PageInner {
     id: PageId,
     native: backend::NativePage,
+    // A macOS page is a native view GPUI lays out itself; child-window pages are placed by hand.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     placed: Cell<Option<Bounds<Pixels>>>,
     shown: Cell<bool>,
     focused: Cell<bool>,
@@ -208,6 +228,7 @@ impl Page {
         }
     }
 
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     fn place(&self, bounds: Bounds<Pixels>, window: &mut Window) {
         if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
             self.hide();
@@ -357,7 +378,198 @@ pub const PAGE_SCRIPT: &str = r#"(() => {
     const keystroke = chord(event);
     if (keystroke && pageFirst.has(event.key.toLowerCase()) && !event.defaultPrevented) send(event, keystroke);
   });
+  // Annotating (`PickPreload.ts`): the app draws the overlay over a captured frame and asks the
+  // page what lies under the pointer, by handles into `picked`.
+  const picked = [];
+  const handleOf = (element) => {
+    let index = picked.indexOf(element);
+    if (index < 0) { picked.push(element); index = picked.length - 1; }
+    return index;
+  };
+  const pickAt = (root, x, y) => {
+    for (const candidate of root.elementsFromPoint(x, y)) {
+      if (!root.contains(candidate) || candidate === document.documentElement || candidate === document.body) continue;
+      const inner = candidate.shadowRoot && pickAt(candidate.shadowRoot, x, y);
+      return inner || candidate;
+    }
+    return null;
+  };
+  const rectOf = (element) => {
+    const rect = element.getBoundingClientRect();
+    return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
+  };
+  const visibleRect = (element) => {
+    const rect = element.getBoundingClientRect();
+    let left = Math.max(0, rect.left), top = Math.max(0, rect.top);
+    let right = Math.min(document.documentElement.clientWidth, rect.right);
+    let bottom = Math.min(document.documentElement.clientHeight, rect.bottom);
+    if (getComputedStyle(element).position !== "fixed") {
+      for (let ancestor = element.parentElement; ancestor; ancestor = ancestor.parentElement) {
+        if (ancestor === document.body || ancestor === document.documentElement) break;
+        const style = getComputedStyle(ancestor);
+        const bounds = ancestor.getBoundingClientRect();
+        const clipLeft = bounds.left + ancestor.clientLeft, clipTop = bounds.top + ancestor.clientTop;
+        if (style.overflowX !== "visible") { left = Math.max(left, clipLeft); right = Math.min(right, clipLeft + ancestor.clientWidth); }
+        if (style.overflowY !== "visible") { top = Math.max(top, clipTop); bottom = Math.min(bottom, clipTop + ancestor.clientHeight); }
+      }
+    }
+    return { x: left, y: top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
+  };
+  const describe = (element) => {
+    const id = element.id ? `#${element.id}` : "";
+    const classes = typeof element.className === "string"
+      ? element.className.trim().split(/\s+/).filter(Boolean).slice(0, 2).map((name) => `.${name}`).join("") : "";
+    return `${element.tagName.toLowerCase()}${id}${classes}`;
+  };
+  const report = (element) => element && element.isConnected
+    ? { handle: handleOf(element), label: describe(element), visible: visibleRect(element), rect: rectOf(element) } : null;
+  // react-grab's selector: a unique id or test attribute, else the nth-child path.
+  const escape = (value) => (window.CSS && CSS.escape ? CSS.escape(value) : value.replace(/[^a-zA-Z0-9_-]/g, (c) => `\\${c}`));
+  const unique = (element, selector) => {
+    try { const found = element.ownerDocument.querySelectorAll(selector); return found.length === 1 && found[0] === element; } catch { return false; }
+  };
+  const selectorOf = (element) => {
+    if (element.id && unique(element, `#${escape(element.id)}`)) return `#${escape(element.id)}`;
+    for (const name of ["data-testid", "data-test-id", "data-test", "data-cy", "data-qa", "aria-label", "role", "name", "title", "alt"]) {
+      const value = element.getAttribute(name);
+      if (!value || value.length > 120) continue;
+      const attribute = `[${name}=${JSON.stringify(value)}]`;
+      if (unique(element, attribute)) return attribute;
+      if (unique(element, `${element.tagName.toLowerCase()}${attribute}`)) return `${element.tagName.toLowerCase()}${attribute}`;
+    }
+    const parts = [];
+    const body = element.ownerDocument.body || element.ownerDocument.documentElement;
+    for (let node = element; node; ) {
+      if (node.id) { parts.unshift(`#${escape(node.id)}`); break; }
+      const parent = node.parentElement;
+      if (!parent) { parts.unshift(node.tagName.toLowerCase()); break; }
+      parts.unshift(`${node.tagName.toLowerCase()}:nth-child(${Array.from(parent.children).indexOf(node) + 1})`);
+      if (parent === body) { parts.unshift(body.tagName.toLowerCase()); break; }
+      node = parent;
+    }
+    return parts.join(" > ");
+  };
+  const componentOf = (element) => {
+    const key = Object.keys(element).find((name) => name.startsWith("__reactFiber$") || name.startsWith("__reactInternalInstance$"));
+    for (let fiber = key ? element[key] : null; fiber; fiber = fiber.return) {
+      const type = fiber.type;
+      if (typeof type === "function" || (type && typeof type === "object")) {
+        const name = type.displayName || type.name || (type.render && (type.render.displayName || type.render.name));
+        if (name) return name;
+      }
+    }
+    return null;
+  };
+  // react-grab's styles: what the element's computed style changes from its tag's defaults.
+  const styleProperties = ["display", "position", "top", "right", "bottom", "left", "z-index", "width", "height",
+    "min-width", "min-height", "max-width", "max-height", "margin", "padding", "gap", "flex-direction", "flex-wrap",
+    "justify-content", "align-items", "grid-template-columns", "grid-template-rows", "overflow", "color",
+    "background-color", "background-image", "border-width", "border-style", "border-color", "border-radius",
+    "box-shadow", "opacity", "font-family", "font-size", "font-weight", "line-height", "letter-spacing",
+    "text-align", "text-decoration-line", "text-transform", "white-space", "cursor", "transform", "transition"];
+  let defaultsFrame = null;
+  const defaults = new Map();
+  const defaultsFor = (tag) => {
+    if (defaults.has(tag)) return defaults.get(tag);
+    if (!defaultsFrame) {
+      defaultsFrame = document.createElement("iframe");
+      defaultsFrame.style.cssText = "position:fixed;left:-9999px;width:0;height:0;border:none;visibility:hidden;";
+      document.documentElement.appendChild(defaultsFrame);
+    }
+    const doc = defaultsFrame.contentDocument;
+    const probe = doc.createElement(tag);
+    doc.body.appendChild(probe);
+    const style = defaultsFrame.contentWindow.getComputedStyle(probe);
+    const values = new Map(styleProperties.map((name) => [name, style.getPropertyValue(name)]));
+    probe.remove();
+    defaults.set(tag, values);
+    return values;
+  };
+  const stylesOf = (element) => {
+    const base = defaultsFor(element.tagName.toLowerCase());
+    const style = getComputedStyle(element);
+    const lines = [];
+    for (const name of styleProperties) {
+      const value = style.getPropertyValue(name);
+      if (value && value !== base.get(name)) lines.push(`${name}: ${value};`);
+    }
+    const className = element.getAttribute("class")?.trim();
+    const text = lines.join("\n");
+    return className ? (text ? `className: ${className}\n\n${text}` : `className: ${className}`) : text;
+  };
+  const details = (element) => {
+    const base = { pageUrl: location.href, tagName: element.tagName.toLowerCase() };
+    try {
+      return { ...base, selector: selectorOf(element), htmlPreview: element.outerHTML.slice(0, 500),
+        componentName: componentOf(element), styles: stylesOf(element) };
+    } catch {
+      return { ...base, selector: null, htmlPreview: element.outerHTML.slice(0, 500), componentName: null, styles: "" };
+    }
+  };
+  const within = (x, y, width, height) => Array.from(document.querySelectorAll("body *"))
+    .map((element) => ({ element, rect: element.getBoundingClientRect() }))
+    .filter(({ element, rect }) => {
+      if (rect.width < 2 || rect.height < 2) return false;
+      if (rect.right < x || rect.left > x + width || rect.bottom < y || rect.top > y + height) return false;
+      const centerX = rect.left + rect.width / 2, centerY = rect.top + rect.height / 2;
+      return centerX >= x && centerX <= x + width && centerY >= y && centerY <= y + height &&
+        (element.children.length === 0 || element instanceof HTMLButtonElement || element instanceof HTMLAnchorElement ||
+          element.getAttribute("role") === "button");
+    })
+    .sort((a, b) => a.rect.width * a.rect.height - b.rect.width * b.rect.height)
+    .slice(0, 20)
+    .map(({ element }) => report(element));
+  window.__t3Pick = {
+    begin: () => {
+      picked.length = 0;
+      return { width: document.documentElement.clientWidth, height: document.documentElement.clientHeight,
+        innerWidth, innerHeight, url: location.href, title: document.title || "" };
+    },
+    at: (x, y) => report(pickAt(document, x, y)),
+    within,
+    details: (handles) => handles.map((handle) => (picked[handle] ? details(picked[handle]) : null)),
+    end: () => { picked.length = 0; defaultsFrame?.remove(); defaultsFrame = null; defaults.clear(); },
+  };
+  window.__t3Call = (id, name, args) => {
+    let value = null;
+    try { value = window.__t3Pick[name](...args) ?? null; } catch {}
+    post({ type: "result", id, value });
+  };
+
+  // What the separate preview window mirrors: a frame after anything that can change the page.
+  let watching = false, queued = false;
+  const painted = () => {
+    if (!watching || queued) return;
+    queued = true;
+    setTimeout(() => { queued = false; post({ type: "painted" }); }, 16);
+  };
+  const observer = new MutationObserver(painted);
+  const paintEvents = ["scroll", "resize", "input", "pointerdown", "pointerup", "keydown", "load",
+    "animationstart", "animationiteration", "transitionrun", "transitionend"];
+  window.__t3Frames = (on) => {
+    if (on === watching) return;
+    watching = on;
+    if (on) {
+      observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+      for (const type of paintEvents) addEventListener(type, painted, { capture: true, passive: true });
+      painted();
+    } else {
+      observer.disconnect();
+      for (const type of paintEvents) removeEventListener(type, painted, { capture: true });
+    }
+  };
 })();"#;
+
+/// RGBA pixels as a PNG.
+pub fn encode_png(rgba: Vec<u8>, width: u32, height: u32) -> Result<Vec<u8>, String> {
+    let image = image::RgbaImage::from_raw(width, height, rgba)
+        .ok_or_else(|| "The capture's pixels don't fit its size.".to_owned())?;
+    let mut png = Vec::new();
+    image
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .map_err(|error| error.to_string())?;
+    Ok(png)
+}
 
 /// The script's messages, as [`PageEvent`]s.
 pub fn parse_message(body: &str) -> Option<PageEvent> {
@@ -372,6 +584,11 @@ pub fn parse_message(body: &str) -> Option<PageEvent> {
             matches: count("matches"),
         },
         "shortcut" => PageEvent::Shortcut(text("keystroke")?),
+        "painted" => PageEvent::Painted,
+        "result" => PageEvent::Returned {
+            id: value.get("id").and_then(|v| v.as_u64())?,
+            value: value.get("value").cloned().unwrap_or_default(),
+        },
         "favicon" => {
             use base64::Engine as _;
             let data = text("dataUrl")?;
@@ -401,6 +618,12 @@ pub fn script_for(command: &PageCommand) -> Option<String> {
             serde_json::Value::String(query.clone())
         ),
         PageCommand::StopFind => "window.__t3StopFind && window.__t3StopFind()".into(),
+        PageCommand::Call { id, name, args } => format!(
+            "window.__t3Call && window.__t3Call({id}, {}, {})",
+            serde_json::Value::String((*name).to_owned()),
+            if args.is_array() { args.clone() } else { serde_json::json!([]) }
+        ),
+        PageCommand::WatchFrames(on) => format!("window.__t3Frames && window.__t3Frames({on})"),
         _ => return None,
     })
 }
@@ -432,6 +655,14 @@ mod tests {
         assert!(matches!(icon, Some(PageEvent::Favicon { png, .. }) if png.starts_with(&[0x89, b'P'])));
         assert_eq!(parse_message(r#"{"type":"favicon","dataUrl":"data:image/svg+xml,"}"#), None);
         assert_eq!(parse_message("not json"), None);
+        assert_eq!(parse_message(r#"{"type":"painted"}"#), Some(PageEvent::Painted));
+        assert_eq!(
+            parse_message(r#"{"type":"result","id":7,"value":{"handle":1}}"#),
+            Some(PageEvent::Returned {
+                id: 7,
+                value: serde_json::json!({"handle": 1})
+            })
+        );
     }
 
     #[test]
@@ -443,5 +674,12 @@ mod tests {
         })
         .unwrap();
         assert!(script.contains(r#""a\"b", false, true"#));
+        let call = script_for(&PageCommand::Call {
+            id: 3,
+            name: "at",
+            args: serde_json::json!([10, 20]),
+        })
+        .unwrap();
+        assert_eq!(call, r#"window.__t3Call && window.__t3Call(3, "at", [10,20])"#);
     }
 }

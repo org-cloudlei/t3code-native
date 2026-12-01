@@ -70,7 +70,9 @@ Debian and Ubuntu, `alsa-lib-devel` on Fedora), as Zed's do. The app version com
   images, PDFs, fonts, notebooks and ZIP, TAR and gzip archives, with their passwords), Diff
   (branch changes against any ref, uncommitted changes, commits and turns, large changes read
   file by file), terminals, side chats, the thread's pull request and linked items, Browser tabs
-  in the platform web view, and Device setup; the file picker and project content search.
+  in the platform web view (the device toolbar, screenshots, annotating a page into the composer,
+  the floating preview over the chat and the separate preview window), and Device setup; the file
+  picker and project content search.
 - **Pages:** Pull requests and Issues with their detail panels (summary, timeline, code, checks,
   merge and the other actions; editing titles, descriptions and comments; reviews with inline
   line comments, Viewed marks and commit scopes; the review guide; Ask, Explain and Fix handing

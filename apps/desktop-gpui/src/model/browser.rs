@@ -3,6 +3,10 @@
 //! profiles, recent URLs (`browserHistoryStore.ts`) and the local servers list
 //! (`useDiscoveredLocalServers.ts`).
 
+pub mod annotation;
+pub mod mini_player;
+pub mod viewport;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -337,6 +341,8 @@ pub struct Snapshot {
     pub can_go_forward: bool,
     #[serde(default)]
     pub zoom_factor: Option<f64>,
+    #[serde(default)]
+    pub viewport: viewport::Viewport,
     #[serde(default)]
     pub profile_id: Option<String>,
     #[serde(default)]
@@ -756,6 +762,36 @@ pub fn local_servers(list: Option<&Value>, configured: &[String]) -> Vec<LocalSe
     servers
 }
 
+/// `artifactSiteSlug`: the page's host as a file-name part.
+pub fn artifact_site_slug(raw: &str) -> String {
+    const MAX: usize = 80;
+    let Ok(url) = url::Url::parse(raw) else {
+        return "site".into();
+    };
+    let host = url.host_str().unwrap_or_default().to_lowercase();
+    let mut slug = String::new();
+    for c in host.chars() {
+        if c.is_ascii_lowercase() || c.is_ascii_digit() {
+            slug.push(c);
+        } else if !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let slug: String = slug.trim_matches('-').chars().take(MAX).collect();
+    let slug = slug.trim_end_matches('-');
+    if slug.is_empty() { "site".into() } else { slug.to_owned() }
+}
+
+/// `browser-screenshot-<site>-<base36 millis>-<uuid prefix>`, as Electron names a capture.
+pub fn screenshot_id(page_url: &str, millis: i64, uuid: &str) -> String {
+    format!(
+        "browser-screenshot-{}-{}-{}",
+        artifact_site_slug(page_url),
+        annotation::radix36(millis.max(0) as u64),
+        uuid.chars().take(8).collect::<String>()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -794,6 +830,9 @@ mod tests {
         assert_eq!(step_zoom(1.7, 0), 1.0);
         assert_eq!(snap_zoom(1.3), 1.25);
         assert_eq!(zoom_label(0.67), "67%");
+        assert_eq!(artifact_site_slug("http://My.Site.example:5173/a"), "my-site-example");
+        assert_eq!(artifact_site_slug("not a url"), "site");
+        assert_eq!(screenshot_id("http://localhost/", 36, "abcdef123456"), "browser-screenshot-localhost-10-abcdef12");
     }
 
     #[test]

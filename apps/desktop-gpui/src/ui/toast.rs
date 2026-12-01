@@ -127,6 +127,14 @@ impl ToastStore {
         id
     }
 
+    /// `toastManager.update`: new content in place, keeping the toast's timers.
+    pub fn update(&mut self, id: ToastId, toast: Toast, cx: &mut Context<Self>) {
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id && !e.ending) {
+            entry.toast = toast;
+            cx.notify();
+        }
+    }
+
     /// `closeToast`: a closing toast slides out, then leaves.
     pub fn close(&mut self, id: ToastId, cx: &mut Context<Self>) {
         let Some(entry) = self.entries.iter_mut().find(|e| e.id == id && !e.ending) else {
@@ -710,6 +718,36 @@ impl ToastStack {
                         } else {
                             lucide(Lucide::Copy).size(px(12.))
                         })
+                }))
+                .children(toast.extra_actions.iter().enumerate().map(|(index, (label, run))| {
+                    let hover = theme.accent;
+                    div()
+                        .id(SharedString::from(format!("toast-extra-{id}-{index}")))
+                        .flex_none()
+                        .h(px(24.))
+                        .px(px(7.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(theme.input)
+                        .bg(theme.popover)
+                        .tw_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .whitespace_nowrap()
+                        .map(|d| match run.clone().filter(|_| interactive) {
+                            Some(run) => d
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(hover))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    run(id, window, cx);
+                                }),
+                            None => d.when(run.is_none(), |d| d.opacity(0.64)),
+                        })
+                        .child(label.clone())
                 }))
                 .children(toast.action.clone().map(|(label, run)| {
                     let primary = theme.primary;

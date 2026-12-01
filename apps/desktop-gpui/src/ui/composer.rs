@@ -7,6 +7,7 @@ mod history;
 mod machines;
 mod menu;
 mod notices;
+mod preview_annotation;
 mod citation;
 mod pull_requests;
 mod reply;

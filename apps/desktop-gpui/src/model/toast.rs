@@ -50,6 +50,9 @@ pub struct Toast {
     /// `data.threadId`: shown only while that thread is open.
     pub thread_id: Option<String>,
     pub action: Option<(SharedString, ToastAction)>,
+    /// `data.additionalActions` and `secondaryActionProps`: outline buttons before the action;
+    /// a disabled one shows its label only.
+    pub extra_actions: Vec<(SharedString, Option<ToastAction>)>,
     /// `actionLayout: "stacked-end"`: the action sits under the text, at the end.
     pub stacked: bool,
     pub hide_copy: bool,
@@ -67,6 +70,7 @@ impl Toast {
             dismiss_after_visible: None,
             thread_id: None,
             action: None,
+            extra_actions: Vec::new(),
             stacked: false,
             hide_copy: false,
             leading_icon: None,
@@ -140,7 +144,16 @@ impl Toast {
         self
     }
 
-    #[allow(dead_code)]
+    /// An outline button before the action; `None` shows it disabled.
+    pub fn extra_action(
+        mut self,
+        label: impl Into<SharedString>,
+        run: Option<ToastAction>,
+    ) -> Self {
+        self.extra_actions.push((label.into(), run));
+        self
+    }
+
     pub fn stacked(mut self) -> Self {
         self.stacked = true;
         self
@@ -165,7 +178,7 @@ impl Toast {
 
     /// `hasTrailingControls`.
     pub fn has_trailing(&self) -> bool {
-        self.copy_text().is_some() || self.action.is_some()
+        self.copy_text().is_some() || self.action.is_some() || !self.extra_actions.is_empty()
     }
 
     /// `stackedActionLayout`: only a toast with an action stacks it.

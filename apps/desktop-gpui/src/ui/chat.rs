@@ -2858,6 +2858,10 @@ impl Render for ChatView {
             }))
             .children(cite)
             .when(!self.embedded, |c| c.child(top_fade(background)))
+            .when(!self.embedded, |c| {
+                let host = cx.entity_id();
+                c.children(super::right_panel::browser::render_mini_player(&self.stores, composer_height, host, cx))
+            })
             .child(super::widgets::scrollbar("timeline-scrollbar", &self.list, cx))
             .children(minimap)
             .when(!self.embedded, |c| {

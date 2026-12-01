@@ -2,6 +2,8 @@
 //! composition surface, a GPUI popover over the page, and the page's events on stdout.
 //! `cargo run --example webview_probe --features linux-webview -- <url>`
 
+// The probe drives only part of the surface's page API.
+#[allow(dead_code)]
 #[path = "../src/ui/right_panel/webview.rs"]
 mod webview;
 

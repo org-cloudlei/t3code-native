@@ -132,7 +132,10 @@ linux-webview = ["dep:wry", "dep:webkit2gtk", "dep:gtk", "dep:gdkx11", "dep:x11-
 wry = { version = "0.58", default-features = false, features = ["devtools"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-# The unread badge's taskbar overlay icon; the version and features GPUI's Windows backend builds.
+# The Browser surface's page captures through WebView2's CapturePreview (wry's versions).
+webview2-com = "0.39"
+# The unread badge's taskbar overlay icon and page captures; the version and features GPUI's
+# Windows backend builds.
 windows = { version = "0.62", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
@@ -151,6 +154,8 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
   "NSResponder",
 ] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
+# The Browser surface's page captures: WKWebView's snapshot completion handler (wry's version).
+block2 = "0.6"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The unread badge's launcher entry signal on the session bus; the version GPUI's portals build.

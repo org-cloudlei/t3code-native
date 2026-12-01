@@ -167,9 +167,103 @@ impl NativePage {
                     });
                 }
             }
-            PageCommand::Stop | PageCommand::Find { .. } | PageCommand::StopFind => {}
+            PageCommand::Capture(capture) => self.capture(capture),
+            PageCommand::Stop
+            | PageCommand::Find { .. }
+            | PageCommand::StopFind
+            | PageCommand::Call { .. }
+            | PageCommand::WatchFrames(_) => {}
         }
         self.history();
+    }
+
+    /// `takeSnapshotWithConfiguration:` (a viewport-sized NSImage, written out as PNG).
+    #[cfg(target_os = "macos")]
+    fn capture(&self, capture: u64) {
+        use objc2::runtime::AnyObject;
+        use objc2::{class, msg_send};
+        use wry::WebViewExtMacOS as _;
+        let (id, events) = (self.id, self.events.clone());
+        let block = block2::RcBlock::new(move |image: *mut AnyObject, _error: *mut AnyObject| {
+            let png = if image.is_null() {
+                Err("The page couldn't be captured.".to_owned())
+            } else {
+                // SAFETY: `image` is the NSImage the handler was given; NSBitmapImageFileTypePNG is 4.
+                unsafe {
+                    let tiff: *mut AnyObject = msg_send![image, TIFFRepresentation];
+                    let rep: *mut AnyObject = msg_send![class!(NSBitmapImageRep), imageRepWithData: tiff];
+                    let properties: *mut AnyObject = msg_send![class!(NSDictionary), dictionary];
+                    let data: *mut AnyObject = if rep.is_null() {
+                        std::ptr::null_mut()
+                    } else {
+                        msg_send![rep, representationUsingType: 4usize, properties: properties]
+                    };
+                    if data.is_null() {
+                        Err("The page couldn't be captured.".to_owned())
+                    } else {
+                        let length: usize = msg_send![data, length];
+                        let bytes: *const u8 = msg_send![data, bytes];
+                        Ok(std::slice::from_raw_parts(bytes, length).to_vec())
+                    }
+                }
+            };
+            let _ = events.try_send((id, PageEvent::Captured { id: capture, png }));
+        });
+        let webview = self.webview.webview();
+        // SAFETY: a live WKWebView; a nil configuration snapshots its visible bounds.
+        unsafe {
+            let _: () = msg_send![
+                &*webview,
+                takeSnapshotWithConfiguration: std::ptr::null::<AnyObject>(),
+                completionHandler: &*block
+            ];
+        }
+    }
+
+    /// `ICoreWebView2::CapturePreview` into a memory stream, as PNG.
+    #[cfg(target_os = "windows")]
+    fn capture(&self, capture: u64) {
+        use webview2_com::CapturePreviewCompletedHandler;
+        use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG;
+        use windows::Win32::System::Com::{STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET};
+        use windows::Win32::UI::Shell::SHCreateMemStream;
+        use wry::WebViewExtWindows as _;
+        let (id, events) = (self.id, self.events.clone());
+        let failed = |events: &async_channel::Sender<(PageId, PageEvent)>, error: String| {
+            let _ = events.try_send((id, PageEvent::Captured { id: capture, png: Err(error) }));
+        };
+        // SAFETY: COM calls on the UI thread that owns the web view.
+        let started = unsafe {
+            let core = match self.webview.controller().CoreWebView2() {
+                Ok(core) => core,
+                Err(error) => return failed(&events, error.to_string()),
+            };
+            let Some(stream) = SHCreateMemStream(None) else {
+                return failed(&events, "No memory for the capture.".into());
+            };
+            let read = stream.clone();
+            let done = events.clone();
+            let handler = CapturePreviewCompletedHandler::create(Box::new(move |result| {
+                let png = result.map_err(|error| error.to_string()).and_then(|()| {
+                    let mut stat = STATSTG::default();
+                    read.Stat(&mut stat, STATFLAG_NONAME).map_err(|e| e.to_string())?;
+                    read.Seek(0, STREAM_SEEK_SET, None).map_err(|e| e.to_string())?;
+                    let mut bytes = vec![0u8; stat.cbSize as usize];
+                    let mut got = 0u32;
+                    read.Read(bytes.as_mut_ptr().cast(), bytes.len() as u32, Some(&raw mut got))
+                        .ok()
+                        .map_err(|e| e.to_string())?;
+                    bytes.truncate(got as usize);
+                    Ok(bytes)
+                });
+                let _ = done.try_send((id, PageEvent::Captured { id: capture, png }));
+                Ok(())
+            }));
+            core.CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, &stream, &handler)
+        };
+        if let Err(error) = started {
+            failed(&events, error.to_string());
+        }
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -182,6 +276,7 @@ impl NativePage {
         }
     }
 
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn set_bounds(&self, _bounds: Bounds<DevicePixels>) {
         #[cfg(target_os = "windows")]
         {
