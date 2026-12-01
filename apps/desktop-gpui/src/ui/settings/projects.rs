@@ -9,7 +9,7 @@ use super::{SettingsView, kit};
 use crate::model::shell::Project;
 use crate::ui::details::scripts::{DEFAULT_SCRIPTS, ScriptEditor, resolve_scripts, script_icon};
 use crate::ui::dialog::{self, Variant};
-use crate::ui::widgets::{Typography, lucide, project_badge, tip};
+use crate::ui::widgets::{Typography, lucide, tip};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
@@ -35,6 +35,8 @@ pub(super) struct ProjectPageState {
     pub favicon_query: Entity<InputState>,
     favicon_results: Option<Result<Vec<String>, String>>,
     favicon_seq: u64,
+    /// `ProjectIconPickerDialog`, while open.
+    pub icon_picker: Option<(Entity<super::icon_picker::IconPicker>, Subscription)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -71,6 +73,7 @@ impl ProjectPageState {
             favicon_query,
             favicon_results: None,
             favicon_seq: 0,
+            icon_picker: None,
             _subscriptions: subscriptions,
         }
     }
@@ -329,6 +332,26 @@ impl SettingsView {
             });
         })
         .detach();
+        cx.notify();
+    }
+
+    pub(super) fn open_icon_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use super::icon_picker::{IconPicker, PickerEvent};
+        let Some(project) = self.selected_project(cx) else {
+            return;
+        };
+        let picker = cx.new(|cx| IconPicker::new(project.project_icon.as_ref(), &project.title, window, cx));
+        let subscription = cx.subscribe_in(&picker, window, |this, _, event: &PickerEvent, window, cx| {
+            if let PickerEvent::Select(icon) = event {
+                this.set_project_icon(json!({"faviconPath": null, "projectIcon": icon}), cx);
+            }
+            this.projects.icon_picker = None;
+            this.focus.focus(window, cx);
+            cx.notify();
+        });
+        let focus = picker.read(cx).focus.clone();
+        focus.focus(window, cx);
+        self.projects.icon_picker = Some((picker, subscription));
         cx.notify();
     }
 
@@ -622,7 +645,18 @@ impl SettingsView {
             .control(
                 h_flex()
                     .gap_2()
-                    .child(project_badge(&project.title, 24., cx))
+                    .child(super::icon_picker::project_icon(
+                        &project.title,
+                        project.project_icon.as_ref(),
+                        24.,
+                        cx,
+                    ))
+                    .child(
+                        sm_outline("project-choose-icon", "Choose icon", icon_enabled, cx)
+                            .when(icon_enabled, |b| {
+                                b.on_click(cx.listener(|this, _, window, cx| this.open_icon_picker(window, cx)))
+                            }),
+                    )
                     .child(
                         sm_outline("project-choose-file", "Choose file", icon_enabled, cx)
                             .when(icon_enabled, |b| {

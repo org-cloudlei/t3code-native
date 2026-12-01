@@ -6,7 +6,10 @@ mod access;
 mod agents;
 mod appearance;
 mod code;
+mod devices;
 mod diagnostics;
+mod form;
+pub(crate) mod icon_picker;
 mod integrations;
 mod issue_trackers;
 mod keybindings;
@@ -22,6 +25,7 @@ mod projects;
 pub(crate) mod providers;
 mod qr;
 mod row_layout;
+pub(crate) mod scheduled;
 pub mod theme_editor;
 mod threads;
 mod typography;
@@ -199,7 +203,7 @@ impl Pane {
     /// The server stream a page renders from, as (store key, RPC tag).
     fn stream(self) -> Option<(&'static str, &'static str)> {
         match self {
-            Pane::ScheduledTasks => Some(("settings:scheduled-tasks", "scheduledTasks.subscribe")),
+            Pane::ScheduledTasks => Some((scheduled::STREAM_KEY, scheduled::STREAM_TAG)),
             Pane::Devices => Some(("settings:devices", "subscribeDeviceState")),
             Pane::Access => Some((access::STREAM_KEY, access::STREAM_TAG)),
             Pane::Maintenance => Some((maintenance::STREAM_KEY, maintenance::STREAM_TAG)),
@@ -236,6 +240,8 @@ pub struct SettingsView {
     projects: projects::ProjectPageState,
     track_switch: update_track::TrackSwitch,
     appearance: appearance::AppearancePane,
+    tasks: scheduled::TasksState,
+    devices: devices::DevicesState,
     /// Opening settings moves focus here so Escape and "/" reach the modal.
     pub focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -265,6 +271,9 @@ impl SettingsView {
             }),
             cx.observe(&stores.nav, |this, nav, cx| {
                 let open = nav.read(cx).route == Route::Settings;
+                if open {
+                    this.take_task_link(cx);
+                }
                 if open && !this.open {
                     match this.pane {
                         Pane::Archive => this.load_archived(cx),
@@ -314,6 +323,8 @@ impl SettingsView {
             projects,
             track_switch: update_track::TrackSwitch::default(),
             appearance: appearance::AppearancePane::default(),
+            tasks: scheduled::TasksState::default(),
+            devices: devices::DevicesState::default(),
             body_scroll: ScrollHandle::new(),
             stores,
             pane: Pane::General,
@@ -828,7 +839,7 @@ impl Render for SettingsView {
             Pane::Threads => self.render_threads(cx),
             Pane::Browser => self.render_browser(cx),
             Pane::Devices => self.render_devices(cx),
-            Pane::ScheduledTasks => self.render_scheduled_tasks(cx),
+            Pane::ScheduledTasks => self.render_scheduled_tasks(window, cx),
             Pane::Projects => self.render_projects(window, cx),
             Pane::SourceControl => self.render_source_control(window, cx),
             Pane::Worktrees => self.render_worktrees(cx),
@@ -845,7 +856,15 @@ impl Render for SettingsView {
         let pane_dialog = self
             .render_pane_dialog(window, cx)
             .or_else(|| self.render_provider_dialogs(window, cx))
-            .or_else(|| self.render_secrets_dialog(window, cx));
+            .or_else(|| self.render_secrets_dialog(window, cx))
+            .or_else(|| self.render_tasks_dialog())
+            .or_else(|| self.render_device_editor())
+            .or_else(|| {
+                self.projects
+                    .icon_picker
+                    .as_ref()
+                    .map(|(picker, _)| picker.clone().into_any_element())
+            });
         let above = (self.pane == Pane::Projects && self.projects.selected.is_none())
             .then(|| self.render_import_strip(cx));
         let scope = (!self.pane.device_only()).then(|| self.scope_sentence(cx));

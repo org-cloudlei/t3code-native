@@ -158,6 +158,9 @@ impl AssetSource for Assets {
         {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
+        if let Some(svg) = crate::ui::settings::icon_picker::svg(path) {
+            return Ok(Some(Cow::Owned(svg.into_bytes())));
+        }
         // gpui-kit's own icons (inside its widgets) get the web's lighter stroke too.
         Ok(gpui_kit::assets::Assets
             .load(path)?

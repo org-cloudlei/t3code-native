@@ -5,6 +5,7 @@
 
 mod builtin;
 pub mod color;
+pub mod css;
 pub mod custom;
 pub mod fonts;
 pub mod palette;
@@ -96,6 +97,8 @@ pub struct Applied {
     custom_source: Vec<Value>,
     /// Appearance contrast, as the setting's percent.
     pub contrast: f64,
+    /// The palette's custom CSS, as far as it was applied.
+    css: Option<String>,
 }
 
 impl Global for Applied {}
@@ -150,6 +153,7 @@ fn standard_art_applied(appearance: Appearance) -> Applied {
         custom: Vec::new(),
         custom_source: Vec::new(),
         contrast: palette::Contrast::DEFAULT,
+        css: None,
     }
 }
 
@@ -289,10 +293,45 @@ struct EditorPreview(Option<(palette::ThemeColors, Appearance)>);
 
 impl Global for EditorPreview {}
 
+/// The theme editor's custom CSS draft, painted with its colors.
+#[derive(Clone, Default)]
+struct EditorPreviewCss(Option<String>);
+
+impl Global for EditorPreviewCss {}
+
 /// Paints `preview` live in place of the selection, or restores the selection with `None`.
 pub fn set_preview(preview: Option<(palette::ThemeColors, Appearance)>, cx: &mut App) {
+    if preview.is_none() {
+        cx.set_global(EditorPreviewCss(None));
+    }
     cx.set_global(EditorPreview(preview));
     apply_preference(cx);
+}
+
+/// The editor's custom CSS draft, applied with its preview colors (`applyThemeColorPreview`).
+pub fn set_preview_css(css: Option<String>, cx: &mut App) {
+    cx.set_global(EditorPreviewCss(css));
+    if cx.try_global::<EditorPreview>().is_some_and(|p| p.0.is_some()) {
+        apply_preference(cx);
+    }
+}
+
+/// The custom CSS a palette carries: a device theme's, else the published one's.
+fn palette_css(id: &str, custom: &[custom::CustomTheme], published: &Value) -> Option<String> {
+    custom
+        .iter()
+        .find(|theme| theme.id() == id)
+        .map(|theme| theme.css.clone())
+        .unwrap_or_else(|| {
+            published
+                .as_array()?
+                .iter()
+                .find(|theme| theme.get("id").and_then(Value::as_str) == Some(id))?
+                .get("css")?
+                .as_str()
+                .filter(|css| !css.is_empty() && css.len() <= custom::CSS_MAX_LENGTH)
+                .map(str::to_owned)
+        })
 }
 
 /// Applies the theme the device picked, following the OS when its mode is "System". Repaints
@@ -353,17 +392,38 @@ pub fn apply_preference(cx: &mut App) {
         .get("appearanceContrast")
         .and_then(Value::as_f64)
         .unwrap_or(palette::Contrast::DEFAULT);
+    let css = match preview {
+        Some(_) => cx.try_global::<EditorPreviewCss>().and_then(|css| css.0.clone()),
+        None => definition
+            .as_ref()
+            .and_then(|d| palette_css(&d.id, &custom, &source)),
+    };
     let unchanged = cx.try_global::<Applied>().is_some_and(|applied| {
         applied.appearance == appearance
             && applied.palette == definition
             && applied.published == published
             && applied.custom == custom
             && applied.contrast == contrast
+            && applied.css == css
     });
     if unchanged {
         return;
     }
-    let tokens = palette::tokens(definition.as_ref(), appearance);
+    let sheet = css
+        .as_deref()
+        .map(|css| css::Sheet::parse(css, appearance.is_dark()))
+        .unwrap_or_default();
+    // `--app-theme-*` roles feed the tokens, so they apply first and the tokens follow.
+    let painted = definition.clone().map(|mut definition| {
+        if definition.appearance == appearance {
+            css::apply_roles(&sheet, &mut definition.colors);
+        } else if let Some(variant) = definition.variant.as_mut() {
+            css::apply_roles(&sheet, variant);
+        }
+        definition
+    });
+    let mut tokens = palette::tokens(painted.as_ref(), appearance);
+    css::apply_tokens(&sheet, definition.is_some(), &mut tokens);
     let id = definition.as_ref().map(|d| d.id.as_str());
     apply_tokens(
         &palette::contrasted(tokens, id, palette::Contrast::new(contrast)),
@@ -379,6 +439,7 @@ pub fn apply_preference(cx: &mut App) {
         custom,
         custom_source,
         contrast,
+        css,
     });
     cx.refresh_windows();
 }

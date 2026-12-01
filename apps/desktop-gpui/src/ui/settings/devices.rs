@@ -1,0 +1,1119 @@
+//! Device sources (`DeviceSourcesSettings.tsx`): every source the environment can open devices
+//! from, with how it stands and which platforms it offers, and `DeviceHostEditor` for a machine
+//! over SSH (`deviceHostsSettings.logic.ts`, `deviceHostConnectionChecks.ts`).
+
+use super::SettingsView;
+use super::form;
+use super::kit;
+use crate::model::str_field;
+use crate::model::toast::Toast;
+use crate::state::Stores;
+use crate::ui::dialog::{self, Variant};
+use crate::ui::popup;
+use crate::ui::widgets::{Typography, lucide, tip};
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::popover::Popover;
+use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use serde_json::{Map, Value, json};
+use std::collections::HashSet;
+use std::rc::Rc;
+
+/// `SshDeviceHostConfig` as the editor's draft parses it: `None` when the server would refuse it.
+pub fn parse_ssh_host(id: &str, label: &str, target: &str, identity: &str, port: &str) -> Option<Value> {
+    let target = target.trim();
+    let label = label.trim();
+    let label = if label.is_empty() { target } else { label };
+    let valid_target = target
+        .chars()
+        .next()
+        .is_some_and(|c| !c.is_whitespace() && c != '-')
+        && !target.chars().any(char::is_whitespace);
+    if label.is_empty() || !valid_target {
+        return None;
+    }
+    let mut host = json!({"kind": "ssh", "id": id, "label": label, "target": target});
+    if !identity.trim().is_empty() {
+        host["identityFile"] = json!(identity.trim());
+    }
+    let port = port.trim();
+    if !port.is_empty() {
+        let port: u32 = port.parse().ok().filter(|p| (1..=65535).contains(p))?;
+        host["port"] = json!(port);
+    }
+    Some(host)
+}
+
+fn same_destination(a: &Value, b: &Value) -> bool {
+    a.get("target") == b.get("target")
+        && a.get("port") == b.get("port")
+        && a.get("identityFile") == b.get("identityFile")
+}
+
+/// `updateDeviceHosts`: adds, replaces or removes one SSH host, matched by id, else by where
+/// it connects.
+pub fn update_device_hosts(hosts: &[Value], host: &Value, remove: bool, original: &Value) -> Result<Vec<Value>, String> {
+    let find_destination = |destination: &Value| -> Result<Option<&Value>, String> {
+        let matches: Vec<&Value> = hosts.iter().filter(|c| same_destination(c, destination)).collect();
+        if matches.len() > 1 {
+            return Err(
+                "Multiple hosts match this SSH destination. Select the environment to edit its hosts.".into(),
+            );
+        }
+        Ok(matches.first().copied())
+    };
+    let existing = match hosts.iter().find(|c| c.get("id") == original.get("id")) {
+        Some(found) => Some(found),
+        None => match find_destination(original)? {
+            Some(found) => Some(found),
+            None if !remove => find_destination(host)?,
+            None => None,
+        },
+    };
+    let existing_id = existing.and_then(|e| e.get("id")).cloned();
+    if remove {
+        return Ok(hosts
+            .iter()
+            .filter(|c| existing_id.is_none() || c.get("id") != existing_id.as_ref())
+            .cloned()
+            .collect());
+    }
+    Ok(match existing_id {
+        Some(id) => hosts
+            .iter()
+            .map(|c| {
+                if c.get("id") == Some(&id) {
+                    let mut next = host.clone();
+                    next["id"] = id.clone();
+                    next
+                } else {
+                    c.clone()
+                }
+            })
+            .collect(),
+        None => hosts.iter().cloned().chain(std::iter::once(host.clone())).collect(),
+    })
+}
+
+/// One `SourceStatus`: in progress, a warning or an error.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Tone {
+    Pending,
+    Warning,
+    Error,
+}
+
+struct Status {
+    tone: Tone,
+    label: String,
+    detail: Option<String>,
+    action: Option<(&'static str, Value)>,
+}
+
+/// `hostStatus`: what a configured host is doing, when it is not simply working.
+fn host_status(state: Option<&Value>, host_id: &str) -> Option<Status> {
+    let Some(state) = state else {
+        return Some(Status {
+            tone: Tone::Pending,
+            label: "Loading".into(),
+            detail: None,
+            action: None,
+        });
+    };
+    let status = state.get("hostStatuses").and_then(|s| s.get(host_id))?;
+    let detail = str_field(status, "detail").map(str::to_owned);
+    match str_field(status, "status") {
+        Some("ready") => {
+            let incomplete: Vec<&str> = ["ios", "android"]
+                .into_iter()
+                .filter(|platform| {
+                    status
+                        .get("incompletePlatforms")
+                        .and_then(Value::as_array)
+                        .is_some_and(|p| p.iter().any(|v| v.as_str() == Some(platform)))
+                        || (*platform == "android"
+                            && status.get("androidDiscoveryIncomplete").and_then(Value::as_bool) == Some(true))
+                })
+                .collect();
+            let label = match incomplete.as_slice() {
+                [] => return None,
+                ["ios"] => "iOS list may be incomplete",
+                ["android"] => "Android list may be incomplete",
+                _ => "Device list may be incomplete",
+            };
+            Some(Status {
+                tone: Tone::Warning,
+                label: label.into(),
+                detail,
+                action: None,
+            })
+        }
+        Some("installing" | "starting") => Some(Status {
+            tone: Tone::Pending,
+            label: "Starting".into(),
+            detail,
+            action: None,
+        }),
+        Some("failed") => Some(Status {
+            tone: Tone::Error,
+            label: "Failed".into(),
+            detail,
+            action: None,
+        }),
+        _ => None,
+    }
+}
+
+/// A host's platforms; Expo and Simlock summaries travel as `easHosts` and `simlockHosts`.
+fn host_platforms(state: Option<&Value>, host_id: &str) -> Option<Vec<Value>> {
+    let state = state?;
+    ["hosts", "easHosts", "simlockHosts"]
+        .iter()
+        .filter_map(|key| state.get(*key).and_then(Value::as_array))
+        .flatten()
+        .find(|h| str_field(h, "id") == Some(host_id))?
+        .get("platforms")?
+        .as_array()
+        .cloned()
+}
+
+/// What the page keeps: the open editor and the hosts being tested.
+#[derive(Default)]
+pub(super) struct DevicesState {
+    editor: Option<(Entity<HostEditor>, Subscription)>,
+    testing: HashSet<String>,
+    busy: bool,
+}
+
+impl SettingsView {
+    fn device_hosts(&self, cx: &App) -> Vec<Value> {
+        self.settings(cx)
+            .get("deviceHosts")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Writes one settings patch; a refusal says so in a toast titled `failure`.
+    fn write_device_settings(&mut self, patch: Value, failure: &'static str, close: bool, cx: &mut Context<Self>) {
+        self.devices.busy = true;
+        cx.notify();
+        let reply = self
+            .stores
+            .client
+            .call_with_reply("server.updateSettings", json!({"patch": patch}));
+        cx.spawn(async move |this, cx| {
+            let result = reply.recv().await.unwrap_or_else(|_| Err("Not connected".into()));
+            let _ = this.update(cx, |this, cx| {
+                this.devices.busy = false;
+                match result {
+                    Ok(_) if close => this.devices.editor = None,
+                    Ok(_) => {}
+                    Err(error) => {
+                        if let Some((editor, _)) = &this.devices.editor {
+                            editor.update(cx, |editor, cx| {
+                                editor.busy = false;
+                                cx.notify();
+                            });
+                        }
+                        let label = this.environment_label(cx);
+                        this.stores.show_toast(
+                            Toast::error(failure).error_description(format!(
+                                "{label}: {}",
+                                crate::model::vcs::error_message(&error)
+                            )),
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn save_ssh_host(&mut self, host: Value, original: Value, remove: bool, cx: &mut Context<Self>) {
+        match update_device_hosts(&self.device_hosts(cx), &host, remove, &original) {
+            Ok(hosts) => self.write_device_settings(
+                json!({"deviceHosts": hosts}),
+                if remove {
+                    "Device host not removed everywhere"
+                } else {
+                    "Device host not saved everywhere"
+                },
+                !remove,
+                cx,
+            ),
+            Err(error) => {
+                self.stores
+                    .show_toast(Toast::error("Device host not saved").error_description(error), cx);
+            }
+        }
+    }
+
+    fn remove_listed(&mut self, key: &'static str, id: String, failure: &'static str, cx: &mut Context<Self>) {
+        let hosts: Vec<Value> = self
+            .settings(cx)
+            .get(key)
+            .and_then(Value::as_array)
+            .map(|hosts| hosts.iter().filter(|h| str_field(h, "id") != Some(id.as_str())).cloned().collect())
+            .unwrap_or_default();
+        let mut patch = Map::new();
+        patch.insert(key.into(), json!(hosts));
+        self.write_device_settings(Value::Object(patch), failure, false, cx);
+    }
+
+    pub(super) fn open_host_editor(&mut self, host: Option<Value>, window: &mut Window, cx: &mut Context<Self>) {
+        let label = self.environment_label(cx);
+        let editor = cx.new(|cx| HostEditor::new(host, label, window, cx));
+        let subscription = cx.subscribe_in(&editor, window, |this, _, event, window, cx| {
+            match event {
+                HostEvent::Close => this.devices.editor = None,
+                HostEvent::Save { host, original } => {
+                    this.save_ssh_host(host.clone(), original.clone(), false, cx);
+                }
+            }
+            this.focus.focus(window, cx);
+            cx.notify();
+        });
+        let focus = editor.read(cx).focus.clone();
+        focus.focus(window, cx);
+        self.devices.editor = Some((editor, subscription));
+        cx.notify();
+    }
+
+    pub(super) fn render_device_editor(&self) -> Option<AnyElement> {
+        let (editor, _) = self.devices.editor.as_ref()?;
+        Some(editor.clone().into_any_element())
+    }
+
+    /// `testSsh`: checks the host from this environment and says how it went.
+    fn test_ssh_host(&mut self, host: Value, cx: &mut Context<Self>) {
+        let id = str_field(&host, "id").unwrap_or_default().to_owned();
+        if !self.devices.testing.insert(id.clone()) {
+            return;
+        }
+        cx.notify();
+        let label = str_field(&host, "label").unwrap_or_default().to_owned();
+        let environment = self.environment_label(cx);
+        let reply = self.stores.client.call_with_reply("device.testHost", host);
+        cx.spawn(async move |this, cx| {
+            let result = reply.recv().await.unwrap_or_else(|_| Err("Not connected".into()));
+            let _ = this.update(cx, |this, cx| {
+                this.devices.testing.remove(&id);
+                let toast = match result {
+                    Ok(_) => Toast::success(format!("{label}: connection checks passed"))
+                        .description("Connected or already available locally on each selected environment."),
+                    Err(error) => Toast::error(format!("{label}: 1 of 1 environments failed"))
+                        .error_description(format!("{environment}: {}", crate::model::vcs::error_message(&error))),
+                };
+                this.stores.show_toast(toast, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The Device sources section under the Devices switches.
+    pub(super) fn render_device_sources(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let state = self.stream_value(cx);
+        let settings = self.settings(cx).clone();
+        let active = settings.get("enableDeviceSupport") == Some(&json!(true));
+        let supports_eas = state.as_ref().and_then(|s| s.get("supportsEasHosts")) == Some(&json!(true));
+        let supports_simlock =
+            state.as_ref().and_then(|s| s.get("supportsSimlockHosts")) == Some(&json!(true));
+        let simlock_enabled = settings.get("simlockDeviceHostsEnabled") == Some(&json!(true));
+        let retry_supported = state.as_ref().and_then(|s| s.get("supportsHostRetry")) == Some(&json!(true));
+        let busy = self.devices.busy;
+        let disabled = busy || !self.connected(cx);
+        let view = cx.entity().downgrade();
+        let hosts = |key: &str| settings.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let local = state
+            .as_ref()
+            .and_then(|s| s.get("hosts"))
+            .and_then(Value::as_array)
+            .and_then(|hosts| hosts.iter().find(|h| str_field(h, "kind") == Some("local")))
+            .cloned();
+        let local_id = local.as_ref().and_then(|l| str_field(l, "id")).unwrap_or_default().to_owned();
+        let local_status = active
+            .then(|| host_status(state.as_ref(), &local_id))
+            .flatten()
+            .map(|mut status| {
+                if status.tone == Tone::Error {
+                    status.action = Some(("Refresh", json!({})));
+                }
+                status
+            });
+        rows.push(self.source_row(
+            "local",
+            "Local simulators",
+            None,
+            "Simulators and emulators installed on this environment's machine.".into(),
+            local_status,
+            active.then(|| local.as_ref().and_then(|l| l.get("platforms")).and_then(Value::as_array).cloned()).flatten(),
+            None,
+            cx,
+        ));
+        for host in hosts("deviceHosts") {
+            let id = str_field(&host, "id").unwrap_or_default().to_owned();
+            let status = if self.devices.testing.contains(&id) {
+                Some(Status { tone: Tone::Pending, label: "Testing connection".into(), detail: None, action: None })
+            } else {
+                active.then(|| host_status(state.as_ref(), &id)).flatten().map(|mut status| {
+                    if status.tone == Tone::Error && retry_supported {
+                        status.label = "Can't connect".into();
+                        status.action = Some(("Retry", json!({"retryHostId": id})));
+                    }
+                    status
+                })
+            };
+            let actions = {
+                let (edit_host, test_host, remove_host) = (host.clone(), host.clone(), host.clone());
+                let (edit_view, test_view, remove_view) = (view.clone(), view.clone(), view.clone());
+                self.row_actions(
+                    &format!("ssh-{id}"),
+                    disabled,
+                    Some(Rc::new(move |window, cx| {
+                        let host = edit_host.clone();
+                        let _ = edit_view.update(cx, |this, cx| this.open_host_editor(Some(host), window, cx));
+                    })),
+                    Some(("Test connection", Rc::new(move |_, cx| {
+                        let host = test_host.clone();
+                        let _ = test_view.update(cx, |this, cx| this.test_ssh_host(host, cx));
+                    }))),
+                    Rc::new(move |_, cx| {
+                        let host = remove_host.clone();
+                        let _ = remove_view.update(cx, |this, cx| this.save_ssh_host(host.clone(), host, true, cx));
+                    }),
+                    cx,
+                )
+            };
+            rows.push(self.source_row(
+                &format!("ssh-{id}"),
+                str_field(&host, "label").unwrap_or_default(),
+                Some("SSH"),
+                str_field(&host, "target").unwrap_or_default().to_owned(),
+                status,
+                active.then(|| host_platforms(state.as_ref(), &id)).flatten(),
+                Some(actions),
+                cx,
+            ));
+        }
+        let unported = "Editing this source is not available in the native desktop client yet.";
+        if supports_eas {
+            for host in hosts("easDeviceHosts") {
+                let id = str_field(&host, "id").unwrap_or_default().to_owned();
+                let number = |key: &str| host.get(key).and_then(Value::as_u64).unwrap_or(0);
+                let sessions = number("maxConcurrentSessions");
+                let remove = {
+                    let (view, id) = (view.clone(), id.clone());
+                    Rc::new(move |_: &mut Window, cx: &mut App| {
+                        let id = id.clone();
+                        let _ = view.update(cx, |this, cx| {
+                            this.remove_listed("easDeviceHosts", id, "Expo host not removed everywhere", cx)
+                        });
+                    })
+                };
+                let actions = self.row_actions(&format!("eas-{id}"), disabled, None, None, remove, cx);
+                rows.push(self.source_row(
+                    &format!("eas-{id}"),
+                    str_field(&host, "label").unwrap_or_default(),
+                    Some("Expo"),
+                    format!(
+                        "Up to {sessions} {} at once, each stopped after {} min or {} idle min",
+                        if sessions == 1 { "session" } else { "sessions" },
+                        number("maxSessionMinutes"),
+                        number("idleMinutes")
+                    ),
+                    active.then(|| host_status(state.as_ref(), &id)).flatten(),
+                    active.then(|| host_platforms(state.as_ref(), &id)).flatten(),
+                    Some(actions),
+                    cx,
+                ));
+            }
+        }
+        if supports_simlock && simlock_enabled {
+            for host in hosts("simlockDeviceHosts") {
+                let id = str_field(&host, "id").unwrap_or_default().to_owned();
+                let gateway = str_field(&host, "gatewayUrl").unwrap_or_default();
+                let gateway = gateway
+                    .strip_prefix("https://")
+                    .or_else(|| gateway.strip_prefix("http://"))
+                    .unwrap_or(gateway);
+                let count = host.get("maxLeases").and_then(Value::as_u64).unwrap_or(0);
+                let minutes = host.get("maxLeaseMinutes").and_then(Value::as_u64).unwrap_or(0);
+                let remove = {
+                    let (view, id) = (view.clone(), id.clone());
+                    Rc::new(move |_: &mut Window, cx: &mut App| {
+                        let id = id.clone();
+                        let _ = view.update(cx, |this, cx| {
+                            this.remove_listed("simlockDeviceHosts", id, "Simlock host not removed everywhere", cx)
+                        });
+                    })
+                };
+                let actions = self.row_actions(&format!("simlock-{id}"), disabled, None, None, remove, cx);
+                rows.push(self.source_row(
+                    &format!("simlock-{id}"),
+                    str_field(&host, "label").unwrap_or_default(),
+                    Some("Simlock"),
+                    format!(
+                        "{gateway} · Up to {count} {} at once, each released after {minutes} min",
+                        if count == 1 { "device" } else { "devices" }
+                    ),
+                    active.then(|| host_status(state.as_ref(), &id)).flatten(),
+                    active.then(|| host_platforms(state.as_ref(), &id)).flatten(),
+                    Some(actions),
+                    cx,
+                ));
+            }
+        }
+        let add_enabled = !disabled && self.devices.editor.is_none();
+        let add_trigger = kit::outline_button("add-device-source", Some(Lucide::Plus), "Add source", add_enabled, cx)
+            .child(lucide(Lucide::ChevronDown).size(px(14.)).text_color(theme.muted_foreground));
+        let add_menu: AnyElement = if add_enabled {
+            let view = view.clone();
+            Popover::new("add-device-source-menu")
+                .anchor(Anchor::TopRight)
+                .appearance(false)
+                .trigger(popup::trigger(add_trigger))
+                .content(move |_, _, cx| {
+                    let popover = cx.entity();
+                    let muted = cx.theme().muted_foreground;
+                    let (view, ssh_popover) = (view.clone(), popover.clone());
+                    popup::menu(cx)
+                        .child(popup::item("add-ssh-host", cx).child("Machine over SSH").on_click(
+                            move |_, window, cx| {
+                                ssh_popover.update(cx, |state, cx| state.dismiss(window, cx));
+                                let _ = view.update(cx, |this, cx| this.open_host_editor(None, window, cx));
+                            },
+                        ))
+                        .when(supports_eas, |menu| {
+                            menu.child(
+                                popup::item("add-eas-host", cx)
+                                    .text_color(muted)
+                                    .child("Expo Simulators")
+                                    .tooltip(tip(unported)),
+                            )
+                        })
+                        .when(supports_simlock && simlock_enabled, |menu| {
+                            menu.child(
+                                popup::item("add-simlock-host", cx)
+                                    .text_color(muted)
+                                    .child("Simlock pool (alpha)")
+                                    .tooltip(tip(unported)),
+                            )
+                        })
+                })
+                .into_any_element()
+        } else {
+            add_trigger.into_any_element()
+        };
+        kit::section("Device sources")
+            .header_action(add_menu)
+            .children(rows)
+            .into_any_element()
+    }
+
+    fn connected(&self, cx: &App) -> bool {
+        self.stores.shell.read(cx).connection == crate::state::Connection::Connected
+    }
+
+    /// Edit, and a More menu with `extra` and Remove.
+    #[allow(clippy::type_complexity)]
+    fn row_actions(
+        &self,
+        key: &str,
+        disabled: bool,
+        edit: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+        extra: Option<(&'static str, Rc<dyn Fn(&mut Window, &mut App)>)>,
+        remove: Rc<dyn Fn(&mut Window, &mut App)>,
+        cx: &App,
+    ) -> Div {
+        let theme = cx.theme().clone();
+        let edit_enabled = !disabled && edit.is_some();
+        let unported = edit.is_none();
+        let edit_button = kit::outline_button(SharedString::from(format!("{key}-edit")), None, "Edit", edit_enabled, cx)
+            .when(unported, |b| {
+                b.tooltip(tip("Editing this source is not available in the native desktop client yet."))
+            })
+            .when_some(edit.filter(|_| edit_enabled), |b, edit| {
+                b.on_click(move |_, window, cx| edit(window, cx))
+            });
+        let more = kit::ghost_icon_button(
+            SharedString::from(format!("{key}-more")),
+            Lucide::EllipsisVertical,
+            28.,
+            16.,
+            cx,
+        )
+        .tooltip(tip("More"));
+        let more: AnyElement = if disabled {
+            div().opacity(0.64).child(more).into_any_element()
+        } else {
+            Popover::new(SharedString::from(format!("{key}-menu")))
+                .anchor(Anchor::TopRight)
+                .appearance(false)
+                .trigger(popup::trigger(more))
+                .content(move |_, _, cx| {
+                    let popover = cx.entity();
+                    let danger = theme.danger;
+                    let remove = remove.clone();
+                    let remove_popover = popover.clone();
+                    popup::menu(cx)
+                        .children(extra.clone().map(|(label, run)| {
+                            let popover = popover.clone();
+                            popup::item("source-extra", cx).child(label).on_click(move |_, window, cx| {
+                                popover.update(cx, |state, cx| state.dismiss(window, cx));
+                                run(window, cx);
+                            })
+                        }))
+                        .child(popup::item("source-remove", cx).text_color(danger).child("Remove").on_click(
+                            move |_, window, cx| {
+                                remove_popover.update(cx, |state, cx| state.dismiss(window, cx));
+                                remove(window, cx);
+                            },
+                        ))
+                })
+                .into_any_element()
+        };
+        h_flex().flex_none().gap_1().child(edit_button).child(more)
+    }
+
+    /// `DeviceSourceRow`.
+    #[allow(clippy::too_many_arguments)]
+    fn source_row(
+        &self,
+        key: &str,
+        title: &str,
+        kind: Option<&str>,
+        description: String,
+        status: Option<Status>,
+        platforms: Option<Vec<Value>>,
+        actions: Option<Div>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let extra = crate::theme::extra(cx);
+        let problem = status.as_ref().filter(|s| s.tone != Tone::Pending).map(|status| {
+            let action = status.action.clone().map(|(label, input)| {
+                let stores = self.stores.clone();
+                div()
+                    .id(SharedString::from(format!("{key}-status-action")))
+                    .underline()
+                    .cursor_pointer()
+                    .child(label)
+                    .on_click(move |_, _, _| stores.client.call("device.list", input.clone()))
+            });
+            let details = status.detail.clone().filter(|_| status.tone == Tone::Warning).map(|detail| {
+                div()
+                    .id(SharedString::from(format!("{key}-status-details")))
+                    .underline()
+                    .cursor_pointer()
+                    .tooltip(tip(detail))
+                    .child("Details")
+            });
+            h_flex()
+                .mt_1()
+                .flex_wrap()
+                .gap_1p5()
+                .tw_xs()
+                .text_color(if status.tone == Tone::Error {
+                    theme.danger
+                } else {
+                    extra.warning_foreground
+                })
+                .child(match (&status.detail, status.tone) {
+                    (Some(detail), Tone::Error) => detail.clone(),
+                    _ => status.label.clone(),
+                })
+                .children(details)
+                .children(action)
+        });
+        let pending = status.as_ref().filter(|s| s.tone == Tone::Pending).map(|status| {
+            h_flex()
+                .flex_none()
+                .gap_1p5()
+                .tw_xs()
+                .text_color(theme.muted_foreground)
+                .child(super::providers::layout::spinner(12., cx))
+                .child(status.label.clone())
+        });
+        let platform_icons = pending.is_none().then(|| {
+            h_flex().flex_none().gap_0p5().children(
+                [("ios", "iOS", "app-icons/Apple.svg"), ("android", "Android", "app-icons/Android.svg")]
+                    .into_iter()
+                    .filter_map(|(platform, label, icon)| {
+                        let entry = platforms
+                            .as_ref()?
+                            .iter()
+                            .find(|p| str_field(p, "platform") == Some(platform))?
+                            .clone();
+                        let available = entry.get("available").and_then(Value::as_bool) == Some(true);
+                        let line = if available {
+                            format!("{label} available")
+                        } else {
+                            format!("{label} not available")
+                        };
+                        let reason = str_field(&entry, "reason")
+                            .map(str::to_owned)
+                            .filter(|_| !available)
+                            .unwrap_or_else(|| if available { String::new() } else { "Not set up on this machine.".into() });
+                        let tooltip = if reason.is_empty() { line } else { format!("{line}\n{reason}") };
+                        let accent = theme.accent;
+                        Some(
+                            div()
+                                .id(SharedString::from(format!("{key}-{platform}")))
+                                .size(px(24.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(6.))
+                                .hover(move |s| s.bg(accent))
+                                .tooltip(tip(tooltip))
+                                .child(
+                                    Icon::empty()
+                                        .path(icon)
+                                        .size(px(14.))
+                                        .when(platform == "ios", |i| i.mt(px(-1.)))
+                                        .text_color(if available {
+                                            theme.foreground
+                                        } else {
+                                            theme.muted_foreground.opacity(0.45)
+                                        }),
+                                ),
+                        )
+                    }),
+            )
+        });
+        h_flex()
+            .id(SharedString::from(format!("source-{key}")))
+            .gap_3()
+            .px_4()
+            .py_3()
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        h_flex()
+                            .min_w_0()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .tw_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.foreground)
+                                    .child(title.to_owned()),
+                            )
+                            .children(kind.map(|kind| {
+                                div()
+                                    .flex_none()
+                                    .px_1()
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .text_size(px(10.))
+                                    .line_height(px(14.))
+                                    .text_color(theme.muted_foreground)
+                                    .child(kind.to_uppercase())
+                            })),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .tw_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(description),
+                    )
+                    .children(problem),
+            )
+            .children(pending)
+            .children(platform_icons)
+            .children(actions)
+            .into_any_element()
+    }
+}
+
+pub enum HostEvent {
+    Close,
+    Save { host: Value, original: Value },
+}
+
+/// `DeviceHostEditor`: a machine over SSH, with a connection check before saving.
+pub struct HostEditor {
+    stores: Stores,
+    pub focus: FocusHandle,
+    id: String,
+    original: Option<Value>,
+    environment: String,
+    label: Entity<InputState>,
+    target: Entity<InputState>,
+    identity: Entity<InputState>,
+    port: Entity<InputState>,
+    options_open: bool,
+    /// The connection key the check ran for, and how it went.
+    check: Option<(String, Option<Result<Value, String>>)>,
+    show_error: bool,
+    busy: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<HostEvent> for HostEditor {}
+
+impl HostEditor {
+    fn new(host: Option<Value>, environment: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let field = |key: &str| host.as_ref().and_then(|h| h.get(key));
+        let text = |key: &str| {
+            field(key)
+                .map(|v| v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string()))
+                .unwrap_or_default()
+        };
+        let input = |value: String, placeholder: &str, window: &mut Window, cx: &mut Context<Self>| {
+            let placeholder = placeholder.to_owned();
+            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value))
+        };
+        let label = input(text("label"), "Mac mini", window, cx);
+        let target = input(text("target"), "user@host or SSH alias", window, cx);
+        let identity = input(text("identityFile"), "SSH config default", window, cx);
+        let port = input(text("port"), "Default", window, cx);
+        let subscriptions = [&label, &target, &identity, &port]
+            .into_iter()
+            .map(|state| {
+                cx.subscribe_in(state, window, |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => cx.notify(),
+                    InputEvent::PressEnter { .. } => this.save(window, cx),
+                    _ => {}
+                })
+            })
+            .collect();
+        let focus = label.read(cx).focus_handle(cx);
+        Self {
+            stores: Stores::get(cx),
+            focus,
+            id: field("id")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+            options_open: field("port").is_some() || field("identityFile").is_some(),
+            original: host,
+            environment,
+            label,
+            target,
+            identity,
+            port,
+            check: None,
+            show_error: false,
+            busy: false,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn values(&self, cx: &App) -> [String; 4] {
+        [&self.label, &self.target, &self.identity, &self.port].map(|s| s.read(cx).value().to_string())
+    }
+
+    fn draft(&self, cx: &App) -> Option<Value> {
+        let [label, target, identity, port] = self.values(cx);
+        parse_ssh_host(&self.id, &label, &target, &identity, &port)
+    }
+
+    /// `deviceHostConnectionKey`.
+    fn connection_key(&self, cx: &App) -> String {
+        let [_, target, identity, port] = self.values(cx);
+        format!("{}|{}|{}", target.trim(), port.trim(), identity.trim())
+    }
+
+    fn checking(&self) -> bool {
+        matches!(self.check, Some((_, None)))
+    }
+
+    fn test(&mut self, cx: &mut Context<Self>) {
+        let Some(host) = self.draft(cx) else {
+            return;
+        };
+        let key = self.connection_key(cx);
+        self.check = Some((key.clone(), None));
+        self.show_error = false;
+        cx.notify();
+        let reply = self.stores.client.call_with_reply("device.testHost", host);
+        cx.spawn(async move |this, cx| {
+            let result = reply.recv().await.unwrap_or_else(|_| Err("Environment disconnected".into()));
+            let _ = this.update(cx, |this, cx| {
+                if this.check.as_ref().is_some_and(|(at, _)| *at == key) {
+                    this.check = Some((key, Some(result.map_err(|e| crate::model::vcs::error_message(&e)))));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn save(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let [label, ..] = self.values(cx);
+        if self.busy || self.checking() || label.trim().is_empty() {
+            return;
+        }
+        if let Some(host) = self.draft(cx) {
+            self.busy = true;
+            let original = self.original.clone().unwrap_or_else(|| host.clone());
+            cx.emit(HostEvent::Save { host, original });
+            cx.notify();
+        }
+    }
+}
+
+impl Render for HostEditor {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let key = self.connection_key(cx);
+        let result = match &self.check {
+            Some((at, result)) if *at == key => Some(result.clone()),
+            _ => None,
+        };
+        let checking = matches!(result, Some(None));
+        let valid = self.draft(cx).is_some();
+        let [label, ..] = self.values(cx);
+        let summary = match &result {
+            Some(None) => "Checking environments…",
+            Some(Some(Err(_))) => "1 of 1 failed",
+            Some(Some(Ok(_))) => "Connection checks passed",
+            None => "Check access before saving",
+        };
+        let test_enabled = !self.busy && !checking && valid;
+        let test_button = kit::outline_button("device-host-test", None, "Test connection", test_enabled, cx)
+            .when(checking, |b| b.child(super::providers::layout::spinner(12., cx)))
+            .when(test_enabled, |b| b.on_click(cx.listener(|this, _, _, cx| this.test(cx))));
+        let result_row = result.clone().flatten().map(|result| {
+            let (icon, text, color): (Option<Lucide>, &str, Hsla) = match &result {
+                Ok(summary) if str_field(summary, "kind") == Some("local") => {
+                    (Some(Lucide::Monitor), "Already available locally", theme.muted_foreground)
+                }
+                Ok(_) => (Some(Lucide::Check), "Connected", theme.muted_foreground),
+                Err(_) => (Some(Lucide::X), "Failed", theme.danger),
+            };
+            let platforms: Vec<Value> = result
+                .as_ref()
+                .ok()
+                .filter(|s| str_field(s, "kind") != Some("local"))
+                .and_then(|s| s.get("platforms"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            v_flex()
+                .border_t_1()
+                .border_color(theme.border.opacity(0.6))
+                .px_3()
+                .py_2p5()
+                .tw_xs()
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .gap_3()
+                        .child(div().truncate().font_weight(FontWeight::MEDIUM).child(self.environment.clone()))
+                        .child(
+                            h_flex()
+                                .flex_none()
+                                .gap_1p5()
+                                .text_color(color)
+                                .children(icon.map(|i| lucide(i).size(px(12.))))
+                                .child(text),
+                        ),
+                )
+                .when(!platforms.is_empty(), |d| {
+                    d.child(h_flex().mt_1p5().flex_wrap().gap_x_4().gap_y_1().text_color(theme.muted_foreground).children(
+                        platforms.iter().map(|p| {
+                            let name = if str_field(p, "platform") == Some("ios") { "iOS" } else { "Android" };
+                            let available = p.get("available").and_then(Value::as_bool) == Some(true);
+                            h_flex()
+                                .gap_1()
+                                .child(lucide(if available { Lucide::Check } else { Lucide::Minus }).size(px(12.)))
+                                .child(if available {
+                                    format!("{name} available")
+                                } else {
+                                    format!("{name} unavailable")
+                                })
+                        }),
+                    ))
+                })
+                .when_some(result.as_ref().err().cloned(), |d, error| {
+                    let open = self.show_error;
+                    d.child(
+                        v_flex()
+                            .mt_1p5()
+                            .text_color(theme.muted_foreground)
+                            .child(
+                                div()
+                                    .id("device-host-show-error")
+                                    .cursor_pointer()
+                                    .child(if open { "▾ Show error" } else { "▸ Show error" })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.show_error = !this.show_error;
+                                        cx.notify();
+                                    })),
+                            )
+                            .when(open, |d| {
+                                d.child(div().id("device-host-error").mt_1().max_h(px(128.)).overflow_y_scroll().child(error))
+                            }),
+                    )
+                })
+        });
+        let options_open = self.options_open;
+        let save_enabled = !self.busy && !checking && valid && !label.trim().is_empty();
+        let close = cx.listener(|this, _, _, cx| {
+            if !this.busy {
+                cx.emit(HostEvent::Close);
+            }
+        });
+        dialog::overlay("device-host-editor", cx)
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && !this.busy {
+                    cx.emit(HostEvent::Close);
+                }
+                cx.stop_propagation();
+            }))
+            .capture_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, _, cx| {
+                cx.stop_propagation();
+                if !this.busy {
+                    cx.emit(HostEvent::Close);
+                }
+            }))
+            .on_click(close)
+            .child(
+                dialog::popup("device-host-editor-popup", 512., cx)
+                    .child(
+                        dialog::header(
+                            if self.original.is_none() { "Add device host" } else { "Edit device host" },
+                            Some(format!("Connect from {}. Hosts on the same machine are skipped.", self.environment).into()),
+                            cx,
+                        )
+                        .pb_3(),
+                    )
+                    .child(
+                        v_flex()
+                            .px_6()
+                            .pt_1()
+                            .pb_6()
+                            .gap_4()
+                            .child(form::field("Name", None, form::input(&self.label, cx), cx))
+                            .child(form::field("SSH target", None, form::input(&self.target, cx), cx))
+                            .child(
+                                v_flex()
+                                    .tw_sm()
+                                    .child(
+                                        div()
+                                            .id("device-host-options")
+                                            .cursor_pointer()
+                                            .text_color(theme.muted_foreground)
+                                            .child(if options_open { "▾ SSH options" } else { "▸ SSH options" })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.options_open = !this.options_open;
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .when(options_open, |d| {
+                                        d.child(
+                                            h_flex()
+                                                .mt_3()
+                                                .gap_3()
+                                                .child(div().flex_1().min_w_0().child(form::field(
+                                                    "Identity file",
+                                                    None,
+                                                    form::input(&self.identity, cx),
+                                                    cx,
+                                                )))
+                                                .child(div().w(px(112.)).flex_none().child(form::field(
+                                                    "Port",
+                                                    None,
+                                                    form::input(&self.port, cx),
+                                                    cx,
+                                                ))),
+                                        )
+                                        .child(div().mt_2().child(form::note(
+                                            "Optional. Resolved separately on each environment.",
+                                            cx,
+                                        )))
+                                    }),
+                            )
+                            .child(
+                                v_flex()
+                                    .rounded(px(8.))
+                                    .border_1()
+                                    .border_color(theme.border.opacity(0.6))
+                                    .child(
+                                        h_flex()
+                                            .justify_between()
+                                            .gap_3()
+                                            .px_3()
+                                            .py_2p5()
+                                            .child(form::note(summary, cx))
+                                            .child(test_button),
+                                    )
+                                    .children(result_row),
+                            ),
+                    )
+                    .child(
+                        dialog::footer(cx)
+                            .child(
+                                dialog::button_with("device-host-cancel", None, "Cancel", Variant::Ghost, !self.busy, cx)
+                                    .when(!self.busy, |b| {
+                                        b.on_click(cx.listener(|_, _, _, cx| cx.emit(HostEvent::Close)))
+                                    }),
+                            )
+                            .child(
+                                dialog::button_with("device-host-save", None, "Save host", Variant::Primary, save_enabled, cx)
+                                    .when(self.busy, |b| b.child(super::providers::layout::spinner(12., cx)))
+                                    .when(save_enabled, |b| {
+                                        b.on_click(cx.listener(|this, _, window, cx| this.save(window, cx)))
+                                    }),
+                            ),
+                    )
+                    .when(!self.busy, |d| {
+                        d.child(
+                            dialog::close_button("device-host-close", cx)
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(HostEvent::Close))),
+                        )
+                    }),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_ssh_host, update_device_hosts};
+    use serde_json::json;
+
+    #[test]
+    fn ssh_drafts_parse_as_the_server_schema_does() {
+        assert_eq!(
+            parse_ssh_host("h1", "", " mac@studio ", " ~/.ssh/id ", "2222"),
+            Some(json!({"kind": "ssh", "id": "h1", "label": "mac@studio", "target": "mac@studio", "identityFile": "~/.ssh/id", "port": 2222}))
+        );
+        assert_eq!(parse_ssh_host("h1", "Mac", "-oProxy", "", ""), None);
+        assert_eq!(parse_ssh_host("h1", "Mac", "a b", "", ""), None);
+        assert_eq!(parse_ssh_host("h1", "Mac", "mac", "", "70000"), None);
+    }
+
+    #[test]
+    fn hosts_update_by_id_then_by_destination() {
+        let a = json!({"kind": "ssh", "id": "a", "label": "A", "target": "a.local"});
+        let b = json!({"kind": "ssh", "id": "b", "label": "B", "target": "b.local"});
+        let hosts = vec![a.clone(), b.clone()];
+        let renamed = json!({"kind": "ssh", "id": "a", "label": "Renamed", "target": "a.local"});
+        assert_eq!(update_device_hosts(&hosts, &renamed, false, &a).unwrap()[0]["label"], "Renamed");
+        let same_place = json!({"kind": "ssh", "id": "new", "label": "B2", "target": "b.local"});
+        let updated = update_device_hosts(&hosts, &same_place, false, &same_place).unwrap();
+        assert_eq!(updated.len(), 2);
+        assert_eq!(updated[1]["id"], "b");
+        assert_eq!(update_device_hosts(&hosts, &a, true, &a).unwrap(), vec![b.clone()]);
+        let fresh = json!({"kind": "ssh", "id": "c", "label": "C", "target": "c.local"});
+        assert_eq!(update_device_hosts(&hosts, &fresh, false, &fresh).unwrap().len(), 3);
+        let twice = vec![a.clone(), json!({"kind": "ssh", "id": "d", "label": "D", "target": "a.local"})];
+        assert!(update_device_hosts(&twice, &fresh, false, &json!({"id": "zz", "target": "a.local"})).is_err());
+    }
+}

@@ -5,6 +5,7 @@
 use super::kit::{self, Row, choice};
 use super::{SettingsView, client_default, set_client};
 use crate::prefs::Prefs;
+use crate::theme;
 use crate::ui::widgets::{Typography, lucide, tip};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
@@ -599,25 +600,46 @@ impl SettingsView {
         ]
     }
 
+    /// `SnapShotSettings` without a capture backend: `SettingsUnavailableGroup`'s notice over the
+    /// switch, as the web shows it where the desktop bridge offers no snapshots.
     pub(super) fn render_snapshots(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let theme = cx.theme().clone();
+        let extra = theme::extra(cx);
         let enabled = self.client("snapShotEnabled", cx) == json!(true);
+        let notice = h_flex()
+            .items_start()
+            .gap_2()
+            .px_4()
+            .py_2()
+            .tw_xs()
+            .line_height(px(19.5))
+            .text_color(theme.muted_foreground)
+            .child(
+                lucide(Lucide::Info)
+                    .size(px(14.))
+                    .mt(px(2.))
+                    .flex_none()
+                    .text_color(extra.warning),
+            )
+            .child(div().child("SnapShots are not available in the native desktop client yet."));
+        let row = kit::row("snap-shot-enabled", div().opacity(0.64).child("SnapShots"))
+            .desc(div().opacity(0.64).child("Capture a window and attach it to your current draft."))
+            .control(
+                h_flex()
+                    .gap_2()
+                    .when(enabled, |d| {
+                        d.child(kit::outline_button_xs("snap-shot-setup", None, "Continue setup", false, cx))
+                    })
+                    .child(kit::switch("snap-shot-enabled", enabled, false, |_, _, _| {}, cx)),
+            );
         vec![
             kit::section("SnapShots")
                 .child(
-                    kit::row("snap-shot-enabled", "SnapShots")
-                        .desc("Capture a window and attach it to your current draft.")
-                        .status(
-                            div().line_height(px(16.)).child(
-                                "SnapShots are not available in the native desktop client yet.",
-                            ),
-                        )
-                        .control(kit::switch(
-                            "snap-shot-enabled",
-                            enabled,
-                            false,
-                            |_, _, _| {},
-                            cx,
-                        )),
+                    v_flex()
+                        .py_1p5()
+                        .bg(theme.muted.opacity(0.2))
+                        .child(notice)
+                        .child(row),
                 )
                 .into_any_element(),
         ]

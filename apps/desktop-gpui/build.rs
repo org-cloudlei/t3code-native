@@ -39,6 +39,7 @@ fn main() {
         code.push_str("];\n");
     }
     write_fresh(out.join("lucide.rs"), code);
+    write_fresh(out.join("lucide_all.rs"), lucide_all(&root));
 
     // gt catalogs: hash of the English source → message, one file per locale.
     let catalogs = root.join("../web/src/i18n/translations");
@@ -63,4 +64,171 @@ fn main() {
 fn write_fresh(path: PathBuf, code: String) {
     let _ = fs::remove_file(&path);
     fs::write(path, code).unwrap();
+}
+
+/// Every Lucide icon the web's project icon picker offers (`lib/lucideIconByName.ts`), read from
+/// the lucide-react apps/web ships: each icon file's SVG children, the canonical names in
+/// `Object.keys(icons)` order, and every export name (aliases included) for saved overrides.
+fn lucide_all(root: &std::path::Path) -> String {
+    let esm = root.join("../web/node_modules/lucide-react/dist/esm");
+    println!("cargo:rerun-if-changed={}", esm.join("lucide-react.js").display());
+    let read = |path: PathBuf| fs::read_to_string(path).unwrap_or_default();
+    let exports = |text: &str| -> Vec<(String, String)> {
+        text.lines()
+            .filter_map(|line| {
+                let names = line.strip_prefix("export { ")?.split_once(" } from './")?;
+                let file = names.1.strip_prefix("icons/").unwrap_or(names.1);
+                let file = file.split_once(".js'")?.0.to_owned();
+                Some(
+                    names
+                        .0
+                        .split(", ")
+                        .filter_map(|n| n.strip_prefix("default as "))
+                        .map(|n| (n.to_owned(), file.clone()))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .flatten()
+            .collect()
+    };
+    let mut aliases = exports(&read(esm.join("lucide-react.js")));
+    aliases.sort();
+    aliases.dedup();
+    let mut canonical = exports(&read(esm.join("icons/index.js")));
+    canonical.sort();
+    let mut files: Vec<String> = canonical.iter().map(|(_, f)| f.clone()).collect();
+    files.extend(aliases.iter().map(|(_, f)| f.clone()));
+    files.sort();
+    files.dedup();
+    let mut code = String::from("pub static LUCIDE_ALL_FILES: &[(&str, &str)] = &[\n");
+    for file in &files {
+        if let Some(svg) = icon_node(&read(esm.join(format!("icons/{file}.js")))) {
+            writeln!(code, "    ({file:?}, {svg:?}),").unwrap();
+        }
+    }
+    code.push_str("];\npub static LUCIDE_ALL_NAMES: &[(&str, &str)] = &[\n");
+    for (pascal, file) in &canonical {
+        writeln!(code, "    ({:?}, {file:?}),", kebab(pascal)).unwrap();
+    }
+    code.push_str("];\npub static LUCIDE_ALL_ALIASES: &[(&str, &str)] = &[\n");
+    for (pascal, file) in &aliases {
+        writeln!(code, "    ({pascal:?}, {file:?}),").unwrap();
+    }
+    code.push_str("];\n");
+    code
+}
+
+/// `toKebabName`: `Code2` is `code-2`, `ArrowDown01` is `arrow-down-01`.
+fn kebab(pascal: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let chars: Vec<char> = pascal.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let start = i;
+        if chars[i].is_ascii_uppercase() {
+            i += 1;
+        } else if chars[i].is_ascii_digit() {
+            while i < chars.len() && chars[i].is_ascii_digit() {
+                i += 1;
+            }
+        } else {
+            i += 1;
+            continue;
+        }
+        while i < chars.len() && chars[i].is_ascii_lowercase() {
+            i += 1;
+        }
+        parts.push(chars[start..i].iter().collect::<String>().to_lowercase());
+    }
+    parts.join("-")
+}
+
+/// An icon file's `__iconNode` as SVG children, `key` dropped and attributes in kebab case.
+fn icon_node(source: &str) -> Option<String> {
+    let start = source.find("const __iconNode = [")? + "const __iconNode = [".len();
+    let text: Vec<char> = source[start..].chars().collect();
+    let mut i = 0;
+    let skip = |i: &mut usize| {
+        while *i < text.len() && (text[*i].is_whitespace() || text[*i] == ',') {
+            *i += 1;
+        }
+    };
+    let string = |i: &mut usize| -> Option<String> {
+        if text.get(*i) != Some(&'"') {
+            return None;
+        }
+        *i += 1;
+        let begin = *i;
+        while *i < text.len() && text[*i] != '"' {
+            *i += 1;
+        }
+        let value: String = text[begin..*i].iter().collect();
+        *i += 1;
+        Some(value)
+    };
+    let mut svg = String::new();
+    loop {
+        skip(&mut i);
+        match text.get(i)? {
+            ']' => break,
+            '[' => i += 1,
+            _ => return None,
+        }
+        skip(&mut i);
+        let tag = string(&mut i)?;
+        skip(&mut i);
+        if text.get(i) != Some(&'{') {
+            return None;
+        }
+        i += 1;
+        let mut attributes = String::new();
+        loop {
+            skip(&mut i);
+            if text.get(i) == Some(&'}') {
+                i += 1;
+                break;
+            }
+            let key = if text.get(i) == Some(&'"') {
+                string(&mut i)?
+            } else {
+                let begin = i;
+                while i < text.len() && (text[i].is_alphanumeric() || text[i] == '_') {
+                    i += 1;
+                }
+                text[begin..i].iter().collect()
+            };
+            while i < text.len() && (text[i].is_whitespace() || text[i] == ':') {
+                i += 1;
+            }
+            let value = match string(&mut i) {
+                Some(value) => value,
+                None => {
+                    let begin = i;
+                    while i < text.len() && !matches!(text[i], ',' | '}') && !text[i].is_whitespace() {
+                        i += 1;
+                    }
+                    text[begin..i].iter().collect()
+                }
+            };
+            if key != "key" {
+                let mut name = String::new();
+                for c in key.chars() {
+                    if c.is_ascii_uppercase() {
+                        name.push('-');
+                        name.push(c.to_ascii_lowercase());
+                    } else {
+                        name.push(c);
+                    }
+                }
+                write!(attributes, " {name}=\"{value}\"").unwrap();
+            }
+        }
+        skip(&mut i);
+        if text.get(i) != Some(&']') {
+            return None;
+        }
+        i += 1;
+        write!(svg, "<{tag}{attributes}/>").unwrap();
+    }
+    Some(svg)
 }

@@ -317,6 +317,7 @@ impl ThemeEditor {
             cx.subscribe(&css, |this, state, event: &InputEvent, cx| match event {
                 InputEvent::Change => {
                     this.css_text = state.read(cx).value().to_string();
+                    theme::set_preview_css(this.preview_css(), cx);
                     cx.notify();
                 }
                 InputEvent::Focus => {
@@ -453,7 +454,17 @@ impl ThemeEditor {
         None
     }
 
+    /// The draft's CSS, else what the theme it edits already carries.
+    fn preview_css(&self) -> Option<String> {
+        if self.css_text.trim().is_empty() {
+            None
+        } else {
+            Some(self.css_text.clone())
+        }
+    }
+
     fn push_preview(&self, cx: &mut App) {
+        theme::set_preview_css(self.preview_css(), cx);
         theme::set_preview(
             Some((self.colors[slot(self.appearance)], self.appearance)),
             cx,

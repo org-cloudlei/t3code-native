@@ -5,7 +5,7 @@
 use super::blocks::{HEADING, SECTION_PADDING, Size, heading, section};
 use super::fill;
 use crate::model::str_field;
-use crate::state::{Route, Stores};
+use crate::state::Stores;
 use crate::theme::color::{Color, Oklch};
 use crate::ui::widgets::{Typography, lucide, tip};
 use gpui_kit::assets::IconName as Lucide;
@@ -243,7 +243,9 @@ pub fn render(
             true,
             cx,
         )
-        .on_click(move |_, _, cx| stores.navigate(Route::Settings, cx))
+        .on_click(move |_, _, cx| {
+            crate::ui::settings::scheduled::open_task_link(&stores, String::new(), cx)
+        })
     };
     let rows = tasks.iter().map(|task| {
         let id = str_field(task, "id").unwrap_or_default().to_owned();
@@ -275,7 +277,10 @@ pub fn render(
                 true,
                 cx,
             )
-            .on_click(move |_, _, cx| stores.navigate(Route::Settings, cx))
+            .on_click({
+                let id = id.clone();
+                move |_, _, cx| crate::ui::settings::scheduled::open_task_link(&stores, id.clone(), cx)
+            })
         };
         let webhook = task.pointer("/schedule/type").and_then(Value::as_str) == Some("webhook");
         let run = (!webhook).then(|| {

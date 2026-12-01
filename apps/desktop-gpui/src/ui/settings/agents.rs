@@ -6,7 +6,6 @@ use super::kit::{self, Row, choice};
 use super::{SettingsView, patch};
 use crate::model::config::RUNTIME_MODES;
 use crate::model::str_field;
-use crate::theme;
 use crate::ui::popup;
 use crate::ui::widgets::{Typography, lucide, provider_logo, tip};
 use gpui_kit::assets::IconName as Lucide;
@@ -21,82 +20,6 @@ type ModelGroup = (
     SharedString,
     Vec<(SharedString, SharedString, SharedString)>,
 );
-
-/// "in 5m", "in under a minute", "3h ago" (`scheduledTasksSettings.logic.ts`).
-fn relative(iso: &str) -> String {
-    let Ok(at) = chrono::DateTime::parse_from_rfc3339(iso) else {
-        return String::new();
-    };
-    let seconds = (at.with_timezone(&chrono::Utc) - chrono::Utc::now()).num_seconds();
-    if seconds <= 0 {
-        return kit::ago(iso);
-    }
-    let minutes = (seconds + 59) / 60;
-    if minutes < 2 {
-        "in under a minute".into()
-    } else if minutes < 60 {
-        format!("in {minutes}m")
-    } else if minutes < 24 * 60 {
-        format!("in {}h", (minutes as f64 / 60.).round())
-    } else {
-        format!("in {}d", (minutes as f64 / 1440.).round())
-    }
-}
-
-fn time_of_day(hhmm: &str) -> String {
-    chrono::NaiveTime::parse_from_str(hhmm, "%H:%M")
-        .map(|t| t.format("%-I:%M %p").to_string())
-        .unwrap_or_else(|_| hhmm.to_owned())
-}
-
-/// `scheduleLabel`.
-fn schedule_label(schedule: &Value) -> String {
-    match str_field(schedule, "type") {
-        Some("webhook") => "On webhook".into(),
-        Some("once") => {
-            let at = str_field(schedule, "runAt")
-                .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-                .map(|at| {
-                    at.with_timezone(&chrono::Local)
-                        .format("%b %-d, %-I:%M %p")
-                        .to_string()
-                })
-                .unwrap_or_default();
-            format!("Once, {at}")
-        }
-        Some("interval") => {
-            let ms = schedule.get("everyMs").and_then(Value::as_u64).unwrap_or(0);
-            if ms.is_multiple_of(60_000) {
-                format!("Every {} min", ms / 60_000)
-            } else {
-                format!("Every {} sec", ms / 1000)
-            }
-        }
-        Some("fixed_time") => {
-            let time = time_of_day(str_field(schedule, "timeOfDay").unwrap_or("00:00"));
-            let mut days: Vec<u64> = schedule
-                .get("weekdays")
-                .and_then(Value::as_array)
-                .map(|d| d.iter().filter_map(Value::as_u64).collect())
-                .unwrap_or_default();
-            days.sort_unstable();
-            days.dedup();
-            const NAMES: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-            if days.is_empty() || days.len() == 7 {
-                format!("Daily at {time}")
-            } else if days == [1, 2, 3, 4, 5] {
-                format!("Weekdays at {time}")
-            } else {
-                let names: Vec<&str> = days
-                    .iter()
-                    .filter_map(|d| NAMES.get(*d as usize).copied())
-                    .collect();
-                format!("{} at {time}", names.join(", "))
-            }
-        }
-        _ => String::new(),
-    }
-}
 
 /// `DeviceToolVersions`: the version a host's tool runs, or why there is none.
 fn tool_label(state: Option<&Value>, tool: &str) -> String {
@@ -130,6 +53,174 @@ fn tool_label(state: Option<&Value>, tool: &str) -> String {
     }
 }
 
+/// What picking a model or effort does with the new selection.
+pub(super) type SelectionChange = std::rc::Rc<dyn Fn(Value, &mut App)>;
+
+/// A pill with the provider logo and model, and the effort pill (`ProviderModelPicker` with
+/// `TraitsPicker` at the settings trigger size). `effort` hides the effort pill.
+pub(super) fn model_picker(
+    id: SharedString,
+    selection: Option<Value>,
+    enabled: bool,
+    effort: bool,
+    on_change: SelectionChange,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme().clone();
+    let stores = crate::state::Stores::get(cx);
+    let config = &stores.config.read(cx).config;
+    let pill = |id: SharedString| {
+        let accent = theme.accent;
+        h_flex()
+            .id(id)
+            .h(px(28.))
+            .px(px(9.))
+            .gap(px(6.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(theme.input)
+            .bg(theme.background)
+            .shadow(kit::shadow_xs())
+            .tw_sm()
+            .text_color(theme.foreground)
+            .when(enabled, |d| {
+                d.cursor_pointer().hover(move |s| s.bg(accent.opacity(0.5)))
+            })
+    };
+    let mut model_trigger = pill(SharedString::from(format!("{id}-model")));
+    match &selection {
+        Some(selection) => {
+            let driver = config
+                .provider(str_field(selection, "instanceId").unwrap_or_default())
+                .map(|p| p.driver.clone())
+                .unwrap_or_default();
+            model_trigger = model_trigger
+                .child(provider_logo(&driver, 16., cx))
+                .child(config.model_label(selection));
+        }
+        None => model_trigger = model_trigger.child("None"),
+    }
+    if !enabled {
+        return h_flex()
+            .child(div().opacity(0.64).child(model_trigger))
+            .into_any_element();
+    }
+    let groups: Vec<ModelGroup> = config
+        .picker_providers()
+        .into_iter()
+        .map(|p| {
+            (
+                SharedString::from(p.display_name.clone()),
+                p.models
+                    .iter()
+                    .filter(|m| !m.is_legacy)
+                    .map(|m| {
+                        (
+                            SharedString::from(p.instance_id.clone()),
+                            SharedString::from(m.slug.clone()),
+                            SharedString::from(m.name.clone()),
+                        )
+                    })
+                    .collect(),
+            )
+        })
+        .collect();
+    let groups = std::rc::Rc::new(groups);
+    let current = selection.clone();
+    let pick = on_change.clone();
+    let model_menu = Popover::new(SharedString::from(format!("{id}-model-menu")))
+        .anchor(Anchor::TopRight)
+        .appearance(false)
+        .trigger(popup::trigger(model_trigger))
+        .content(move |_, _, cx| {
+            let popover = cx.entity();
+            let theme = cx.theme().clone();
+            popup::menu(cx)
+                .id("model-menu-list")
+                .min_w(px(260.))
+                .max_h(px(420.))
+                .overflow_y_scroll()
+                .children(groups.iter().flat_map(|(name, models)| {
+                    let header = popup::label(name.clone(), cx).into_any_element();
+                    let items = models.iter().map(|(instance, slug, label)| {
+                        let selected = current.as_ref().is_some_and(|c| {
+                            str_field(c, "instanceId") == Some(instance.as_ref())
+                                && str_field(c, "model") == Some(slug.as_ref())
+                        });
+                        let (pick, popover) = (pick.clone(), popover.clone());
+                        let (instance, slug) = (instance.clone(), slug.clone());
+                        popup::item(SharedString::from(format!("{instance}/{slug}")), cx)
+                            .when(selected, |d| d.bg(theme.foreground.opacity(0.08)))
+                            .child(label.clone())
+                            .on_click(move |_, window, cx| {
+                                popover.update(cx, |state, cx| state.dismiss(window, cx));
+                                pick(
+                                    json!({"instanceId": instance.as_ref(), "model": slug.as_ref()}),
+                                    cx,
+                                );
+                            })
+                            .into_any_element()
+                    });
+                    std::iter::once(header).chain(items).collect::<Vec<_>>()
+                }))
+        });
+    let effort = selection.as_ref().filter(|_| effort).and_then(|selection| {
+        let model = config
+            .provider(str_field(selection, "instanceId")?)?
+            .model(str_field(selection, "model")?)?;
+        let descriptor = model.options.iter().find(|d| {
+            matches!(str_field(d, "id"), Some("effort" | "reasoningEffort"))
+                && str_field(d, "type") == Some("select")
+        })?;
+        let option_id = str_field(descriptor, "id")?.to_owned();
+        let label = config.effort_label(selection)?;
+        let options: Vec<kit::Choice> = descriptor
+            .get("options")?
+            .as_array()?
+            .iter()
+            .filter_map(|o| {
+                Some(choice(
+                    str_field(o, "id")?.to_owned(),
+                    str_field(o, "label")?.to_owned(),
+                ))
+            })
+            .collect();
+        let current = options
+            .iter()
+            .find(|o| o.label.as_ref() == label)
+            .map(|o| o.value.clone())
+            .unwrap_or_default();
+        let selection = selection.clone();
+        let on_change = on_change.clone();
+        Some(
+            kit::select(
+                SharedString::from(format!("{id}-effort")),
+                options,
+                current,
+                move |value, _, cx| {
+                    let mut next = selection.clone();
+                    next["options"] = json!([{ "id": option_id, "value": value.as_ref() }]);
+                    on_change(next, cx);
+                },
+            )
+            .label(label)
+            .leading(
+                lucide(Lucide::Gauge)
+                    .size(px(16.))
+                    .text_color(theme.muted_foreground),
+            )
+            .width(93.)
+            .menu_width(160.),
+        )
+    });
+    h_flex()
+        .flex_wrap()
+        .gap_1p5()
+        .child(model_menu)
+        .children(effort)
+        .into_any_element()
+}
+
 impl SettingsView {
     /// The model a selection key resolves to: the setting, else the automatic pick.
     fn resolved_selection(&self, key: &str, cx: &App) -> Option<Value> {
@@ -149,154 +240,17 @@ impl SettingsView {
         Some(json!({"instanceId": provider.instance_id, "model": model.slug}))
     }
 
-    /// A settings model picker: a pill with the provider logo and model, and the effort pill.
+    /// A settings model picker for a server setting.
     pub(super) fn model_pills(&self, id: &'static str, key: &'static str, cx: &App) -> AnyElement {
-        let theme = cx.theme().clone();
-        let config = &self.stores.config.read(cx).config;
-        let selection = self.resolved_selection(key, cx);
-        let pill = |id: SharedString| {
-            let accent = theme.accent;
-            h_flex()
-                .id(id)
-                .h(px(28.))
-                .px(px(9.))
-                .gap(px(6.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(theme.input)
-                .bg(theme.background)
-                .shadow(kit::shadow_xs())
-                .tw_sm()
-                .text_color(theme.foreground)
-                .cursor_pointer()
-                .hover(move |s| s.bg(accent.opacity(0.5)))
-        };
-        let mut model_trigger = pill(SharedString::from(format!("{id}-model")));
-        match &selection {
-            Some(selection) => {
-                let driver = config
-                    .provider(str_field(selection, "instanceId").unwrap_or_default())
-                    .map(|p| p.driver.clone())
-                    .unwrap_or_default();
-                model_trigger = model_trigger
-                    .child(provider_logo(&driver, 16., cx))
-                    .child(config.model_label(selection));
-            }
-            None => model_trigger = model_trigger.child("None"),
-        }
-        let groups: Vec<ModelGroup> = config
-            .picker_providers()
-            .into_iter()
-            .map(|p| {
-                (
-                    SharedString::from(p.display_name.clone()),
-                    p.models
-                        .iter()
-                        .filter(|m| !m.is_legacy)
-                        .map(|m| {
-                            (
-                                SharedString::from(p.instance_id.clone()),
-                                SharedString::from(m.slug.clone()),
-                                SharedString::from(m.name.clone()),
-                            )
-                        })
-                        .collect(),
-                )
-            })
-            .collect();
-        let groups = std::rc::Rc::new(groups);
         let stores = self.stores.clone();
-        let current = selection.clone();
-        let model_menu = Popover::new(SharedString::from(format!("{id}-model-menu")))
-            .anchor(Anchor::TopRight)
-            .appearance(false)
-            .trigger(popup::trigger(model_trigger))
-            .content(move |_, _, cx| {
-                let popover = cx.entity();
-                let theme = cx.theme().clone();
-                popup::menu(cx)
-                    .id("model-menu-list")
-                    .min_w(px(260.))
-                    .max_h(px(420.))
-                    .overflow_y_scroll()
-                    .children(groups.iter().flat_map(|(name, models)| {
-                        let header = popup::label(name.clone(), cx).into_any_element();
-                        let items = models.iter().map(|(instance, slug, label)| {
-                            let selected = current.as_ref().is_some_and(|c| {
-                                str_field(c, "instanceId") == Some(instance.as_ref())
-                                    && str_field(c, "model") == Some(slug.as_ref())
-                            });
-                            let (stores, popover) = (stores.clone(), popover.clone());
-                            let (instance, slug) = (instance.clone(), slug.clone());
-                            popup::item(SharedString::from(format!("{instance}/{slug}")), cx)
-                                .when(selected, |d| d.bg(theme.foreground.opacity(0.08)))
-                                .child(label.clone())
-                                .on_click(move |_, window, cx| {
-                                    popover.update(cx, |state, cx| state.dismiss(window, cx));
-                                    patch(
-                                        &stores,
-                                        json!({ key: {"instanceId": instance.as_ref(), "model": slug.as_ref()} }),
-                                    );
-                                })
-                                .into_any_element()
-                        });
-                        std::iter::once(header).chain(items).collect::<Vec<_>>()
-                    }))
-            });
-        let effort = selection.as_ref().and_then(|selection| {
-            let model = config
-                .provider(str_field(selection, "instanceId")?)?
-                .model(str_field(selection, "model")?)?;
-            let descriptor = model.options.iter().find(|d| {
-                matches!(str_field(d, "id"), Some("effort" | "reasoningEffort"))
-                    && str_field(d, "type") == Some("select")
-            })?;
-            let option_id = str_field(descriptor, "id")?.to_owned();
-            let label = config.effort_label(selection)?;
-            let options: Vec<kit::Choice> = descriptor
-                .get("options")?
-                .as_array()?
-                .iter()
-                .filter_map(|o| {
-                    Some(choice(
-                        str_field(o, "id")?.to_owned(),
-                        str_field(o, "label")?.to_owned(),
-                    ))
-                })
-                .collect();
-            let current = options
-                .iter()
-                .find(|o| o.label.as_ref() == label)
-                .map(|o| o.value.clone())
-                .unwrap_or_default();
-            let stores = self.stores.clone();
-            let selection = selection.clone();
-            Some(
-                kit::select(
-                    SharedString::from(format!("{id}-effort")),
-                    options,
-                    current,
-                    move |value, _, _| {
-                        let mut next = selection.clone();
-                        next["options"] = json!([{ "id": option_id, "value": value.as_ref() }]);
-                        patch(&stores, json!({ key: next }));
-                    },
-                )
-                .label(label)
-                .leading(
-                    lucide(Lucide::Gauge)
-                        .size(px(16.))
-                        .text_color(theme.muted_foreground),
-                )
-                .width(93.)
-                .menu_width(160.),
-            )
-        });
-        h_flex()
-            .gap_1p5()
-            .child(model_menu)
-            .children(effort)
-            .into_any_element()
+        model_picker(
+            SharedString::from(id),
+            self.resolved_selection(key, cx),
+            true,
+            true,
+            std::rc::Rc::new(move |selection, _| patch(&stores, json!({ key: selection }))),
+            cx,
+        )
     }
 
     fn model_row(
@@ -723,7 +677,6 @@ impl SettingsView {
     }
 
     pub(super) fn render_devices(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let theme = cx.theme().clone();
         let state = self.stream_value(cx);
         let hub_on = self.server("enableDeviceSupport", cx) == json!(true);
         let agent_on = self.server("enableAgentDeviceAccess", cx) == json!(true);
@@ -779,356 +732,20 @@ impl SettingsView {
                 configure(json!({"agentAccessEnabled": !agent_on})),
                 cx,
             ));
-        let source =
-            |id: SharedString, title: String, tag: Option<&'static str>, description: String| {
-                v_flex()
-                    .px_4()
-                    .py_3()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .tw_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.foreground)
-                                    .child(title),
-                            )
-                            .children(tag.map(|tag| {
-                                div()
-                                    .px_1()
-                                    .rounded(px(4.))
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .text_size(px(10.))
-                                    .line_height(px(14.))
-                                    .text_color(theme.muted_foreground)
-                                    .child(tag)
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id(id)
-                            .truncate()
-                            .tw_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(description),
-                    )
-                    .into_any_element()
-            };
-        let settings = self.settings(cx).clone();
-        let mut sources = vec![source(
-            "local-simulators".into(),
-            "Local simulators".into(),
-            None,
-            "Simulators and emulators installed on this environment's machine.".into(),
-        )];
-        let hosts = |key: &str| {
-            settings
-                .get(key)
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default()
-        };
-        for host in hosts("deviceHosts") {
-            sources.push(source(
-                SharedString::from(format!(
-                    "ssh-{}",
-                    str_field(&host, "id").unwrap_or_default()
-                )),
-                str_field(&host, "label").unwrap_or("SSH host").to_owned(),
-                Some("SSH"),
-                str_field(&host, "target").unwrap_or_default().to_owned(),
-            ));
-        }
-        for host in hosts("easDeviceHosts") {
-            let number = |key: &str| host.get(key).and_then(Value::as_u64).unwrap_or(0);
-            sources.push(source(
-                SharedString::from(format!(
-                    "eas-{}",
-                    str_field(&host, "id").unwrap_or_default()
-                )),
-                str_field(&host, "label").unwrap_or("Expo").to_owned(),
-                Some("EXPO"),
-                format!(
-                    "Up to {} session(s) at once, each stopped after {} min or {} idle min",
-                    number("maxConcurrentSessions"),
-                    number("maxMinutes"),
-                    number("idleMinutes")
-                ),
-            ));
-        }
-        if settings.get("simlockDeviceHostsEnabled") == Some(&json!(true)) {
-            for host in hosts("simlockDeviceHosts") {
-                let gateway = str_field(&host, "gatewayUrl").unwrap_or_default();
-                let gateway = gateway
-                    .strip_prefix("https://")
-                    .or_else(|| gateway.strip_prefix("http://"))
-                    .unwrap_or(gateway);
-                sources.push(source(
-                    SharedString::from(format!(
-                        "simlock-{}",
-                        str_field(&host, "id").unwrap_or_default()
-                    )),
-                    str_field(&host, "label").unwrap_or("Simlock").to_owned(),
-                    Some("SIMLOCK"),
-                    gateway.to_owned(),
-                ));
-            }
-        }
-        let add_source = kit::outline_button(
-            "add-device-source",
-            Some(Lucide::Plus),
-            "Add source",
-            false,
-            cx,
-        )
-        .child(
-            lucide(Lucide::ChevronDown)
-                .size(px(14.))
-                .text_color(theme.muted_foreground),
-        )
-        .tooltip(tip(
-            "Adding device sources is not available in the native desktop client yet.",
-        ));
         vec![
             kit::section("Devices")
                 .child(hub)
                 .child(agent)
                 .into_any_element(),
-            kit::section("Device sources")
-                .header_action(add_source)
-                .children(sources)
-                .into_any_element(),
+            self.render_device_sources(cx),
         ]
-    }
-
-    pub(super) fn render_scheduled_tasks(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let theme = cx.theme().clone();
-        let extra = theme::extra(cx);
-        let state = self.stream_value(cx);
-        let empty = |title: &'static str, description: String| {
-            kit::row("scheduled-tasks-empty", title)
-                .desc(description)
-                .into_any_element()
-        };
-        let rows: Vec<AnyElement> = match state
-            .as_ref()
-            .and_then(|s| s.get("tasks"))
-            .and_then(Value::as_array)
-        {
-            None if self.stores.shell.read(cx).connection
-                != crate::state::Connection::Connected =>
-            {
-                vec![empty(
-                    "Environment disconnected",
-                    format!(
-                        "Reconnect {} to view its scheduled tasks.",
-                        self.environment_label(cx)
-                    ),
-                )]
-            }
-            None => vec![empty("Loading scheduled tasks…", String::new())],
-            Some(tasks) if tasks.is_empty() => vec![empty(
-                "No scheduled tasks",
-                "No tasks match this environment and project selection.".into(),
-            )],
-            Some(tasks) => tasks
-                .iter()
-                .map(|task| {
-                    let id = str_field(task, "id").unwrap_or_default().to_owned();
-                    let title = str_field(task, "title")
-                        .unwrap_or("Untitled task")
-                        .to_owned();
-                    let enabled = task
-                        .get("enabled")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    let schedule = task.get("schedule").map(schedule_label).unwrap_or_default();
-                    let phase = if let Some(reason) = str_field(task, "blockedByPolicy") {
-                        reason.to_owned()
-                    } else if !enabled {
-                        "Paused".into()
-                    } else if task.pointer("/schedule/type").and_then(Value::as_str)
-                        == Some("webhook")
-                    {
-                        "Listening".into()
-                    } else if let Some(next) = str_field(task, "nextRunAt") {
-                        format!("Next run {}", relative(next))
-                    } else {
-                        "Not scheduled".into()
-                    };
-                    let badge = match str_field(task, "lastRunStatus") {
-                        Some("running") => Some(("Running", extra.info_foreground)),
-                        Some("succeeded") => Some(("Succeeded", extra.success_foreground)),
-                        Some("failed") => Some(("Failed", extra.error_foreground)),
-                        _ => None,
-                    };
-                    let status =
-                        h_flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .child(format!("{schedule} · {phase}"))
-                            .children(badge.map(|(label, color)| {
-                                kit::badge(label, 11., color, color.opacity(0.1))
-                            }))
-                            .children(str_field(task, "lastRunError").map(|error| {
-                                div().text_color(theme.danger).child(error.to_owned())
-                            }));
-                    let stores = self.stores.clone();
-                    let toggle_id = id.clone();
-                    let toggle = kit::switch(
-                        SharedString::from(format!("enable-task-{id}")),
-                        enabled,
-                        true,
-                        move |enabled, _, _| {
-                            stores.client.call(
-                                "scheduledTasks.setEnabled",
-                                json!({"id": toggle_id, "enabled": enabled}),
-                            );
-                        },
-                        cx,
-                    );
-                    kit::row(format!("task-{id}"), title.clone())
-                        .desc(
-                            div()
-                                .line_clamp(2)
-                                .child(str_field(task, "prompt").unwrap_or_default().to_owned()),
-                        )
-                        .status(status)
-                        .control(
-                            h_flex()
-                                .gap_2()
-                                .child(toggle)
-                                .child(self.task_menu(&id, &title, task, cx)),
-                        )
-                        .into_any_element()
-                })
-                .collect(),
-        };
-        vec![
-            kit::section("Scheduled tasks")
-                .plain()
-                .header_action(
-                    div()
-                        .opacity(0.64)
-                        .child(kit::ghost_button(
-                            "new-task",
-                            Some(Lucide::Plus),
-                            12.,
-                            "New task",
-                            cx,
-                        ))
-                        .id("new-task-tip")
-                        .tooltip(tip(
-                            "Creating tasks is not available in the native desktop client yet.",
-                        )),
-                )
-                .child(
-                    kit::section(self.environment_label(cx))
-                        .hidden_title()
-                        .children(rows),
-                )
-                .into_any_element(),
-        ]
-    }
-
-    fn task_menu(&self, id: &str, title: &str, task: &Value, cx: &App) -> AnyElement {
-        let webhook = task.pointer("/schedule/type").and_then(Value::as_str) == Some("webhook");
-        let trigger = kit::ghost_icon_button(
-            SharedString::from(format!("task-actions-{id}")),
-            Lucide::Ellipsis,
-            28.,
-            16.,
-            cx,
-        );
-        let (id, title, stores) = (id.to_owned(), title.to_owned(), self.stores.clone());
-        Popover::new(SharedString::from(format!("task-menu-{id}")))
-            .anchor(Anchor::TopRight)
-            .appearance(false)
-            .trigger(popup::trigger(trigger))
-            .content(move |_, _, cx| {
-                let popover = cx.entity();
-                let theme = cx.theme().clone();
-                let (run_id, delete_id, run_stores, delete_stores) =
-                    (id.clone(), id.clone(), stores.clone(), stores.clone());
-                let (run_popover, delete_popover) = (popover.clone(), popover.clone());
-                let title = title.clone();
-                popup::menu(cx)
-                    .when(!webhook, |menu| {
-                        menu.child(
-                            popup::item("run-now", cx)
-                                .child(
-                                    lucide(Lucide::Play)
-                                        .size(px(16.))
-                                        .text_color(theme.muted_foreground),
-                                )
-                                .child("Run now")
-                                .on_click(move |_, window, cx| {
-                                    run_popover.update(cx, |state, cx| state.dismiss(window, cx));
-                                    run_stores
-                                        .client
-                                        .call("scheduledTasks.runNow", json!({"id": run_id}));
-                                }),
-                        )
-                    })
-                    .child(div().my_1().h_px().bg(theme.border))
-                    .child(
-                        popup::item("delete-task", cx)
-                            .text_color(theme.danger)
-                            .child(lucide(Lucide::Trash).size(px(16.)))
-                            .child("Delete")
-                            .on_click(move |_, window, cx| {
-                                delete_popover.update(cx, |state, cx| state.dismiss(window, cx));
-                                let answer = window.prompt(
-                                    PromptLevel::Warning,
-                                    &format!("Delete \"{title}\"?"),
-                                    Some("This cannot be undone."),
-                                    &["Delete", "Cancel"],
-                                    cx,
-                                );
-                                let (stores, id) = (delete_stores.clone(), delete_id.clone());
-                                cx.spawn(async move |_| {
-                                    if answer.await == Ok(0) {
-                                        stores
-                                            .client
-                                            .call("scheduledTasks.delete", json!({"id": id}));
-                                    }
-                                })
-                                .detach();
-                            }),
-                    )
-            })
-            .into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{schedule_label, tool_label};
+    use super::tool_label;
     use serde_json::Value;
-
-    #[test]
-    fn schedules_read_like_the_web() {
-        let label = |raw: &str| schedule_label(&serde_json::from_str(raw).unwrap());
-        assert_eq!(
-            label(r#"{"type": "interval", "everyMs": 900000}"#),
-            "Every 15 min"
-        );
-        assert_eq!(
-            label(r#"{"type": "interval", "everyMs": 90000}"#),
-            "Every 90 sec"
-        );
-        assert_eq!(
-            label(r#"{"type": "fixed_time", "timeOfDay": "09:00", "weekdays": [5, 1, 2, 3, 4]}"#),
-            "Weekdays at 9:00 AM"
-        );
-        assert_eq!(
-            label(r#"{"type": "fixed_time", "timeOfDay": "18:30", "weekdays": [1, 3]}"#),
-            "Mon, Wed at 6:30 PM"
-        );
-        assert_eq!(label(r#"{"type": "webhook"}"#), "On webhook");
-    }
 
     #[test]
     fn device_tools_report_their_version() {

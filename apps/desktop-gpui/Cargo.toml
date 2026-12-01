@@ -42,8 +42,14 @@ dirs = "6"
 libc = "0.2"
 vt100 = "0.15"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
-# `gpui_kit::base::TimeField` reads and writes `jiff::civil::Time`.
-jiff = { version = "1", default-features = false }
+# `gpui_kit::base::TimeField` reads and writes `jiff::civil::Time`; scheduled tasks name time
+# zones from the system's tz database (bundled on Windows), as gpui-kit's build already does.
+jiff = { version = "1", default-features = false, features = [
+  "std",
+  "tz-system",
+  "tzdb-zoneinfo",
+  "tzdb-bundle-platform",
+] }
 markdown = "1.0.0"
 unicode-linebreak = "0.1.5"
 unicode-segmentation = "1.13"
