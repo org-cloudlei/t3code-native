@@ -17,6 +17,15 @@ const LOGOS: &[(&str, &[u8])] = &[
         "app-icons/ScreenRotation.svg",
         include_bytes!("../assets/icons/ScreenRotation.svg"),
     ),
+    // `DeviceDuoGlyph`'s closed and open poses, on the Android fold controls.
+    (
+        "app-icons/DeviceFoldClosed.svg",
+        include_bytes!("../assets/icons/DeviceFoldClosed.svg"),
+    ),
+    (
+        "app-icons/DeviceFoldOpen.svg",
+        include_bytes!("../assets/icons/DeviceFoldOpen.svg"),
+    ),
     (
         "app-icons/ResizeCorner.svg",
         include_bytes!("../assets/icons/ResizeCorner.svg"),

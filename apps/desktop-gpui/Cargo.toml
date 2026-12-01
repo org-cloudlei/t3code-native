@@ -148,6 +148,13 @@ wasmi = { version = "2.0.4", default-features = false, features = [
   "auto-dispatch",
 ] }
 
+# WebRTC-only device hosts (Expo Simulators): webrtc-rs's receive-only peer over the ring and
+# tokio already built, its RTP crate for H.264 depacketizing, decoded by the platform decoders.
+webrtc = { version = "0.21", default-features = false, features = ["runtime-tokio", "crypto-ring"] }
+rtc = { version = "0.21", default-features = false, features = ["crypto-ring"] }
+async-trait = "0.1"
+bytes = "1"
+
 [features]
 # The Browser surface's page on Linux: WebKitGTK on X11, through wry. Building needs
 # libwebkit2gtk-4.1-dev; running needs libwebkit2gtk-4.1-0. Without it the page says so.

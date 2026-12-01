@@ -472,6 +472,8 @@ struct LiveDecoder {
     transform: IMFTransform,
     sink: Arc<Sink>,
     size: Option<(u32, u32, usize)>,
+    /// Clockwise degrees each frame turns before it lands.
+    rotation: i32,
 }
 
 // Media Foundation transforms are free-threaded; the decoder is driven from one task.
@@ -485,7 +487,7 @@ pub fn h264_decoder(sink: Arc<Sink>) -> Result<Box<dyn Decoder>, String> {
             CoCreateInstance(&CLSID_MSH264DecoderMFT, None, CLSCTX_INPROC_SERVER).map_err(|e| e.message())?;
         let input = media_type(&MFMediaType_Video, &MFVideoFormat_H264).map_err(|e| e.message())?;
         transform.SetInputType(0, &input, 0).map_err(|e| e.message())?;
-        let mut decoder = LiveDecoder { transform, sink, size: None };
+        let mut decoder = LiveDecoder { transform, sink, size: None, rotation: 0 };
         decoder.choose_output().map_err(|e| e.message())?;
         Ok(Box::new(decoder))
     }
@@ -522,9 +524,11 @@ impl LiveDecoder {
                 Ok(()) => {
                     let (Some(sample), Some((width, height, pitch))) = (sample, self.size) else { continue };
                     let bytes = sample_bytes(&sample).ok_or("The decoder returned no frame.")?;
-                    if let Some(frame) = nv12_to_bgra(&bytes, width, height, pitch)
-                        .and_then(|pixels| Frame::bgra(width, height, pixels))
-                    {
+                    let rotation = self.rotation;
+                    if let Some(frame) = nv12_to_bgra(&bytes, width, height, pitch).and_then(|pixels| {
+                        let (pixels, width, height) = super::rotate_bgra(pixels, width, height, rotation);
+                        Frame::bgra(width, height, pixels)
+                    }) {
                         self.sink.frame(frame);
                     }
                 }
@@ -539,6 +543,10 @@ impl LiveDecoder {
 }
 
 impl Decoder for LiveDecoder {
+    fn set_rotation(&mut self, degrees: i32) {
+        self.rotation = degrees;
+    }
+
     fn decode(&mut self, access_unit: &[u8], _key: bool) -> Result<(), String> {
         // SAFETY: a memory buffer holding the access unit, wrapped in a sample for the decoder.
         unsafe {

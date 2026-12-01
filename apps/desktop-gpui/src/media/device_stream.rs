@@ -4,8 +4,8 @@
 //! fallback, Android as serve-emu's SEMU feed with input on the same socket. H.264 decodes
 //! through the platform decoder (`media::h264_decoder`); JPEG through `image`.
 //!
-//! WebRTC-only hosts (Expo simulators, serve-emu advertising WebRTC) are reported as the web
-//! reports a browser without WebRTC: this client has no WebRTC stack.
+//! WebRTC-only hosts (Expo simulators, serve-emu advertising WebRTC) stream through
+//! `media::webrtc`, into the same decoders; input keeps its socket.
 
 use super::h264::{self, AvccDemuxer, ChunkKind};
 use super::{Decoder, Frame, Sink};
@@ -245,7 +245,7 @@ impl Access {
         format!("{url}{separator}{query}")
     }
 
-    fn http(&self, vendor: &str, path: &str) -> String {
+    pub(crate) fn http(&self, vendor: &str, path: &str) -> String {
         self.with_query(format!("{}{vendor}{path}", self.http_base))
     }
 
@@ -260,7 +260,7 @@ enum Outcome {
 }
 
 /// `encodeURIComponent`.
-fn device_query(id: &str) -> String {
+pub(crate) fn device_query(id: &str) -> String {
     let mut out = String::with_capacity(id.len());
     for byte in id.bytes() {
         if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
@@ -272,7 +272,7 @@ fn device_query(id: &str) -> String {
     out
 }
 
-async fn access(client: &ClientHandle, host_id: &str) -> Result<Access, String> {
+pub(crate) async fn access(client: &ClientHandle, host_id: &str) -> Result<Access, String> {
     let ticket = crate::voice::wire::media_ticket(client).await.map_err(|e| e.message())?;
     let origin = client.origin().recv().await.map_err(|_| "Not connected".to_owned())?;
     Ok(Access::new(&origin, &ticket, host_id))
@@ -490,8 +490,13 @@ async fn ios_video(
             }
             Ok(response) if response.status().as_u16() == 409 => {
                 let body: Value = response.json().await.unwrap_or_default();
-                if body.get("error").and_then(Value::as_str) == Some("stream_transport_locked") {
-                    return Outcome::Failed(t("This browser cannot play this device's WebRTC stream."));
+                if body.get("error").and_then(Value::as_str) == Some("stream_transport_locked")
+                    && body.get("transport").and_then(Value::as_str) == Some("webrtc")
+                {
+                    // `switchToWebRtc`: a locked transport is WebRTC whatever `/api` says.
+                    let settings = probe(access, target).await.filter(|(webrtc, _)| *webrtc).map(|(_, s)| s);
+                    let _ = events.send(Event::Status(Status::Connecting, Some(t("Switching to WebRTC.")))).await;
+                    return webrtc_video(access, target, decoded, events, shared, settings.unwrap_or_default()).await;
                 }
                 retry_detail = Some("stream 409".to_owned());
             }
@@ -764,20 +769,46 @@ fn ios_message(bytes: &[u8], shared: &Arc<Mutex<Shared>>) -> Option<Vec<Event>> 
     }
 }
 
-/// `probeWebRtc`: serve-emu advertises a WebRTC-only transport in its `/api`.
-async fn webrtc_only(access: &Access, target: &Target) -> bool {
+/// `probeStreamSettings`: the hub's `/api` says whether it streams WebRTC only, and with which
+/// ICE servers.
+async fn probe(access: &Access, target: &Target) -> Option<(bool, super::webrtc::Settings)> {
     let device = device_query(&target.device_id);
-    let url = access.http("/vendor/serve-emu", &format!("/api?device={device}"));
+    let vendor = if target.avcc() { "/vendor/serve-sim" } else { "/vendor/serve-emu" };
+    let url = access.http(vendor, &format!("/api?device={device}"));
     let probe = async {
         let response = http().get(&url).send().await.ok()?;
         if !response.status().is_success() {
             return None;
         }
         let api: Value = response.json().await.ok()?;
-        let settings = api.get("streamSettings").or_else(|| api.get("stream"))?;
-        Some(settings.get("transport").and_then(Value::as_str) == Some("webrtc"))
+        super::webrtc::parse_settings(&api)
     };
-    tokio::time::timeout(PROBE_TIMEOUT, probe).await.ok().flatten() == Some(true)
+    tokio::time::timeout(PROBE_TIMEOUT, probe).await.ok().flatten()
+}
+
+/// `readWebRtc`, reconnected after each failure until the hub refuses the ticket.
+async fn webrtc_video(
+    access: &Access,
+    target: &Target,
+    decoded: &Arc<Sink>,
+    events: &async_channel::Sender<Event>,
+    shared: &Arc<Mutex<Shared>>,
+    settings: super::webrtc::Settings,
+) -> Outcome {
+    let mut gathering = super::webrtc::GATHERING;
+    let turned = {
+        let (shared, platform) = (shared.clone(), target.platform.clone());
+        move || rotation(&platform, shared.lock().ok().and_then(|s| s.screen))
+    };
+    loop {
+        match super::webrtc::read(access, target, &settings, decoded, &turned, &super::h264_decoder, &mut gathering).await {
+            super::webrtc::Ended::Unauthorized => return Outcome::Unauthorized,
+            super::webrtc::Ended::Retry(detail) => {
+                let _ = events.send(Event::Status(Status::Connecting, Some(detail))).await;
+                tokio::time::sleep(RETRY_DELAY).await;
+            }
+        }
+    }
 }
 
 /// serve-emu's socket: SEMU video in, input out, reconnected after drops.
@@ -789,11 +820,28 @@ async fn android(
     shared: &Arc<Mutex<Shared>>,
     outgoing: Arc<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<Message>>>,
 ) -> Outcome {
-    if webrtc_only(access, target).await {
-        return Outcome::Failed(t("This browser cannot receive the device's WebRTC stream."));
+    if let Some((true, settings)) = probe(access, target).await {
+        // `connectAndroid(true)`: the socket carries only input while WebRTC brings the video.
+        tokio::select! {
+            outcome = android_socket(access, target, None, events, shared, outgoing) => return outcome,
+            outcome = webrtc_video(access, target, decoded, events, shared, settings) => return outcome,
+        }
     }
+    android_socket(access, target, Some(decoded), events, shared, outgoing).await
+}
+
+/// serve-emu's socket, with its SEMU video unless `decoded` is `None`.
+async fn android_socket(
+    access: &Access,
+    target: &Target,
+    decoded: Option<&Arc<Sink>>,
+    events: &async_channel::Sender<Event>,
+    shared: &Arc<Mutex<Shared>>,
+    outgoing: Arc<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<Message>>>,
+) -> Outcome {
     let device = device_query(&target.device_id);
-    let url = access.ws("/vendor/serve-emu", &format!("/ws?device={device}&frame-meta=1"));
+    let video = if decoded.is_some() { "frame-meta=1" } else { "video=0" };
+    let url = access.ws("/vendor/serve-emu", &format!("/ws?device={device}&{video}"));
     loop {
         let (code, reason) = match tokio_tungstenite::connect_async(url.as_str()).await {
             Err(_) => return Outcome::Unauthorized,
@@ -801,7 +849,9 @@ async fn android(
                 if let Ok(mut state) = shared.lock() {
                     state.admitted = true;
                 }
-                let _ = events.send(Event::Status(Status::Connecting, None)).await;
+                if decoded.is_some() {
+                    let _ = events.send(Event::Status(Status::Connecting, None)).await;
+                }
                 let _ = events.send(Event::Input(true, None)).await;
                 let (mut write, mut read) = socket.split();
                 let mut outgoing = outgoing.lock().await;
@@ -810,6 +860,7 @@ async fn android(
                 let closed = loop {
                     tokio::select! {
                         message = read.next() => match message {
+                            Some(Ok(Message::Text(_) | Message::Binary(_))) if decoded.is_none() => {}
                             Some(Ok(Message::Text(text))) => {
                                 let session: Option<Value> = serde_json::from_str(&text).ok();
                                 if session.and_then(|s| s.get("type")?.as_str().map(str::to_owned)).as_deref() == Some("video-session") {
@@ -821,6 +872,7 @@ async fn android(
                                 let packet = h264::parse_semu(&bytes);
                                 let (scanned_key, sps) = h264::scan(packet.data);
                                 let key = packet.key.unwrap_or(scanned_key);
+                                let Some(decoded) = decoded else { continue };
                                 if decoder.is_none() {
                                     if sps.is_some() && key {
                                         match super::h264_decoder(decoded.clone()) {

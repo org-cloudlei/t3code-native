@@ -20,18 +20,21 @@ use objc2_core_media::{
     CMVideoFormatDescriptionCreateFromH264ParameterSets, kCMTimeInvalid, kCMTimeZero,
 };
 use objc2_core_video::{
-    CVImageBuffer, CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow,
-    CVPixelBufferGetHeight, CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress,
-    CVPixelBufferLockFlags, CVPixelBufferPool, CVPixelBufferUnlockBaseAddress,
-    kCVPixelBufferPixelFormatTypeKey, kCVPixelFormatType_32BGRA,
-    kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, kCVReturnSuccess,
+    CVImageBuffer, CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBaseAddressOfPlane,
+    CVPixelBufferGetBytesPerRow, CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferGetHeight,
+    CVPixelBufferGetHeightOfPlane, CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth,
+    CVPixelBufferGetWidthOfPlane, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
+    CVPixelBufferPool, CVPixelBufferUnlockBaseAddress, kCVPixelBufferHeightKey,
+    kCVPixelBufferIOSurfacePropertiesKey, kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey,
+    kCVPixelFormatType_32BGRA, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, kCVReturnSuccess,
 };
 use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL};
 use objc2_video_toolbox::{VTDecodeFrameFlags, VTDecompressionOutputCallbackRecord, VTDecompressionSession};
 use std::ffi::c_void;
 use std::path::Path;
 use std::ptr::{NonNull, null_mut};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// `{ kCVPixelBufferPixelFormatTypeKey: format }`, as Foundation and CoreFoundation both read it.
 fn pixel_format(format: u32) -> Retained<NSDictionary<NSString, AnyObject>> {
@@ -53,11 +56,15 @@ fn as_cf(dictionary: &NSDictionary<NSString, AnyObject>) -> &CFDictionary {
 }
 
 fn surface_frame(buffer: Retained<CVPixelBuffer>) -> Frame {
-    let width = CVPixelBufferGetWidth(&buffer) as u32;
-    let height = CVPixelBufferGetHeight(&buffer) as u32;
     // SAFETY: `Retained` and `CFRetained` hold the same +1 reference to a CoreFoundation object.
     let buffer: CFRetained<CVPixelBuffer> =
         unsafe { CFRetained::from_raw(NonNull::new_unchecked(Retained::into_raw(buffer))) };
+    cf_surface_frame(buffer)
+}
+
+fn cf_surface_frame(buffer: CFRetained<CVPixelBuffer>) -> Frame {
+    let width = CVPixelBufferGetWidth(&buffer) as u32;
+    let height = CVPixelBufferGetHeight(&buffer) as u32;
     Frame {
         width,
         height,
@@ -172,9 +179,86 @@ impl Drop for Player {
     }
 }
 
-/// VideoToolbox's output: each decoded buffer to the sink the session was made with.
+/// Where a live decoder's frames go: the sink, after the turn the stream asked for.
+struct Output {
+    sink: Arc<Sink>,
+    rotation: AtomicI32,
+    /// IOSurface-backed 420f buffers at the turned size, as GPUI's `surface` paints them.
+    pool: Mutex<Option<((usize, usize), CFRetained<CVPixelBufferPool>)>>,
+}
+
+fn rotation_pool(width: usize, height: usize) -> Option<CFRetained<CVPixelBufferPool>> {
+    // SAFETY: CFString and NSString are toll-free bridged; the pool is returned at +1.
+    unsafe {
+        let key = |key: &CFString| &*(key as *const CFString as *const NSString);
+        let number = |value: usize| object(NSNumber::new_usize(value));
+        let surface: Retained<NSDictionary<NSString, AnyObject>> = NSDictionary::new();
+        let attributes = NSDictionary::from_retained_objects(
+            &[
+                key(kCVPixelBufferPixelFormatTypeKey),
+                key(kCVPixelBufferWidthKey),
+                key(kCVPixelBufferHeightKey),
+                key(kCVPixelBufferIOSurfacePropertiesKey),
+            ],
+            &[
+                object(NSNumber::new_u32(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)),
+                number(width),
+                number(height),
+                object(surface),
+            ],
+        );
+        let mut pool: *mut CVPixelBufferPool = null_mut();
+        let status = CVPixelBufferPool::create(None, None, Some(as_cf(&attributes)), NonNull::from(&mut pool));
+        NonNull::new(pool).filter(|_| status == kCVReturnSuccess).map(|pool| CFRetained::from_raw(pool))
+    }
+}
+
+impl Output {
+    /// `source` turned clockwise by `degrees` into a pooled buffer, plane by plane.
+    fn rotate(&self, source: &CVPixelBuffer, degrees: i32) -> Option<CFRetained<CVPixelBuffer>> {
+        if CVPixelBufferGetPixelFormatType(source) != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange {
+            return None;
+        }
+        let size = super::rotated_size(CVPixelBufferGetWidth(source), CVPixelBufferGetHeight(source), degrees);
+        let mut pool = self.pool.lock().ok()?;
+        if pool.as_ref().is_none_or(|(made, _)| *made != size) {
+            *pool = Some((size, rotation_pool(size.0, size.1)?));
+        }
+        let (_, pool) = pool.as_ref()?;
+        let mut buffer: *mut CVPixelBuffer = null_mut();
+        // SAFETY: a buffer from the pool, returned at +1; both buffers are locked while their
+        // planes are read and written, and each plane is addressed within its rows.
+        unsafe {
+            if CVPixelBufferPool::create_pixel_buffer(None, pool, NonNull::from(&mut buffer)) != kCVReturnSuccess {
+                return None;
+            }
+            let target = CFRetained::from_raw(NonNull::new(buffer)?);
+            CVPixelBufferLockBaseAddress(source, CVPixelBufferLockFlags::ReadOnly);
+            CVPixelBufferLockBaseAddress(&target, CVPixelBufferLockFlags(0));
+            for (plane, bpp) in [(0, 1), (1, 2)] {
+                let (width, height) = (CVPixelBufferGetWidthOfPlane(source, plane), CVPixelBufferGetHeightOfPlane(source, plane));
+                let turned = (CVPixelBufferGetWidthOfPlane(&target, plane), CVPixelBufferGetHeightOfPlane(&target, plane));
+                let from = CVPixelBufferGetBaseAddressOfPlane(source, plane) as *const u8;
+                let to = CVPixelBufferGetBaseAddressOfPlane(&target, plane) as *mut u8;
+                if from.is_null() || to.is_null() || super::rotated_size(width, height, degrees) != turned {
+                    continue;
+                }
+                let (from_stride, to_stride) =
+                    (CVPixelBufferGetBytesPerRowOfPlane(source, plane), CVPixelBufferGetBytesPerRowOfPlane(&target, plane));
+                let from = std::slice::from_raw_parts(from, from_stride * height);
+                let to = std::slice::from_raw_parts_mut(to, to_stride * turned.1);
+                super::rotate_plane(from, from_stride, width, height, bpp, to, to_stride, degrees);
+            }
+            CVPixelBufferUnlockBaseAddress(&target, CVPixelBufferLockFlags(0));
+            CVPixelBufferUnlockBaseAddress(source, CVPixelBufferLockFlags::ReadOnly);
+            Some(target)
+        }
+    }
+}
+
+/// VideoToolbox's output: each decoded buffer to the output the session was made with.
 unsafe extern "C-unwind" fn decoded(
-    sink: *mut c_void,
+    output: *mut c_void,
     _frame: *mut c_void,
     status: i32,
     _flags: objc2_video_toolbox::VTDecodeInfoFlags,
@@ -182,22 +266,25 @@ unsafe extern "C-unwind" fn decoded(
     _pts: CMTime,
     _duration: CMTime,
 ) {
-    // SAFETY: `sink` is the `Arc<Sink>` the session holds for its whole life.
-    let sink = unsafe { &*(sink as *const Sink) };
+    // SAFETY: `output` is the `Arc<Output>` the decoder holds for the session's whole life.
+    let output = unsafe { &*(output as *const Output) };
     if status != 0 {
-        sink.error(format!("VideoToolbox error {status}"));
+        output.sink.error(format!("VideoToolbox error {status}"));
         return;
     }
     let Some(buffer) = NonNull::new(buffer) else { return };
     // SAFETY: the callback borrows the buffer; retaining it keeps it past the callback.
     let buffer = unsafe { Retained::retain(buffer.as_ptr() as *mut CVPixelBuffer) };
-    if let Some(buffer) = buffer {
-        sink.frame(surface_frame(buffer));
+    let Some(buffer) = buffer else { return };
+    let degrees = output.rotation.load(Ordering::Relaxed);
+    match (degrees != 0).then(|| output.rotate(&buffer, degrees)).flatten() {
+        Some(turned) => output.sink.frame(cf_surface_frame(turned)),
+        None => output.sink.frame(surface_frame(buffer)),
     }
 }
 
 struct LiveDecoder {
-    sink: Arc<Sink>,
+    output: Arc<Output>,
     session: Option<CFRetained<VTDecompressionSession>>,
     format: Option<CFRetained<CMFormatDescription>>,
     parameters: (Vec<u8>, Vec<u8>),
@@ -208,7 +295,11 @@ unsafe impl Send for LiveDecoder {}
 
 pub fn h264_decoder(sink: Arc<Sink>) -> Result<Box<dyn Decoder>, String> {
     Ok(Box::new(LiveDecoder {
-        sink,
+        output: Arc::new(Output {
+            sink,
+            rotation: AtomicI32::new(0),
+            pool: Mutex::new(None),
+        }),
         session: None,
         format: None,
         parameters: (Vec::new(), Vec::new()),
@@ -247,7 +338,7 @@ impl LiveDecoder {
         let attributes = pixel_format(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange);
         let callback = VTDecompressionOutputCallbackRecord {
             decompressionOutputCallback: Some(decoded),
-            decompressionOutputRefCon: Arc::as_ptr(&self.sink) as *mut c_void,
+            decompressionOutputRefCon: Arc::as_ptr(&self.output) as *mut c_void,
         };
         let mut session: *mut VTDecompressionSession = null_mut();
         // SAFETY: a format description and BGRA-free 420f attributes; the session is returned at +1.
@@ -280,6 +371,10 @@ impl LiveDecoder {
 }
 
 impl Decoder for LiveDecoder {
+    fn set_rotation(&mut self, degrees: i32) {
+        self.output.rotation.store(degrees, Ordering::Relaxed);
+    }
+
     fn decode(&mut self, access_unit: &[u8], _key: bool) -> Result<(), String> {
         let avcc = h264::annex_b_to_avcc(access_unit);
         if let (Some(sps), Some(pps)) = (avcc.sps, avcc.pps) {

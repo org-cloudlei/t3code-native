@@ -7,9 +7,13 @@
 //! recordings). Decoded frames land in a [`Sink`], which keeps only the latest and wakes its
 //! owner once, however many arrive before it looks.
 
+pub mod device_hub;
 pub mod device_stream;
 pub mod h264;
 pub mod recording;
+pub mod recording_input;
+pub mod recording_report;
+pub mod webrtc;
 
 #[cfg(target_os = "macos")]
 mod apple;
@@ -215,6 +219,60 @@ pub fn encoder(
     }
 }
 
+/// A frame's size once turned clockwise by `degrees` (0, 90, 180 or -90).
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+pub fn rotated_size(width: usize, height: usize, degrees: i32) -> (usize, usize) {
+    if degrees == 90 || degrees == -90 { (height, width) } else { (width, height) }
+}
+
+/// Turns a plane of `bpp`-byte pixels (`width` by `height`, `src_stride` bytes a row)
+/// clockwise by `degrees` into `dst`, whose rows are `dst_stride` bytes apart. A live decoder's
+/// landscape frames come upright this way, as the web turns its canvas.
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+#[allow(clippy::too_many_arguments)]
+pub fn rotate_plane(
+    src: &[u8],
+    src_stride: usize,
+    width: usize,
+    height: usize,
+    bpp: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+    degrees: i32,
+) {
+    let (out_width, out_height) = rotated_size(width, height, degrees);
+    if src.len() < src_stride * height.saturating_sub(1) + width * bpp
+        || dst.len() < dst_stride * out_height.saturating_sub(1) + out_width * bpp
+    {
+        return;
+    }
+    for y in 0..out_height {
+        let row = &mut dst[y * dst_stride..][..out_width * bpp];
+        for (x, pixel) in row.chunks_exact_mut(bpp).enumerate() {
+            let (sx, sy) = match degrees {
+                90 => (y, height - 1 - x),
+                -90 => (width - 1 - y, x),
+                180 => (width - 1 - x, height - 1 - y),
+                _ => (x, y),
+            };
+            pixel.copy_from_slice(&src[sy * src_stride + sx * bpp..][..bpp]);
+        }
+    }
+}
+
+/// Tightly packed BGRA, turned clockwise by `degrees`, and its new size.
+#[cfg(any(target_os = "windows", test))]
+pub fn rotate_bgra(pixels: Vec<u8>, width: u32, height: u32, degrees: i32) -> (Vec<u8>, u32, u32) {
+    let (w, h) = (width as usize, height as usize);
+    if !matches!(degrees, 90 | -90 | 180) {
+        return (pixels, width, height);
+    }
+    let (out_width, out_height) = rotated_size(w, h, degrees);
+    let mut out = vec![0; pixels.len()];
+    rotate_plane(&pixels, w * 4, w, h, 4, &mut out, out_width * 4, degrees);
+    (out, out_width as u32, out_height as u32)
+}
+
 /// The largest size inside `max` with `natural`'s aspect ratio, never larger than `natural`.
 pub fn fit(natural: (u32, u32), max: (u32, u32)) -> (u32, u32) {
     let (width, height) = (natural.0.max(1) as f64, natural.1.max(1) as f64);
@@ -224,7 +282,32 @@ pub fn fit(natural: (u32, u32), max: (u32, u32)) -> (u32, u32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Frame, Image, Sink, fit};
+    use super::{Frame, Image, Sink, fit, rotate_bgra, rotate_plane};
+
+    #[test]
+    fn planes_turn_clockwise_and_back() {
+        // 3 by 2 single-byte pixels: a b c / d e f.
+        let src = b"abcdef";
+        let turn = |degrees| {
+            let mut out = vec![0u8; 6];
+            let stride = if degrees == 180 { 3 } else { 2 };
+            rotate_plane(src, 3, 3, 2, 1, &mut out, stride, degrees);
+            String::from_utf8(out).unwrap()
+        };
+        assert_eq!(turn(90), "daebfc");
+        assert_eq!(turn(-90), "cfbead");
+        assert_eq!(turn(180), "fedcba");
+        // Two-byte (UV) pixels keep their pairs together.
+        let uv = [1, 2, 3, 4];
+        let mut out = [0; 4];
+        rotate_plane(&uv, 4, 2, 1, 2, &mut out, 2, 90);
+        assert_eq!(out, [1, 2, 3, 4]);
+        let (pixels, w, h) = rotate_bgra(vec![1, 1, 1, 1, 2, 2, 2, 2], 2, 1, 90);
+        assert_eq!((w, h), (1, 2));
+        assert_eq!(pixels, [1, 1, 1, 1, 2, 2, 2, 2]);
+        let (pixels, _, _) = rotate_bgra(vec![1, 1, 1, 1, 2, 2, 2, 2], 2, 1, -90);
+        assert_eq!(pixels, [2, 2, 2, 2, 1, 1, 1, 1]);
+    }
 
     #[test]
     fn sinks_keep_the_latest_frame_and_wake_once() {

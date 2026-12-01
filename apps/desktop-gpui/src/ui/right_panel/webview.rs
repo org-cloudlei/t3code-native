@@ -87,6 +87,8 @@ pub enum PageEvent {
     Returned { id: u64, value: serde_json::Value },
     /// The page drew something new, while frames are watched ([`PageCommand::WatchFrames`]).
     Painted,
+    /// A press while the page records (`DesktopPreviewRecordingInput`), for the overlays.
+    RecordingInput(serde_json::Value),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -120,6 +122,9 @@ pub enum PageCommand {
     },
     /// Whether the page reports [`PageEvent::Painted`].
     WatchFrames(bool),
+    /// While recording, the page draws its own cursor and reports presses: whether key and
+    /// mouse presses show (`RecordingInputOptions`), or `None` once it stops.
+    Recording(Option<(bool, bool)>),
 }
 
 /// The pages of the window and the channel their events arrive on.
@@ -554,6 +559,143 @@ pub const PAGE_SCRIPT: &str = r#"(() => {
     Promise.resolve(value).then((value) => post({ type: "result", id, value: value ?? null }), () => post({ type: "result", id, value: null }));
   };
 
+  // RecordingCursor.ts: a capture never shows the system's cursor, so a recording page draws
+  // its own, in the top layer, and reports presses for the key and mouse overlays.
+  const recordingKeyLabel = (input, isMac) => {
+    if (["Dead", "Process", "Unidentified", ""].includes(input.key)) return null;
+    const modifiers = [
+      input.ctrlKey || input.key === "Control" ? (isMac ? "⌃" : "Ctrl") : null,
+      input.altKey || input.key === "Alt" ? (isMac ? "⌥" : "Alt") : null,
+      input.shiftKey || input.key === "Shift" ? (isMac ? "⇧" : "Shift") : null,
+      input.metaKey || input.key === "Meta" ? (isMac ? "⌘" : "Win") : null,
+    ].filter((value) => value !== null);
+    const labels = { Enter: "↵", Tab: "⇥", Backspace: "⌫", Delete: "⌦", Escape: "Esc", ArrowUp: "↑",
+      ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→", " ": "Space", Space: "Space" };
+    if (!["Control", "Alt", "Shift", "Meta"].includes(input.key)) {
+      modifiers.push(labels[input.key] ?? (input.key.length === 1 ? input.key.toUpperCase() : input.key));
+    }
+    return modifiers.join(isMac ? "" : " + ");
+  };
+  const recordingKeysAreSensitive = () => {
+    let element = document.activeElement;
+    while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
+    return element?.tagName === "IFRAME" || element?.tagName.includes("-") === true ||
+      element?.getAttribute("type")?.toLowerCase() === "password";
+  };
+  const installRecording = (options) => {
+    const emit = (input) => post({ type: "recording", input });
+    const style = document.createElement("style");
+    style.textContent = "html, html * { cursor: none !important; } [data-t3code-recording-cursor]::backdrop { display: none !important; }";
+    const cursor = document.createElement("div");
+    cursor.setAttribute("aria-hidden", "true");
+    cursor.setAttribute("data-t3code-recording-cursor", "");
+    cursor.popover = "manual";
+    cursor.style.cssText = "all:initial;margin:0;padding:0;border:0;background:transparent;overflow:visible;inset:auto;animation:none;transition:none;" +
+      "position:fixed;left:0;top:0;width:16px;height:24px;pointer-events:none;z-index:2147483647;display:none;";
+    cursor.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="24" viewBox="0 0 16 24"><path d="M1 1v18l4-4 4 8 3-1.5-4-8H15Z" fill="black" stroke="white" stroke-width="1.5" stroke-linejoin="round"/></svg>';
+    document.documentElement.append(style, cursor);
+    const raise = () => {
+      if (!cursor.isConnected || typeof cursor.showPopover !== "function") return;
+      if (cursor.matches(":popover-open")) cursor.hidePopover();
+      cursor.showPopover();
+    };
+    raise();
+    const dialogObserver = new MutationObserver(raise);
+    dialogObserver.observe(document, { subtree: true, attributes: true, attributeFilter: ["open"] });
+    const toggle = (event) => {
+      if (event.target === cursor) return;
+      if ("newState" in event && event.newState === "open") raise();
+    };
+    document.addEventListener("toggle", toggle, true);
+    document.addEventListener("fullscreenchange", raise);
+    const isMac = /Mac/.test(navigator.platform);
+    let lastKeyLabel = null, pointerHeld = false, pointerFrame, pendingPointer;
+    const cancelPendingPointer = () => {
+      if (pointerFrame !== undefined) cancelAnimationFrame(pointerFrame);
+      pointerFrame = undefined;
+      pendingPointer = undefined;
+    };
+    const keyPress = (input, held) => {
+      if (!options.showKeyPresses) return;
+      const label = recordingKeysAreSensitive() ? null : recordingKeyLabel(input, isMac);
+      lastKeyLabel = label;
+      emit({ type: "key", label, held, width: innerWidth });
+    };
+    const pointer = (point, phase) => {
+      if (!options.showMousePresses || (phase === "move" && !pointerHeld)) return;
+      if (phase === "down") pointerHeld = true;
+      if (phase === "up") pointerHeld = false;
+      const input = { type: "pointer", phase, ...point, width: innerWidth, height: innerHeight };
+      if (phase === "move") {
+        pendingPointer = input;
+        pointerFrame ??= requestAnimationFrame(() => {
+          pointerFrame = undefined;
+          if (pendingPointer) emit(pendingPointer);
+          pendingPointer = undefined;
+        });
+      } else {
+        cancelPendingPointer();
+        emit(input);
+      }
+    };
+    const moveHuman = (point) => {
+      cursor.style.transform = `translate(${point.x}px, ${point.y}px)`;
+      cursor.style.display = "block";
+    };
+    const pointerMove = (event) => {
+      if (event.pointerType === "touch") return;
+      const point = { x: event.clientX, y: event.clientY };
+      moveHuman(point);
+      pointer(point, "move");
+    };
+    const pointerDown = (event) => {
+      if (event.pointerType === "touch") return;
+      const point = { x: event.clientX, y: event.clientY };
+      moveHuman(point);
+      pointer(point, "down");
+    };
+    const pointerUp = (event) => {
+      if (event.pointerType !== "touch") pointer({ x: event.clientX, y: event.clientY }, "up");
+    };
+    const keyDown = (event) => {
+      if (event.isComposing || event.repeat) return;
+      keyPress(event, true);
+    };
+    const keyUp = () => {
+      if (!options.showKeyPresses) return;
+      emit({ type: "key", label: recordingKeysAreSensitive() ? null : lastKeyLabel, held: false, width: innerWidth });
+    };
+    const hide = () => {
+      cursor.style.display = "none";
+      pointerHeld = false;
+      cancelPendingPointer();
+      if (options.showKeyPresses || options.showMousePresses) emit({ type: "clear" });
+    };
+    const leave = (event) => { if (event.relatedTarget === null) hide(); };
+    const listeners = [["pointermove", pointerMove], ["pointerdown", pointerDown], ["pointerup", pointerUp],
+      ["pointercancel", pointerUp], ["keydown", keyDown], ["keyup", keyUp], ["pointerout", leave]];
+    for (const [type, listener] of listeners) addEventListener(type, listener, true);
+    addEventListener("blur", hide);
+    return () => {
+      for (const [type, listener] of listeners) removeEventListener(type, listener, true);
+      removeEventListener("blur", hide);
+      dialogObserver.disconnect();
+      document.removeEventListener("toggle", toggle, true);
+      document.removeEventListener("fullscreenchange", raise);
+      cancelPendingPointer();
+      cursor.remove();
+      style.remove();
+    };
+  };
+  let recording = null, recordingOptions = "";
+  window.__t3Recording = (options) => {
+    const key = options ? JSON.stringify(options) : "";
+    if (key === recordingOptions && (recording || !options)) return;
+    recording?.();
+    recording = options && document.documentElement ? installRecording(options) : null;
+    recordingOptions = recording ? key : "";
+  };
+
   // What the separate preview window mirrors: a frame after anything that can change the page.
   let watching = false, queued = false;
   const painted = () => {
@@ -674,6 +816,7 @@ pub fn parse_message(body: &str) -> Option<PageEvent> {
         },
         "shortcut" => PageEvent::Shortcut(text("keystroke")?),
         "painted" => PageEvent::Painted,
+        "recording" => PageEvent::RecordingInput(value.get("input").cloned()?),
         "result" => PageEvent::Returned {
             id: value.get("id").and_then(|v| v.as_u64())?,
             value: value.get("value").cloned().unwrap_or_default(),
@@ -713,6 +856,12 @@ pub fn script_for(command: &PageCommand) -> Option<String> {
             if args.is_array() { args.clone() } else { serde_json::json!([]) }
         ),
         PageCommand::WatchFrames(on) => format!("window.__t3Frames && window.__t3Frames({on})"),
+        PageCommand::Recording(options) => format!(
+            "window.__t3Recording && window.__t3Recording({})",
+            options.map_or(serde_json::Value::Null, |(keys, mouse)| {
+                serde_json::json!({"showKeyPresses": keys, "showMousePresses": mouse})
+            })
+        ),
         _ => return None,
     })
 }

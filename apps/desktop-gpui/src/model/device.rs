@@ -300,6 +300,17 @@ impl State {
             .collect()
     }
 
+    /// `hostDiagnostics` for one device's host, as its tools panel shows them.
+    pub fn diagnostics_for(&self, host_id: &str) -> Option<String> {
+        let host = self.host(host_id)?;
+        let status = self.host_statuses.get(&host.id);
+        let detail = status
+            .and_then(|s| s.detail.clone())
+            .or_else(|| (host.kind == "local").then(|| self.host_status_detail.clone()).flatten())?;
+        let ready = status.map_or(self.host_status.as_str(), |s| s.status.as_str());
+        (ready == "ready").then_some(detail)
+    }
+
     /// `groupDevices`: iOS then Android, running first, then by name.
     pub fn groups(&self) -> Vec<(&'static str, Vec<&Device>)> {
         ["ios", "android"]
@@ -333,6 +344,68 @@ impl State {
                 .iter()
                 .flat_map(|h| &h.platforms)
                 .any(|p| p.platform == "android" && !p.available)
+    }
+}
+
+/// `DeviceSettings`: what the host last read or set; a missing field is one it can't report.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    #[serde(default)]
+    pub appearance: Option<String>,
+    #[serde(default)]
+    pub text_size: Option<String>,
+    #[serde(default)]
+    pub reduce_motion: Option<bool>,
+    #[serde(default)]
+    pub increase_contrast: Option<bool>,
+    #[serde(default)]
+    pub reduce_transparency: Option<bool>,
+    #[serde(default)]
+    pub show_borders: Option<bool>,
+    #[serde(default)]
+    pub voice_over: Option<bool>,
+    #[serde(default)]
+    pub liquid_glass: Option<String>,
+    #[serde(default)]
+    pub color_filter: Option<String>,
+    #[serde(default)]
+    pub network_enabled: Option<bool>,
+}
+
+impl Settings {
+    /// A `setToggle` setting's value.
+    pub fn toggle(&self, setting: &str) -> Option<bool> {
+        match setting {
+            "reduceMotion" => self.reduce_motion,
+            "increaseContrast" => self.increase_contrast,
+            "reduceTransparency" => self.reduce_transparency,
+            "showBorders" => self.show_borders,
+            "voiceOver" => self.voice_over,
+            "networkEnabled" => self.network_enabled,
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct ForegroundApp {
+    pub id: String,
+}
+
+/// `DeviceDetail`.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Detail {
+    #[serde(default)]
+    pub settings: Settings,
+    #[serde(default)]
+    pub foreground_app: Option<ForegroundApp>,
+}
+
+impl Detail {
+    pub fn parse(value: &Value) -> Option<Self> {
+        serde_json::from_value(value.clone()).ok()
     }
 }
 
@@ -403,5 +476,19 @@ mod tests {
         let names: Vec<&str> = groups[0].1.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(names, ["C", "A", "B"]);
         assert_eq!(group_title(groups[1].0, &groups[1].1), "Android Emulators");
+    }
+
+    #[test]
+    fn details_read_what_the_host_reports() {
+        let detail = Detail::parse(&json!({
+            "hostId": "local", "deviceId": "phone", "readAt": "now",
+            "settings": {"appearance": "dark", "reduceMotion": true, "location": null},
+            "foregroundApp": {"id": "com.example", "name": "Example"},
+        }))
+        .unwrap();
+        assert_eq!(detail.settings.appearance.as_deref(), Some("dark"));
+        assert_eq!(detail.settings.toggle("reduceMotion"), Some(true));
+        assert_eq!(detail.settings.toggle("voiceOver"), None);
+        assert_eq!(detail.foreground_app.map(|a| a.id).as_deref(), Some("com.example"));
     }
 }

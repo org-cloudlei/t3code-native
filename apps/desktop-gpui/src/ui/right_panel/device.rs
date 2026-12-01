@@ -15,7 +15,7 @@ use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const STREAM: &str = "device-state";
 
@@ -32,6 +32,16 @@ pub struct Setup {
     focus: FocusHandle,
 }
 
+/// `DeviceDetailView`: settings the host last confirmed, and the last action's error.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DetailView {
+    pub detail: Option<model::Detail>,
+    pub error: Option<String>,
+    pub pending: bool,
+}
+
+pub type Done = Box<dyn FnOnce(bool, &mut App)>;
+
 pub struct DeviceStore {
     stores: Stores,
     pub state: State,
@@ -41,6 +51,8 @@ pub struct DeviceStore {
     opening: Option<(String, Device)>,
     error: Option<(String, String)>,
     stopping: HashSet<String>,
+    /// `deviceDetailAtom`, by device key; actions stay serialized per device until they settle.
+    details: HashMap<String, DetailView>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -72,6 +84,7 @@ pub fn store(cx: &mut App) -> Entity<DeviceStore> {
             opening: None,
             error: None,
             stopping: HashSet::new(),
+            details: HashMap::new(),
             _subscriptions: subscriptions,
         }
     });
@@ -121,7 +134,88 @@ fn open_setup(
     });
 }
 
+fn detail_key(host_id: &str, device_id: &str) -> String {
+    format!("{host_id}\u{0}{device_id}")
+}
+
 impl DeviceStore {
+    pub fn detail(&self, host_id: &str, device_id: &str) -> DetailView {
+        self.details.get(&detail_key(host_id, device_id)).cloned().unwrap_or_default()
+    }
+
+    /// `deviceDetailReadAtom`: the host's settings for a shown device.
+    pub fn read_detail(&mut self, host_id: &str, device_id: &str, cx: &mut Context<Self>) {
+        let key = detail_key(host_id, device_id);
+        let reply = self
+            .stores
+            .client
+            .call_with_reply("device.detail", json!({"hostId": host_id, "deviceId": device_id}));
+        cx.spawn(async move |this, cx| {
+            let result = reply.recv().await;
+            let _ = this.update(cx, |this, cx| {
+                let view = this.details.entry(key).or_default();
+                match result {
+                    Ok(Ok(detail)) => {
+                        view.detail = model::Detail::parse(&detail);
+                        view.error = None;
+                    }
+                    Ok(Err(error)) => {
+                        view.detail = None;
+                        view.error = Some(error);
+                    }
+                    Err(_) => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// `useDeviceControls().act`: a `device.action` whose answer is the new detail. While one
+    /// is in flight, or before the first read, nothing is sent and `done` hears `false`.
+    pub fn act(&mut self, host_id: &str, device_id: &str, body: Value, done: Option<Done>, cx: &mut Context<Self>) {
+        let key = detail_key(host_id, device_id);
+        let view = self.details.entry(key.clone()).or_default();
+        if view.pending || view.detail.is_none() {
+            if let Some(done) = done {
+                cx.defer(move |cx| done(false, cx));
+            }
+            return;
+        }
+        view.pending = true;
+        view.error = None;
+        let mut input = json!({"hostId": host_id, "deviceId": device_id});
+        if let (Some(input), Some(body)) = (input.as_object_mut(), body.as_object()) {
+            input.extend(body.clone());
+        }
+        let reply = self.stores.client.call_with_reply("device.action", input);
+        cx.spawn(async move |this, cx| {
+            let result = reply.recv().await;
+            let _ = this.update(cx, |this, cx| {
+                let view = this.details.entry(key).or_default();
+                view.pending = false;
+                let ok = match result {
+                    Ok(Ok(detail)) => {
+                        view.detail = model::Detail::parse(&detail).or(view.detail.take());
+                        view.error = None;
+                        true
+                    }
+                    Ok(Err(error)) => {
+                        view.error = Some(error);
+                        false
+                    }
+                    Err(_) => false,
+                };
+                cx.notify();
+                if let Some(done) = done {
+                    done(ok, cx);
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn configure(&mut self, kind: &'static str, input: Value, cx: &mut Context<Self>) {
         if let Some(setup) = &mut self.setup {
             setup.pending = Some(kind);
@@ -852,6 +946,8 @@ pub struct DeviceView {
     thread_id: Option<String>,
     panel_key: String,
     target: Option<DeviceTarget>,
+    /// The floating player's: the stream alone (`DeviceMiniPlayer`).
+    floating: bool,
     asked_setup: bool,
     _menu: MenuState,
     _subscriptions: Vec<Subscription>,
@@ -871,10 +967,66 @@ impl DeviceView {
             thread_id,
             panel_key,
             target,
+            floating: false,
             asked_setup: false,
             _menu: MenuState::default(),
             _subscriptions: subscriptions,
         }
+    }
+
+    /// The device floating over a thread's chat.
+    pub fn floating(thread_id: String, target: DeviceTarget, cx: &mut Context<Self>) -> Self {
+        Self {
+            floating: true,
+            ..Self::new(Some(thread_id.clone()), thread_id, Some(target), cx)
+        }
+    }
+
+    /// `floatActive`: the device floats over the chat, and the panel closes.
+    fn float(&mut self, cx: &mut Context<Self>) {
+        let (Some(thread_id), Some(target)) = (self.thread_id.clone(), self.target.clone()) else {
+            return;
+        };
+        let stores = self.store.read(cx).stores.clone();
+        let browser = super::browser::store(cx);
+        browser.update(cx, |browser, cx| {
+            browser.float_source(&thread_id, super::browser::FloatSource::Device(target), None, cx)
+        });
+        super::update(&stores, &self.panel_key, cx, |panel| panel.is_open = false);
+    }
+
+    /// The floating player's stream, while the device's session lasts.
+    fn render_floating(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(target) = self.target.clone() else {
+            return div().into_any_element();
+        };
+        let state = &self.store.read(cx).state;
+        let device = state
+            .devices
+            .iter()
+            .find(|d| d.host_id == target.host_id && d.id == target.device_id);
+        let host = state.hosts.iter().find(|h| h.id == target.host_id);
+        let description = format!(
+            "{} · {}",
+            host.map_or_else(|| t("Device host"), |h| h.label.clone()),
+            device.map_or(target.platform.as_str(), |d| d.version.as_str())
+        );
+        let screen = super::device_screen::Device {
+            target: crate::media::device_stream::Target {
+                platform: target.platform.clone(),
+                device_id: target.device_id.clone(),
+                host_id: target.host_id.clone(),
+                serve_sim_only: host.is_some_and(|h| h.kind == "simlock"),
+            },
+            name: device.map_or_else(|| target.name.clone(), |d| d.name.clone()),
+            description,
+            host_kind: host.map(|h| h.kind.clone()).unwrap_or_default(),
+        };
+        let key = SharedString::from(format!("device-float-{}\u{0}{}", target.host_id, target.device_id));
+        let holder = window.use_keyed_state(key, cx, |_, cx| {
+            ScreenHolder(cx.new(|cx| super::device_screen::DeviceScreen::new(screen, None, None, cx)))
+        });
+        holder.read(cx).0.clone().into_any_element()
     }
 
     fn notice(&self, text: String, cx: &mut Context<Self>) -> AnyElement {
@@ -1131,6 +1283,9 @@ impl DeviceView {
 
 impl Render for DeviceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.floating {
+            return self.render_floating(window, cx);
+        }
         let theme = cx.theme().clone();
         let (loaded, needs_setup, setup_open) = {
             let store = self.store.read(cx);
@@ -1194,7 +1349,15 @@ impl Render for DeviceView {
                 .find(|host| host.id == device.host_id)
                 .map(|host| host.kind.clone())
                 .unwrap_or_default();
+            let diagnostics = state
+                .diagnostics_for(&device.host_id);
             let view = cx.entity().downgrade();
+            let float = {
+                let view = view.clone();
+                std::rc::Rc::new(move |cx: &mut App| {
+                    let _ = view.update(cx, |this, cx| this.float(cx));
+                }) as super::device_screen::Action
+            };
             let close_device = move |power_off: bool| -> super::device_screen::Action {
                 let view = view.clone();
                 let target = target.clone();
@@ -1220,8 +1383,12 @@ impl Render for DeviceView {
             let key = SharedString::from(format!("device-screen-{}", device.key()));
             // The stream lives while the tab draws it, as the web's session atom does.
             let holder = window.use_keyed_state(key, cx, |_, cx| {
-                let (close, power_off) = (close_device(false), close_device(true));
-                ScreenHolder(cx.new(|cx| super::device_screen::DeviceScreen::new(screen, close, power_off, cx)))
+                let actions = super::device_screen::Actions {
+                    close: close_device(false),
+                    power_off: close_device(true),
+                    float,
+                };
+                ScreenHolder(cx.new(|cx| super::device_screen::DeviceScreen::new(screen, Some(actions), diagnostics, cx)))
             });
             holder.read(cx).0.clone().into_any_element()
         } else if opening.is_some() || busy || !loaded {

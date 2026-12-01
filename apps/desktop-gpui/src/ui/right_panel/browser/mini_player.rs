@@ -102,6 +102,7 @@ pub fn render_mini_player(stores: &Stores, composer_height: Pixels, host: Entity
     let player = match cx.try_global::<Global_>() {
         Some(global) => global.0.clone(),
         None => {
+            let screens = crate::ui::right_panel::device_screen::screens(cx);
             let player = cx.new(|cx| MiniPlayer {
                 stores: stores.clone(),
                 store: store.clone(),
@@ -111,7 +112,10 @@ pub fn render_mini_player(stores: &Stores, composer_height: Pixels, host: Entity
                 composer_height: 0.,
                 device: None,
                 inset: Cell::new(None),
-                _subscriptions: vec![cx.observe(&store, |_, _, cx| cx.notify())],
+                _subscriptions: vec![
+                    cx.observe(&store, |_, _, cx| cx.notify()),
+                    cx.observe(&screens, |_, _, cx| cx.notify()),
+                ],
             });
             cx.set_global(Global_(player.clone()));
             player
@@ -160,7 +164,13 @@ impl MiniPlayer {
                 let fitted = store.floating.get(thread).and_then(|f| f.fitted);
                 model::browser_source(store.viewport(&key).size(), fitted, zoom)
             }
-            FloatSource::Device(target) => model::device_source(&target.platform, None),
+            FloatSource::Device(target) => {
+                let screen = crate::ui::right_panel::device_screen::screen_of(&target.host_id, &target.device_id, cx);
+                model::device_source(
+                    &target.platform,
+                    screen.map(|s| (size(s.width as f64, s.height as f64), s.orientation.landscape())),
+                )
+            }
         }
     }
 
@@ -291,8 +301,7 @@ impl MiniPlayer {
             return view.clone();
         }
         let (thread, target) = (thread.to_owned(), target.clone());
-        let panel_key = thread.clone();
-        let view = cx.new(|cx| DeviceView::new(Some(thread), panel_key, Some(target.clone()), cx));
+        let view = cx.new(|cx| DeviceView::floating(thread, target.clone(), cx));
         self.device = Some((target, view.clone()));
         view
     }
@@ -328,9 +337,11 @@ impl Render for MiniPlayer {
         }
         let theme = cx.theme().clone();
         let player = size(frame.width, frame.height);
+        let mut recording = false;
         let (radius, body, separate) = match &source {
             FloatSource::Browser(tab_id) => {
                 let key = (thread.clone(), tab_id.clone());
+                recording = crate::media::recording::active(&key, window, cx);
                 let store = self.store.read(cx);
                 let page = store.page(&key).and_then(|p| p.page.clone());
                 let zoom = store.page(&key).map_or(1., |p| p.zoom);
@@ -401,6 +412,17 @@ impl Render for MiniPlayer {
                 .border_color(theme.border.opacity(0.8))
                 .bg(popup::glass(cx))
                 .shadow_lg()
+                .when(recording, |d| {
+                    d.child(
+                        div()
+                            .size(px(24.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(div().size(px(8.)).rounded_full().bg(theme.danger)),
+                    )
+                })
                 .child(
                     icon_xs("mini-open-panel", Lucide::PanelRight, false, false, cx)
                         .tooltip(tip(t_jsx("Open in right panel")))
@@ -451,6 +473,7 @@ impl Render for MiniPlayer {
             )
             .map(|d| match buttons {
                 Some(buttons) => d.child(buttons),
+                // The web pulses the recording dot; it holds still here.
                 None => d.child(
                     div()
                         .absolute()
@@ -458,7 +481,7 @@ impl Render for MiniPlayer {
                         .top_0()
                         .size(px(8.))
                         .rounded_full()
-                        .bg(theme.foreground.opacity(0.25))
+                        .bg(if recording { theme.danger } else { theme.foreground.opacity(0.25) })
                         .border_1()
                         .border_color(theme.background.opacity(0.7)),
                 ),

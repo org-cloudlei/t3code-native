@@ -117,6 +117,7 @@ fn main() {
             })
             .detach();
             theme::init(cx);
+            media::recording_report::start(&stores, cx);
             startup_mark("stores");
             open_main_window(cx);
             startup_mark("window opened");

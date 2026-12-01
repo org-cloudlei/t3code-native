@@ -175,7 +175,8 @@ impl NativePage {
             | PageCommand::Find { .. }
             | PageCommand::StopFind
             | PageCommand::Call { .. }
-            | PageCommand::WatchFrames(_) => {}
+            | PageCommand::WatchFrames(_)
+            | PageCommand::Recording(_) => {}
         }
         self.history();
     }

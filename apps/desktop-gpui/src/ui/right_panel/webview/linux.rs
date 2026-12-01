@@ -440,7 +440,8 @@ impl Host {
             | PageCommand::Find { .. }
             | PageCommand::StopFind
             | PageCommand::Call { .. }
-            | PageCommand::WatchFrames(_) => {}
+            | PageCommand::WatchFrames(_)
+            | PageCommand::Recording(_) => {}
         }
     }
 }

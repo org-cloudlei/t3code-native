@@ -86,6 +86,8 @@ pub enum BrowserEvent {
     Returned(TabKey, u64, Value),
     /// A watched page drew something new.
     Painted(TabKey),
+    /// A recording page's press (`DesktopPreviewRecordingInput`).
+    RecordingInput(TabKey, Value),
 }
 
 /// What floats over a thread's chat (`PreviewMiniPlayerSource`).
@@ -136,6 +138,8 @@ pub struct BrowserStore {
     separate: HashMap<TabKey, AnyWindowHandle>,
     /// Tabs whose pages report paints, and how many watchers each has.
     watched: HashMap<TabKey, usize>,
+    /// Pages that record, with whether key and mouse presses show.
+    recording_input: HashMap<TabKey, (bool, bool)>,
     /// Pages other surfaces made ([`create_page`]), whose events go to their own channels.
     foreign: HashMap<PageId, async_channel::Sender<PageEvent>>,
     _subscriptions: Vec<Subscription>,
@@ -216,6 +220,7 @@ impl BrowserStore {
             floating: HashMap::new(),
             separate: HashMap::new(),
             watched: HashMap::new(),
+            recording_input: HashMap::new(),
             foreign: HashMap::new(),
             _subscriptions: subscriptions,
         }
@@ -273,6 +278,17 @@ impl BrowserStore {
             && let Some(page) = self.pages.get(key).and_then(|p| p.page.clone())
         {
             page.send(PageCommand::WatchFrames(now));
+        }
+    }
+
+    /// While the tab records, its page draws its cursor and reports presses with `options`.
+    pub fn record_input(&mut self, key: &TabKey, options: Option<(bool, bool)>) {
+        match options {
+            Some(options) => self.recording_input.insert(key.clone(), options),
+            None => self.recording_input.remove(key),
+        };
+        if let Some(page) = self.pages.get(key).and_then(|p| p.page.clone()) {
+            page.send(PageCommand::Recording(options));
         }
     }
 
@@ -598,6 +614,9 @@ impl BrowserStore {
         if self.watched.contains_key(key) {
             page.send(PageCommand::WatchFrames(true));
         }
+        if let Some(options) = self.recording_input.get(key) {
+            page.send(PageCommand::Recording(Some(*options)));
+        }
         self.ids.insert(page.id(), key.clone());
         let state = self.pages.get_mut(key).expect("inserted above");
         state.applied_zoom = state.zoom;
@@ -745,6 +764,7 @@ impl BrowserStore {
             page.hide();
         }
         self.watched.remove(key);
+        self.recording_input.remove(key);
         if self
             .floating
             .get(&key.0)
@@ -815,6 +835,10 @@ impl BrowserStore {
                 cx.emit(BrowserEvent::Painted(key));
                 return;
             }
+            PageEvent::RecordingInput(input) => {
+                cx.emit(BrowserEvent::RecordingInput(key, input));
+                return;
+            }
             _ => {}
         }
         let project = self.project_of(&key.0, cx);
@@ -845,6 +869,14 @@ impl BrowserStore {
                 state.loading = loading;
                 if loading {
                     state.failed = None;
+                }
+                // A new document starts without the recording's cursor and listeners
+                // (`restoreRecordingCursor` on `dom-ready`).
+                if !loading
+                    && let (Some(page), Some(options)) = (&state.page, self.recording_input.get(&key))
+                {
+                    page.send(PageCommand::WatchFrames(true));
+                    page.send(PageCommand::Recording(Some(*options)));
                 }
             }
             PageEvent::History { back, forward } => {
@@ -888,7 +920,8 @@ impl BrowserStore {
             PageEvent::Exposed
             | PageEvent::Captured { .. }
             | PageEvent::Returned { .. }
-            | PageEvent::Painted => {}
+            | PageEvent::Painted
+            | PageEvent::RecordingInput(_) => {}
         }
         self.report(&key, cx);
         cx.notify();

@@ -1,7 +1,9 @@
 //! Browser recordings (`browser/browserRecording.ts` and `Manager.ts`'s `saveRecording`): the
 //! page's captures, taken as it paints and no faster than `browserRecordingFrameRate`, encoded
 //! off the UI thread by the platform encoder into what Electron's MediaRecorder writes (H.264
-//! in MP4), saved under `browser-artifacts`, then a toast to reveal it or copy its path.
+//! in MP4), saved under `browser-artifacts`, then a toast to reveal it or copy its path. The
+//! page draws its own cursor while it records, and reports presses for the key and mouse
+//! overlays (`recordingCompositor.ts`), which the encoder draws over each frame.
 
 use crate::i18n::t;
 use crate::model::toast::{Toast, ToastAction, ToastId};
@@ -18,6 +20,7 @@ const COPIED_FOR: Duration = Duration::from_secs(2);
 
 enum Job {
     Frame { png: std::sync::Arc<Result<Vec<u8>, String>>, time: f64 },
+    Input(super::recording_input::Input, f64),
     Finish(f64, async_channel::Sender<Result<Option<Saved>, String>>),
 }
 
@@ -158,13 +161,55 @@ fn recording_id(millis: u64, uuid: &str) -> String {
     format!("browser-recording-{base36}-{}", &uuid[..uuid.len().min(8)])
 }
 
-/// The encoder's thread: PNG captures in, the finished file out.
-fn encode(frame_rate: u32, jobs: std::sync::mpsc::Receiver<Job>) {
+/// The encoder's thread: PNG captures and page input in, the finished file out. While a
+/// decoration changes on its own (a ring fading, a key's badge expiring), the last picture is
+/// encoded again with it, as the web's compositor redraws its canvas.
+fn encode(
+    frame_rate: u32,
+    mut decorations: super::recording_input::Decorations,
+    started: Instant,
+    jobs: std::sync::mpsc::Receiver<Job>,
+) {
     let mut recorder: Option<(super::Recorder, PathBuf)> = None;
     let mut failure: Option<String> = None;
     let mut last: Option<(Vec<u8>, u32, u32)> = None;
-    while let Ok(job) = jobs.recv() {
+    let push = |recorder: &mut Option<(super::Recorder, PathBuf)>,
+                failure: &mut Option<String>,
+                raw: &(Vec<u8>, u32, u32),
+                decorations: &super::recording_input::Decorations,
+                time: f64| {
+        if let Some((recorder, _)) = recorder.as_mut()
+            && let Err(error) = push_frame(recorder, raw, decorations, time)
+        {
+            *failure = Some(error);
+        }
+    };
+    loop {
+        let now = started.elapsed().as_secs_f64();
+        let job = match decorations.next_redraw(now).filter(|_| last.is_some() && failure.is_none()) {
+            Some(wait) => match jobs.recv_timeout(Duration::from_secs_f64(wait.clamp(0.001, 1.))) {
+                Ok(job) => job,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    let now = started.elapsed().as_secs_f64();
+                    if let Some(raw) = &last {
+                        push(&mut recorder, &mut failure, raw, &decorations, now);
+                    }
+                    continue;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+            },
+            None => match jobs.recv() {
+                Ok(job) => job,
+                Err(_) => return,
+            },
+        };
         match job {
+            Job::Input(input, time) => {
+                decorations.apply(&input, time);
+                if let Some(raw) = last.as_ref().filter(|_| failure.is_none()) {
+                    push(&mut recorder, &mut failure, raw, &decorations, time);
+                }
+            }
             Job::Frame { png, time } => {
                 if failure.is_some() {
                     continue;
@@ -180,12 +225,9 @@ fn encode(frame_rate: u32, jobs: std::sync::mpsc::Receiver<Job>) {
                         }
                     }
                 }
-                if let Some((recorder, _)) = recorder.as_mut()
-                    && let Err(error) = recorder.encoder.push(&pixels, width, height, time)
-                {
-                    failure = Some(error);
-                }
-                last = Some((pixels, width, height));
+                let raw = (pixels, width, height);
+                push(&mut recorder, &mut failure, &raw, &decorations, time);
+                last = Some(raw);
             }
             Job::Finish(time, reply) => {
                 let result = match (failure.take(), recorder.take()) {
@@ -194,8 +236,8 @@ fn encode(frame_rate: u32, jobs: std::sync::mpsc::Receiver<Job>) {
                     (None, None) => Ok(None),
                     (None, Some((mut recorder, part))) => {
                         // The last picture holds until the moment the recording stopped.
-                        if let Some((pixels, width, height)) = &last {
-                            let _ = recorder.encoder.push(pixels, *width, *height, time);
+                        if let Some(raw) = &last {
+                            let _ = push_frame(&mut recorder, raw, &decorations, time);
                         }
                         let extension = file_extension(recorder.mime_type);
                         recorder.encoder.finish().and_then(|()| {
@@ -210,6 +252,21 @@ fn encode(frame_rate: u32, jobs: std::sync::mpsc::Receiver<Job>) {
             }
         }
     }
+}
+
+/// One picture, with whatever decorations show at `time`.
+fn push_frame(
+    recorder: &mut super::Recorder,
+    (pixels, width, height): &(Vec<u8>, u32, u32),
+    decorations: &super::recording_input::Decorations,
+    time: f64,
+) -> Result<(), String> {
+    if !decorations.visible(time) {
+        return recorder.encoder.push(pixels, *width, *height, time);
+    }
+    let mut decorated = pixels.clone();
+    decorations.draw(&mut decorated, *width, *height, time);
+    recorder.encoder.push(&decorated, *width, *height, time)
 }
 
 fn bgra(png: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
@@ -245,10 +302,23 @@ impl Recordings {
             .as_u64()
             .filter(|rate| *rate > 0)
             .unwrap_or(30) as u32;
+        let prefs = &stores.prefs.read(cx).prefs;
+        let flag = |key: &str| crate::ui::settings::client_value(prefs, key).as_bool() == Some(true);
+        let options = super::recording_input::Options {
+            show_key_presses: flag("browserRecordingShowKeyPresses"),
+            show_mouse_presses: flag("browserRecordingShowMousePresses"),
+        };
+        let primary = {
+            use gpui_kit::component::ActiveTheme;
+            let rgb = cx.theme().primary.to_rgb();
+            [rgb.r, rgb.g, rgb.b].map(|c| (c.clamp(0., 1.) * 255.).round() as u8)
+        };
+        let decorations = super::recording_input::Decorations::new(options, primary, frame_rate);
+        let started = Instant::now();
         let (jobs, inbox) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("browser-recording".into())
-            .spawn(move || encode(frame_rate, inbox));
+            .spawn(move || encode(frame_rate, decorations, started, inbox));
         if let Err(error) = spawned {
             stores.show_toast(
                 Toast::error(t("Unable to start recording")).error_description(error.to_string()),
@@ -259,7 +329,7 @@ impl Recordings {
         self.active.insert(
             key.clone(),
             Active {
-                started: Instant::now(),
+                started,
                 interval: Duration::from_secs_f64(1. / frame_rate as f64),
                 last_capture: None,
                 pending: None,
@@ -269,7 +339,10 @@ impl Recordings {
             },
         );
         let browser = surface::store(cx);
-        browser.update(cx, |browser, _| browser.watch_frames(key, true));
+        browser.update(cx, |browser, _| {
+            browser.watch_frames(key, true);
+            browser.record_input(key, Some((options.show_key_presses, options.show_mouse_presses)));
+        });
         self.capture(key, cx);
         self.repaint(cx);
     }
@@ -315,6 +388,12 @@ impl Recordings {
     fn browser_event(&mut self, _: &Entity<surface::BrowserStore>, event: &BrowserEvent, cx: &mut Context<Self>) {
         match event {
             BrowserEvent::Painted(key) if self.active.contains_key(key) => self.capture(key, cx),
+            BrowserEvent::RecordingInput(key, input) => {
+                let Some(active) = self.active.get(key) else { return };
+                if let Some(input) = super::recording_input::Input::parse(input) {
+                    let _ = active.jobs.send(Job::Input(input, active.started.elapsed().as_secs_f64()));
+                }
+            }
             BrowserEvent::Captured(key, id, png) => {
                 let Some(active) = self.active.get_mut(key) else { return };
                 let Some((_, asked)) = active.pending.filter(|(pending, _)| pending == id) else {
@@ -335,7 +414,10 @@ impl Recordings {
     fn stop(&mut self, stores: &Stores, key: &TabKey, cx: &mut Context<Self>) {
         let Some(active) = self.active.remove(key) else { return };
         let browser = surface::store(cx);
-        browser.update(cx, |browser, _| browser.watch_frames(key, false));
+        browser.update(cx, |browser, _| {
+            browser.watch_frames(key, false);
+            browser.record_input(key, None);
+        });
         let (reply, saved) = async_channel::bounded(1);
         let time = active.started.elapsed().as_secs_f64();
         let _ = active.jobs.send(Job::Finish(time, reply));

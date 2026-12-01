@@ -24,7 +24,9 @@ Video (playback, the Device panel's stream, browser recordings) uses the platfor
 frameworks: AVFoundation and VideoToolbox on macOS, Media Foundation on Windows, and on Linux
 GStreamer, opened at run time, so building needs nothing and the app runs without it. Playing
 needs GStreamer's base and good plugins and an H.264 decoder (`gstreamer1.0-libav`), recording an
-H.264 encoder such as `x264enc` (else VP8 in WebM).
+H.264 encoder such as `x264enc` (else VP8 in WebM). WebRTC-only device hosts (Expo Simulators)
+stream through webrtc-rs, a receive-only peer over the ring and tokio already built, into the same
+decoders.
 
 From Linux, `cargo check --target x86_64-pc-windows-gnu` and `--target aarch64-apple-darwin`
 type-check the other platforms with zig as the C compiler (`CC_<target>`, `AR_<target>`). A
@@ -91,7 +93,9 @@ manifest) and an empty `stitched_shaders.metal` in gpui-pre-apple's `OUT_DIR`.
   in the platform web view (failed-load pages, the device toolbar with its keyboard-resizable
   rails, screenshots, annotating a page into the composer with the style editor, source locations
   and scrolling, the floating preview of a page or device beside a narrowed chat, and the separate
-  preview window), and Device setup; the file picker and project content search.
+  preview window), and Device setup and device tabs (the stream with its controls rail and host
+  settings, the tools panel, accessibility frames, Android fold controls, floating the device over
+  the chat, and WebRTC-only hosts); the file picker and project content search.
 - **Pages:** Pull requests and Issues with their detail panels (summary, timeline, code, checks,
   merge and the other actions; editing titles, descriptions, task lists and comments; reviews
   with line and line-range comments, Viewed marks and commit scopes; the acting environment; the review guide; Ask, Explain and Fix handing
@@ -112,9 +116,10 @@ manifest) and an empty `stitched_shaders.metal` in gpui-pre-apple's `OUT_DIR`.
 ## Not yet ported
 
 - **Environments:** Clerk's own Account and Security profile pages (they need Clerk's web SDK).
-- **Browser and devices:** the key and mouse press overlays of recordings, the device panel's 3D
-  phone view, device tools and host settings, its "Float device over chat" item, and WebRTC-only
-  device streams (Expo simulators).
+- **Browser and devices:** the device panel's 3D phone view, with the iPhone Duo's fold and stand
+  controls and the iPad's Magic Keyboard that only it shows (it needs a 3D renderer GPUI doesn't
+  offer), and agents driving this app's own browser tabs (Electron relays its pages to the
+  server over CDP; agents here use the environment's browser).
 - **Settings:** switching the update track only saves it (the native app has no updater yet).
 - **Files:** links and text selection in Word documents (the native BetterOffice engine exposes no
   layout), resizing Excel rows and columns and frozen panes, video inside EPUB books, and EPUB
