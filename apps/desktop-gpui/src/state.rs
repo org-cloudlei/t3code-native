@@ -1069,6 +1069,14 @@ impl Stores {
     }
 }
 
+/// The time a visit acknowledges: the shell's last change.
+fn visit_watermark(shell: &ThreadShell) -> String {
+    shell
+        .updated_at
+        .clone()
+        .unwrap_or_else(|| chrono::Utc::now().to_rfc3339())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{StreamStore, UndoAction, UndoEntry, UndoStore, undo_plan};
@@ -1153,12 +1161,4 @@ mod tests {
         );
         assert_eq!(store.items["vcs"]["local"]["refName"], "dev");
     }
-}
-
-/// The time a visit acknowledges: the shell's last change.
-fn visit_watermark(shell: &ThreadShell) -> String {
-    shell
-        .updated_at
-        .clone()
-        .unwrap_or_else(|| chrono::Utc::now().to_rfc3339())
 }

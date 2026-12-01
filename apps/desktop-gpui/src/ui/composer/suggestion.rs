@@ -360,7 +360,7 @@ mod tests {
         );
         // Detail that has not caught up with the shell yet offers nothing.
         assert_eq!(
-            offered(&suggestion, Some(("run-2", "cancelled", false)), &[turn.clone()]),
+            offered(&suggestion, Some(("run-2", "cancelled", false)), std::slice::from_ref(&turn)),
             None
         );
         assert_eq!(offered(&suggestion, Some(("run-1", "running", true)), &[turn]), None);

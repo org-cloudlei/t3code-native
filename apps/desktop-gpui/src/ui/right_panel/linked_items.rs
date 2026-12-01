@@ -1028,7 +1028,8 @@ mod tests {
             link(3, "c", "main", "2026-01-05T00:00:00Z"),
         ];
         let lines = lines(&links);
-        let shape: Vec<(u64, usize, Option<(bool, usize)>)> = lines
+        type Shape = (u64, usize, Option<(bool, usize)>);
+        let shape: Vec<Shape> = lines
             .iter()
             .map(|l| (l.link["number"].as_u64().unwrap(), l.depth, l.stack))
             .collect();

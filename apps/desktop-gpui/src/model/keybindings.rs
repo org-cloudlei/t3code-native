@@ -1718,7 +1718,6 @@ mod tests {
     }
 
     mod keymap {
-        use gpui_kit::gpui;
         gpui_kit::actions!(keybinding_tests, [Rule0, Rule1, Rule2, Rule3, InputOutdent]);
     }
 

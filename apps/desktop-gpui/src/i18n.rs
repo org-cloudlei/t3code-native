@@ -181,6 +181,12 @@ fn plural_case(cases: &str, key: &str) -> Option<String> {
     None
 }
 
+/// Applies the saved `language` client setting ("system" follows the host).
+pub fn apply(prefs: &crate::prefs::Prefs) -> bool {
+    let language = crate::ui::settings::client_value(prefs, "language");
+    set_locale(resolve(language.as_str().unwrap_or("en"), &system_locales()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{format_icu, resolve, set_locale, t};
@@ -210,10 +216,4 @@ mod tests {
         set_locale("en");
         assert_eq!(t("Thread on {machine}"), "Thread on {machine}");
     }
-}
-
-/// Applies the saved `language` client setting ("system" follows the host).
-pub fn apply(prefs: &crate::prefs::Prefs) -> bool {
-    let language = crate::ui::settings::client_value(prefs, "language");
-    set_locale(resolve(language.as_str().unwrap_or("en"), &system_locales()))
 }

@@ -1138,6 +1138,7 @@ impl Render for SearchView {
 }
 
 #[cfg(test)]
+#[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::{ContentMatch, file_matches, match_indices, overlay, ranges};
     use gpui_kit::{HighlightStyle, hsla};
