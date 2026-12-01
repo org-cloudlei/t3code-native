@@ -165,6 +165,7 @@ fn quit(commands: async_channel::Sender<client::Command>, cx: &mut App) {
     for window in cx.windows() {
         let _ = window.update(cx, |_, window, _| window.remove_window());
     }
+    environment::ssh::close_all();
     let (done, finished) = std::sync::mpsc::channel();
     let sent = commands.try_send(client::Command::Shutdown(done)).is_ok();
     let wait = cx.background_executor().spawn(async move {
@@ -272,6 +273,9 @@ fn smoke() {
             client::Event::Config(_)
             | client::Event::Disconnected(_)
             | client::Event::State(_)
+            | client::Event::DirectEndpoints { .. }
+            | client::Event::RouteCredential { .. }
+            | client::Event::SshCredential { .. }
             | client::Event::Descriptor(_)
             | client::Event::Stream { .. } => {}
             client::Event::Error(error) => {

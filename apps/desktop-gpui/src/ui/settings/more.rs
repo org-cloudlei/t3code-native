@@ -4,14 +4,16 @@
 use super::SettingsView;
 use super::kit;
 use crate::model::str_field;
-use crate::ui::widgets::{Typography, lucide, project_badge, tip};
+use crate::ui::widgets::{lucide, project_badge, tip};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{ActiveTheme, h_flex};
 use gpui_kit::*;
 use serde_json::{Value, json};
 
 mod add;
+mod connect;
 mod environments;
+mod linked;
 mod map;
 
 pub(crate) use environments::EnvironmentsPane;
@@ -21,43 +23,9 @@ struct Panes(std::collections::HashMap<WindowId, Entity<EnvironmentsPane>>);
 
 impl Global for Panes {}
 
-/// The build's T3 Connect sign-in (`VITE_CLERK_PUBLISHABLE_KEY` on the web); without it the app
-/// shows no T3 Connect sign-in, as `hasCloudPublicConfig()` gates it.
-const CLERK_PUBLISHABLE_KEY: Option<&str> = option_env!("T3CODE_CLERK_PUBLISHABLE_KEY");
-
-/// `T3ConnectSidebarSignIn` at the foot of the settings navigation. Clerk's sign-in runs in a
-/// browser view this client does not have, so the entry says so.
+/// `T3ConnectSidebarSignIn` at the foot of the settings navigation.
 pub(super) fn render_connect_sign_in(cx: &App) -> Option<AnyElement> {
-    CLERK_PUBLISHABLE_KEY.filter(|key| !key.trim().is_empty())?;
-    let extra = crate::theme::extra(cx);
-    let hover = extra.nav_row_hover;
-    Some(
-        h_flex()
-            .id("t3-connect-sign-in")
-            .h(px(32.))
-            .px_2()
-            .gap_2()
-            .rounded(px(6.))
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover))
-            .tw_sm()
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(extra.nav_foreground)
-            .child(
-                lucide(Lucide::LogIn)
-                    .size(px(16.))
-                    .flex_none()
-                    .text_color(extra.nav_muted.opacity(0.8)),
-            )
-            .child("Sign in to T3 Connect")
-            .on_click(move |_, _, cx| {
-                crate::state::Stores::get(cx).notify_error(
-                    "T3 Connect sign-in is not available in the native desktop client yet.",
-                    cx,
-                )
-            })
-            .into_any_element(),
-    )
+    connect::render_sidebar(cx)
 }
 
 impl SettingsView {

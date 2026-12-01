@@ -1,6 +1,7 @@
 //! The Environments map's model and layout (`environmentsMap.logic.ts`): this app's card on the
 //! left, one card per environment on the right, and a line per saved route between them, named
-//! in a column beside its card. Links between environments, link targets and folded stacks are
+//! in a column beside its card. Machines on the T3 Connect account that this app has not added
+//! hang off an offered route. Links between environments, link targets and folded stacks are
 //! not drawn by this client.
 
 use super::{EnvId, Phase};
@@ -14,6 +15,8 @@ pub enum RouteState {
     Down,
     Idle,
     Refused,
+    /// A T3 Connect machine this client could add; no route is saved yet.
+    Offered,
 }
 
 pub struct RouteInput {
@@ -29,10 +32,15 @@ pub struct EnvironmentInput {
     pub routes: Vec<RouteInput>,
     pub active_route: Option<String>,
     pub refused: Vec<String>,
+    /// On the T3 Connect account and not added here (`kind: "connect"`).
+    pub offered: bool,
 }
 
 /// `routeState`.
 pub fn route_state(environment: &EnvironmentInput, route_id: &str) -> RouteState {
+    if environment.offered {
+        return RouteState::Offered;
+    }
     if environment.refused.iter().any(|id| id == route_id) {
         return RouteState::Refused;
     }
@@ -383,6 +391,7 @@ mod tests {
                 .collect(),
             active_route: Some("r0".into()),
             refused: Vec::new(),
+            offered: false,
         }
     }
 
@@ -419,6 +428,15 @@ mod tests {
         assert_eq!(layout.routes[0].state, RouteState::Down);
         assert_eq!(layout.routes[3].state, RouteState::InUse);
         assert!(layout.cards[1].1.y > layout.cards[0].1.y + layout.cards[0].1.height);
+    }
+
+    #[test]
+    fn a_connect_machine_hangs_off_an_offered_route() {
+        let mut offered = environment("Mac mini", 1, Phase::Available);
+        offered.offered = true;
+        let layout = layout("This device", &[environment("box", 1, Phase::Connected), offered], None);
+        assert_eq!(layout.routes[1].state, RouteState::Offered);
+        assert_eq!(layout.cards.len(), 2);
     }
 
     #[test]

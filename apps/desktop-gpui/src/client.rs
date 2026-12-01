@@ -7,10 +7,10 @@
 //! the environment that listed it, anything else goes to the environment the routed view shows.
 //! With one environment there is nothing to decide.
 
-use crate::environment::catalog::{SavedEnvironment, SavedRoute};
-use crate::environment::{
-    self, EnvId, Failure, Hop, Reason, SupervisorPhase, SupervisorState,
-};
+use crate::environment::catalog::{DpopCredential, SavedEnvironment, SavedRoute};
+use crate::environment::connect::{Connect, authorize, dpop};
+use crate::environment::routes::ReportedEndpoint;
+use crate::environment::{EnvId, Failure, Hop, Reason, SupervisorPhase, SupervisorState};
 use crate::rpc::{RpcClient, StreamEvent};
 use crate::{auth, backend};
 use serde_json::{Value, json};
@@ -161,6 +161,19 @@ pub enum Event {
     Thread { thread_id: String, item: Value },
     Stream { key: String, item: Value },
     Error(String),
+    /// The addresses a remote server reported (`config.directEndpoints`) while connected over
+    /// `route`, for `mergeLearnedRoutes`.
+    DirectEndpoints {
+        route: String,
+        reported: Vec<ReportedEndpoint>,
+    },
+    /// A direct route's key-bound credential, renewed with its host.
+    RouteCredential {
+        route: String,
+        credential: DpopCredential,
+    },
+    /// The token an SSH route paired with, which later connects reuse.
+    SshCredential { route: String, token: String },
 }
 
 pub type Events = async_channel::Sender<(EnvId, Event)>;
@@ -215,6 +228,8 @@ pub struct ClientHandle {
     pinned: Option<EnvId>,
     /// False for a test client: environments register without being dialled.
     live: bool,
+    /// T3 Connect on this device: the sign-in and the key relay routes are authorized with.
+    connect: Arc<Connect>,
 }
 
 impl ClientHandle {
@@ -494,11 +509,20 @@ impl ClientHandle {
             env: env.clone(),
             tx: self.events_tx.clone(),
         };
-        let http = self.http.clone();
-        let routes = saved.routes.clone();
-        let label = saved.label.clone();
+        let context = remote::Context {
+            env,
+            label: saved.label.clone(),
+            http: self.http.clone(),
+            connect: self.connect.clone(),
+            events,
+        };
         self.runtime
-            .spawn(supervise_remote(env, label, routes, receiver, events, http));
+            .spawn(remote::supervise(context, saved.routes.clone(), receiver));
+    }
+
+    /// T3 Connect on this device.
+    pub fn connect_state(&self) -> Arc<Connect> {
+        self.connect.clone()
     }
 
     /// Stops supervising `env` (switched off); its socket closes. Its threads stay its own, so
@@ -658,6 +682,7 @@ pub fn start_with(local: bool, default: EnvId) -> ClientHandle {
         http: server_http(),
         pinned: None,
         live: true,
+        connect: Connect::global(),
     }
 }
 
@@ -688,6 +713,16 @@ pub fn fake(
         http: server_http(),
         pinned: None,
         live: false,
+        connect: Connect::in_memory(crate::environment::connect::config().cloned()),
+    }
+}
+
+/// `start_with` on a T3 Connect state of the test's own.
+#[cfg(test)]
+pub fn start_with_connect(local: bool, default: EnvId, connect: Arc<Connect>) -> ClientHandle {
+    ClientHandle {
+        connect,
+        ..start_with(local, default)
     }
 }
 
@@ -721,6 +756,8 @@ impl Emitter {
 
 enum SessionEnd {
     Shutdown(std::sync::mpsc::Sender<()>),
+    /// A route ahead of the one in use answered; the next attempt prefers it.
+    BetterRoute(String),
     /// `Command::RestartServer`.
     Restart,
     SocketClosed,
@@ -737,12 +774,62 @@ enum Wake {
     Restart,
 }
 
+/// How a session's requests are authorized.
+#[derive(Clone)]
+enum Auth {
+    Bearer(String),
+    /// A token bound to this device's key; every request carries a proof. Renewal swaps the
+    /// token in place, so the live socket and later requests use the new one.
+    Dpop {
+        key: Arc<dpop::Key>,
+        token: Arc<RwLock<String>>,
+    },
+}
+
+impl Auth {
+    fn apply(&self, request: reqwest::RequestBuilder, method: &str, url: &str) -> reqwest::RequestBuilder {
+        match self {
+            Auth::Bearer(token) => request.bearer_auth(token),
+            Auth::Dpop { key, token } => {
+                let token = token.read().unwrap_or_else(|e| e.into_inner()).clone();
+                authorize::request_headers(key, method, url, &token)
+                    .into_iter()
+                    .fold(request, |request, (name, value)| request.header(name, value))
+            }
+        }
+    }
+}
+
 /// What a session runs against: an address and a credential.
 struct Endpoint {
     http_base: String,
     ws_base: String,
-    token: String,
+    auth: Auth,
     method: &'static str,
+    /// The socket URL, already authorized with a ticket (and, for DPoP, its upgrade proof).
+    socket_url: Option<String>,
+}
+
+/// A socket that is open and has sent its first server config.
+struct Opened {
+    rpc: RpcClient,
+    closed: tokio::sync::oneshot::Receiver<()>,
+    config: tokio::sync::mpsc::UnboundedReceiver<StreamEvent>,
+    first: Value,
+}
+
+/// What a remote session adds to the shared session loop.
+type LiveRoutes = (Arc<std::sync::Mutex<Vec<SavedRoute>>>, Arc<tokio::sync::Notify>);
+
+#[derive(Default)]
+struct Hooks {
+    /// A better route answered: the session ends so the next attempt takes it.
+    switch: Option<async_channel::Receiver<String>>,
+    /// The routes as they change while connected, and a nudge to check them.
+    routes: Option<LiveRoutes>,
+    /// Report the server's direct endpoints, learned over this session's route.
+    learn: bool,
+    refused: Vec<String>,
 }
 
 type Streams = HashMap<String, (&'static str, Value)>;
@@ -799,8 +886,9 @@ async fn supervise(commands: async_channel::Receiver<Command>, events: Emitter) 
                 let endpoint = Endpoint {
                     http_base: server.http_base.clone(),
                     ws_base: server.ws_base.clone(),
-                    token,
+                    auth: Auth::Bearer(token),
                     method: "direct",
+                    socket_url: None,
                 };
                 session(
                     &http,
@@ -810,6 +898,8 @@ async fn supervise(commands: async_channel::Receiver<Command>, events: Emitter) 
                     &events,
                     &mut durable,
                     "primary",
+                    None,
+                    Hooks::default(),
                 )
                 .await
                 .map(|(end, _)| end)
@@ -848,7 +938,7 @@ async fn supervise(commands: async_channel::Receiver<Command>, events: Emitter) 
                 attempt = 0;
                 continue;
             }
-            Ok(SessionEnd::SocketClosed | SessionEnd::Dropped) => {
+            Ok(SessionEnd::SocketClosed | SessionEnd::Dropped | SessionEnd::BetterRoute(_)) => {
                 let _ = events.send(Event::State(lost("Reconnecting…".into()))).await;
                 let _ = events
                     .send(Event::Disconnected("Reconnecting…".into()))
@@ -879,249 +969,6 @@ async fn supervise(commands: async_channel::Receiver<Command>, events: Emitter) 
             Wake::Elapsed | Wake::Retry => {}
         }
         delay = (delay * 2).min(Duration::from_secs(10));
-    }
-}
-
-/// A route this client can dial, checked to answer as `env` before its credential is sent.
-async fn prepare(
-    http: &reqwest::Client,
-    env: &EnvId,
-    label: &str,
-    routes: &[SavedRoute],
-    events: &Emitter,
-    refused: &mut Vec<String>,
-) -> Result<(String, Endpoint), Failure> {
-    let mut first: Option<Failure> = None;
-    let mut direct = 0;
-    for route in routes {
-        let SavedRoute::Bearer {
-            connection_id,
-            http_base_url,
-            ws_base_url,
-            token,
-            ..
-        } = route
-        else {
-            continue;
-        };
-        direct += 1;
-        let descriptor = match auth::descriptor(http, http_base_url, auth::REMOTE_REQUEST_TIMEOUT).await
-        {
-            Ok(descriptor) => descriptor,
-            Err(failure) => {
-                first.get_or_insert(failure);
-                continue;
-            }
-        };
-        let answered = descriptor
-            .get("environmentId")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if answered != env.as_str() {
-            // Routes are hints: an address that now reaches another machine gets no credential.
-            let other = descriptor
-                .get("label")
-                .and_then(Value::as_str)
-                .unwrap_or(answered);
-            first.get_or_insert(
-                Failure::transient(
-                    Reason::RemoteUnavailable,
-                    format!("That address now reaches {other}, not {label}."),
-                )
-                .at(Hop::Server),
-            );
-            continue;
-        }
-        let _ = events.send(Event::Descriptor(descriptor)).await;
-        match auth::websocket_ticket(http, http_base_url, token).await {
-            Ok(_) => {
-                refused.retain(|id| id != connection_id);
-                return Ok((
-                    connection_id.clone(),
-                    Endpoint {
-                        http_base: http_base_url.clone(),
-                        ws_base: ws_base_url.clone(),
-                        token: token.clone(),
-                        method: "direct",
-                    },
-                ));
-            }
-            Err(failure) => {
-                if matches!(failure.reason, Reason::Authentication | Reason::Permission)
-                    && !refused.contains(connection_id)
-                {
-                    refused.push(connection_id.clone());
-                }
-                first.get_or_insert(failure);
-            }
-        }
-    }
-    if direct == 0 {
-        // A T3 Connect route needs a cloud sign-in, which this client cannot make yet.
-        let mut failure = Failure::blocked(
-            Reason::SignedOut,
-            format!("Sign in to T3 Connect to reach {label}."),
-        )
-        .at(Hop::Relay);
-        failure.relay = true;
-        return Err(failure);
-    }
-    let failure = first.unwrap_or_else(|| {
-        Failure::transient(Reason::Network, "No route answered.").at(Hop::Server)
-    });
-    // Every direct route refused this device: nothing changes until it is paired again.
-    if refused.len() >= direct && !failure.blocked {
-        return Err(Failure::blocked(
-            Reason::Authentication,
-            "The environment credential is invalid.",
-        )
-        .at(Hop::Server));
-    }
-    Err(failure)
-}
-
-/// A saved remote environment: dials its routes in order, backs off between attempts as the
-/// supervisor does, and waits for a retry when it is blocked.
-async fn supervise_remote(
-    env: EnvId,
-    label: String,
-    routes: Vec<SavedRoute>,
-    commands: async_channel::Receiver<Command>,
-    events: Emitter,
-    http: reqwest::Client,
-) {
-    let mut durable = Durable {
-        routes: Some(routes),
-        ..Default::default()
-    };
-    let mut attempt = 0u32;
-    let mut backoff_failures = 0u32;
-    let mut approval_waits = 0u32;
-    let mut refused: Vec<String> = Vec::new();
-    let mut last_failure: Option<Failure> = None;
-    loop {
-        attempt += 1;
-        let state = |phase, last_failure: Option<Failure>, retry_at, active: Option<String>, refused: &Vec<String>| {
-            SupervisorState {
-                phase,
-                attempt: 0,
-                last_failure,
-                retry_at,
-                active_route: active,
-                refused_routes: refused.clone(),
-            }
-        };
-        let state = move |phase, last_failure, retry_at, active, refused: &Vec<String>| SupervisorState {
-            attempt,
-            ..state(phase, last_failure, retry_at, active, refused)
-        };
-        let _ = events
-            .send(Event::State(state(
-                SupervisorPhase::Connecting,
-                last_failure.clone(),
-                None,
-                None,
-                &refused,
-            )))
-            .await;
-        let routes = durable.routes.clone().unwrap_or_default();
-        let prepared = prepare(&http, &env, &label, &routes, &events, &mut refused).await;
-        let started = tokio::time::Instant::now();
-        let (established, failure) = match prepared {
-            Ok((route_id, endpoint)) => {
-                match session(
-                    &http,
-                    &endpoint,
-                    None,
-                    &commands,
-                    &events,
-                    &mut durable,
-                    &route_id,
-                )
-                .await
-                {
-                    Ok((SessionEnd::Shutdown(done), _)) => {
-                        let _ = done.send(());
-                        return;
-                    }
-                    Ok((SessionEnd::Dropped, _)) => return,
-                    Ok((_, up)) => (
-                        up,
-                        Failure::transient(Reason::Transport, "The connection closed.")
-                            .at(Hop::Server),
-                    ),
-                    Err((failure, up)) => (up, failure),
-                }
-            }
-            Err(failure) => (false, failure),
-        };
-        if established && started.elapsed() >= Duration::from_millis(environment::BACKOFF_RESET_AFTER_MS)
-        {
-            backoff_failures = 0;
-            approval_waits = 0;
-            attempt = 1;
-        }
-        if !established {
-            last_failure = Some(failure.clone());
-        } else {
-            // Losing a live session is not a failed connection; its replacement reports one.
-            last_failure = None;
-        }
-        if failure.blocked {
-            let _ = events
-                .send(Event::State(state(
-                    SupervisorPhase::Blocked,
-                    Some(failure),
-                    None,
-                    None,
-                    &refused,
-                )))
-                .await;
-            match wait(&commands, None, &mut durable).await {
-                Wake::Stop => return,
-                _ => {
-                    backoff_failures = 0;
-                    attempt = 0;
-                    continue;
-                }
-            }
-        }
-        let first_loss = established && backoff_failures == 0;
-        let awaiting = failure.reason == Reason::ApprovalPending;
-        if awaiting {
-            approval_waits += 1;
-        }
-        let fast_approval = awaiting && approval_waits <= environment::APPROVAL_FAST_RETRIES;
-        if !fast_approval {
-            backoff_failures += 1;
-        }
-        let random: f64 = rand::random();
-        let delay_ms = if fast_approval {
-            environment::APPROVAL_RETRY_MS
-        } else if first_loss {
-            (environment::SESSION_LOSS_RETRY_MS as f64 * (0.5 + random / 2.)).round() as u64
-        } else if awaiting {
-            environment::APPROVAL_RETRY_MS.max(environment::retry_delay_ms(backoff_failures - 1, random))
-        } else {
-            environment::retry_delay_ms(backoff_failures - 1, random)
-        };
-        let _ = events
-            .send(Event::State(state(
-                SupervisorPhase::Backoff,
-                last_failure.clone(),
-                Some(auth::now_ms() as i64 + delay_ms as i64),
-                None,
-                &refused,
-            )))
-            .await;
-        match wait(&commands, Some(Duration::from_millis(delay_ms)), &mut durable).await {
-            Wake::Stop => return,
-            Wake::Retry => {
-                backoff_failures = 0;
-                approval_waits = 0;
-            }
-            Wake::Elapsed | Wake::Restart => {}
-        }
     }
 }
 
@@ -1164,9 +1011,17 @@ async fn wait(
 }
 
 /// Opens the socket and waits for the first server config, the point a session is usable.
-async fn open(endpoint: &Endpoint, http: &reqwest::Client) -> Result<(RpcClient, tokio::sync::oneshot::Receiver<()>, tokio::sync::mpsc::UnboundedReceiver<StreamEvent>, Value), Failure> {
-    let ticket = auth::websocket_ticket(http, &endpoint.http_base, &endpoint.token).await?;
-    let url = auth::socket_url_via(&endpoint.ws_base, &ticket, endpoint.method);
+async fn open(endpoint: &Endpoint, http: &reqwest::Client) -> Result<Opened, Failure> {
+    let url = match (&endpoint.socket_url, &endpoint.auth) {
+        (Some(url), _) => url.clone(),
+        (None, Auth::Bearer(token)) => {
+            let ticket = auth::websocket_ticket(http, &endpoint.http_base, token).await?;
+            auth::socket_url_via(&endpoint.ws_base, &ticket, endpoint.method)
+        }
+        (None, Auth::Dpop { .. }) => {
+            return Err(Failure::blocked(Reason::Configuration, "The connection was not authorized."));
+        }
+    };
     // `CONNECTION_ESTABLISHMENT_TIMEOUT`: a cold server can be slow, but not this slow.
     let (rpc, closed) = tokio::time::timeout(Duration::from_secs(15), RpcClient::connect(&url))
         .await
@@ -1192,7 +1047,12 @@ async fn open(endpoint: &Endpoint, http: &reqwest::Client) -> Result<(RpcClient,
                 .at(Hop::Server)
         })?;
     match first {
-        Some(StreamEvent::Item(item)) => Ok((rpc, closed, config, item)),
+        Some(StreamEvent::Item(item)) => Ok(Opened {
+            rpc,
+            closed,
+            config,
+            first: item,
+        }),
         Some(StreamEvent::End(Err(error))) => {
             Err(Failure::transient(Reason::RemoteUnavailable, format!("{error:#}")).at(Hop::Server))
         }
@@ -1207,6 +1067,7 @@ async fn open(endpoint: &Endpoint, http: &reqwest::Client) -> Result<(RpcClient,
 /// One connected session: forwards the shell, config, thread and named streams, and serves
 /// commands until the socket, the server or the channel ends it. The bool says whether it came
 /// up (the first config arrived).
+#[allow(clippy::too_many_arguments)]
 async fn session(
     http: &reqwest::Client,
     endpoint: &Endpoint,
@@ -1215,20 +1076,52 @@ async fn session(
     events: &Emitter,
     durable: &mut Durable,
     route_id: &str,
+    opened: Option<Opened>,
+    hooks: Hooks,
 ) -> Result<(SessionEnd, bool), (Failure, bool)> {
-    let (rpc, mut closed, config, first) =
-        open(endpoint, http).await.map_err(|failure| (failure, false))?;
+    let opened = match opened {
+        Some(opened) => opened,
+        None => open(endpoint, http).await.map_err(|failure| (failure, false))?,
+    };
+    let Opened {
+        rpc,
+        mut closed,
+        config,
+        first,
+    } = opened;
+    let learn = hooks.learn.then(|| route_id.to_owned());
+    if let Some(route) = &learn
+        && let Some(reported) = direct_endpoints(&first)
+    {
+        let _ = events
+            .send(Event::DirectEndpoints {
+                route: route.clone(),
+                reported,
+            })
+            .await;
+    }
     let _ = events.send(Event::Config(first)).await;
-    let mut tasks = vec![forward(config, events.clone(), Event::Config)];
+    let mut tasks = vec![forward_config(config, events.clone(), learn)];
     let _ = events.send(Event::Connected).await;
     let _ = events
         .send(Event::State(SupervisorState {
             phase: SupervisorPhase::Connected,
             attempt: 0,
             active_route: Some(route_id.to_owned()),
+            refused_routes: hooks.refused.clone(),
             ..Default::default()
         }))
         .await;
+    let switch = hooks.switch.clone();
+    let switched = async {
+        if let Some(switch) = &switch
+            && let Ok(route) = switch.recv().await
+        {
+            return route;
+        }
+        std::future::pending::<String>().await
+    };
+    tokio::pin!(switched);
     tasks.push(forward(
         rpc.subscribe("orchestration.subscribeShell", json!({})),
         events.clone(),
@@ -1259,6 +1152,7 @@ async fn session(
     let end = loop {
         tokio::select! {
             _ = &mut closed => break SessionEnd::SocketClosed,
+            route = &mut switched => break SessionEnd::BetterRoute(route),
             status = &mut exited => {
                 let reason = match status {
                     Ok(status) => format!("The server stopped ({status}). Restarting…"),
@@ -1272,7 +1166,13 @@ async fn session(
                 Ok(Command::RestartServer) if owns_server => break SessionEnd::Restart,
                 Ok(Command::RestartServer) => {}
                 Ok(Command::Retry) => {}
-                Ok(Command::Routes(routes)) => durable.routes = Some(routes),
+                Ok(Command::Routes(routes)) => {
+                    if let Some((shared, nudge)) = &hooks.routes {
+                        *shared.lock().unwrap_or_else(|e| e.into_inner()) = routes.clone();
+                        nudge.notify_one();
+                    }
+                    durable.routes = Some(routes);
+                }
                 Ok(Command::OpenThread(thread_id)) => {
                     if let Some(task) = thread_task.take() {
                         task.abort();
@@ -1342,12 +1242,11 @@ async fn session(
                 }
                 Ok(Command::Http { method, path, body, timeout, headers, reply }) => {
                     let url = join(&endpoint.http_base, &path);
-                    let mut request = match method {
-                        "GET" => http.get(url),
-                        _ => http.post(url),
-                    }
-                    .bearer_auth(&endpoint.token)
-                    .timeout(timeout);
+                    let request = match method {
+                        "GET" => http.get(&url),
+                        _ => http.post(&url),
+                    };
+                    let mut request = endpoint.auth.apply(request, method, &url).timeout(timeout);
                     for (name, value) in headers {
                         request = request.header(name, value);
                     }
@@ -1376,7 +1275,13 @@ async fn session(
                     });
                 }
                 Ok(Command::Raw { method, path, body, timeout, reply }) => {
-                    tokio::spawn(raw_request(endpoint.http_base.clone(), endpoint.token.clone(), method, path, body, timeout, reply));
+                    let url = join(&endpoint.http_base, &path);
+                    let request = match method {
+                        "GET" => raw_http().get(&url),
+                        _ => raw_http().post(&url),
+                    };
+                    let request = endpoint.auth.apply(request, method, &url).timeout(timeout);
+                    tokio::spawn(raw_request(request, body, reply));
                 }
                 Ok(Command::Origin(reply)) => {
                     let _ = reply.try_send(endpoint.http_base.clone());
@@ -1411,16 +1316,8 @@ async fn session(
     Ok((end, true))
 }
 
-/// `Command::Raw` on a client of its own: credentials and audio never follow a redirect.
-async fn raw_request(
-    base: String,
-    token: String,
-    method: &'static str,
-    path: String,
-    body: RawBody,
-    timeout: Duration,
-    reply: RawReply,
-) {
+/// `Command::Raw`'s own client: credentials and audio never follow a redirect.
+fn raw_http() -> &'static reqwest::Client {
     static HTTP: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
         reqwest::Client::builder()
             .no_proxy()
@@ -1428,13 +1325,10 @@ async fn raw_request(
             .build()
             .unwrap_or_default()
     });
-    let url = join(&base, &path);
-    let request = match method {
-        "GET" => HTTP.get(url),
-        _ => HTTP.post(url),
-    }
-    .bearer_auth(&token)
-    .timeout(timeout);
+    &HTTP
+}
+
+async fn raw_request(request: reqwest::RequestBuilder, body: RawBody, reply: RawReply) {
     let request = match body {
         RawBody::None => request,
         RawBody::Json(body) => request.json(&body),
@@ -1509,6 +1403,47 @@ fn subscribe_thread(
     })
 }
 
+/// The server's `directEndpoints` from a config snapshot, when it sent them.
+fn direct_endpoints(item: &Value) -> Option<Vec<ReportedEndpoint>> {
+    if item.get("type").and_then(Value::as_str) != Some("snapshot") {
+        return None;
+    }
+    item.pointer("/config/directEndpoints").map(ReportedEndpoint::parse_all)
+}
+
+/// Forwards the config stream; with `learn`, each snapshot's direct endpoints too.
+fn forward_config(
+    mut stream: tokio::sync::mpsc::UnboundedReceiver<StreamEvent>,
+    events: Emitter,
+    learn: Option<String>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Some(event) = stream.recv().await {
+            match event {
+                StreamEvent::Item(item) => {
+                    if let Some(route) = &learn
+                        && let Some(reported) = direct_endpoints(&item)
+                    {
+                        let _ = events
+                            .send(Event::DirectEndpoints {
+                                route: route.clone(),
+                                reported,
+                            })
+                            .await;
+                    }
+                    if !events.send(Event::Config(item)).await {
+                        return;
+                    }
+                }
+                StreamEvent::End(Err(error)) => {
+                    let _ = events.send(Event::Error(format!("{error:#}"))).await;
+                }
+                StreamEvent::End(Ok(())) => {}
+            }
+        }
+    })
+}
+
 fn forward(
     mut stream: tokio::sync::mpsc::UnboundedReceiver<StreamEvent>,
     events: Emitter,
@@ -1539,6 +1474,7 @@ pub async fn pair(
     host: &str,
     pairing_code: &str,
     expected: Option<&str>,
+    key: Option<Arc<dpop::Key>>,
 ) -> Result<SavedEnvironment, String> {
     use crate::environment::pairing::{bearer_connection_id, resolve_pairing_target};
     let target = resolve_pairing_target(host, pairing_code)?;
@@ -1562,20 +1498,54 @@ pub async fn pair(
             "That address reaches {label}, a different machine. Add it as its own environment instead."
         ));
     }
-    let token = auth::pair(http, &target.http_base_url, &target.credential)
-        .await
-        .map_err(|failure| failure.detail)?;
     let connection_id = bearer_connection_id(&environment_id, &target.http_base_url);
+    let mut route = SavedRoute::bearer(
+        connection_id,
+        target.http_base_url.clone(),
+        target.ws_base_url,
+        String::new(),
+    );
+    // A key-bound session renews itself, but only on a host that can renew it. The proof is
+    // made before the one-time code is sent, so a device that cannot sign keeps it for bearer.
+    let renews = descriptor
+        .pointer("/capabilities/accessTokenRenewal")
+        .and_then(Value::as_bool)
+        == Some(true);
+    match key.filter(|_| renews) {
+        Some(key) => {
+            let (access_token, expires_at_epoch_ms) =
+                authorize::exchange_token(http, &key, &target.http_base_url, &target.credential, false)
+                    .await
+                    .map_err(|error| match error {
+                        // A rejected pairing code carries no DPoP reason; only a reported DPoP
+                        // failure gets its hint.
+                        Ok((status, body)) if body.get("dpopFailureReason").is_some() => {
+                            authorize::dpop_failure(status, &body, crate::environment::Via::Direct).detail
+                        }
+                        Ok((401, _)) => "The pairing code is invalid or has expired.".to_owned(),
+                        Ok((status, body)) => Failure::from_status(status, &body).detail,
+                        Err(failure) => failure.detail,
+                    })?;
+            if let SavedRoute::Bearer { dpop, .. } = &mut route {
+                *dpop = Some(DpopCredential {
+                    access_token,
+                    expires_at_epoch_ms,
+                });
+            }
+        }
+        None => {
+            let token = auth::pair(http, &target.http_base_url, &target.credential)
+                .await
+                .map_err(|failure| failure.detail)?;
+            if let SavedRoute::Bearer { token: saved, .. } = &mut route {
+                *saved = token;
+            }
+        }
+    }
     Ok(SavedEnvironment {
         environment_id,
         label,
-        routes: vec![SavedRoute::Bearer {
-            connection_id,
-            http_base_url: target.http_base_url,
-            ws_base_url: target.ws_base_url,
-            token,
-            tailscale: false,
-        }],
+        routes: vec![route],
         enabled: true,
         descriptor: Some(descriptor),
     })
@@ -1592,5 +1562,8 @@ pub fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
+mod remote;
+#[cfg(test)]
+mod relay_tests;
 #[cfg(test)]
 mod tests;

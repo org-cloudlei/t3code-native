@@ -299,11 +299,11 @@ impl PaletteView {
         self.messages.matches.clear();
         self.messages.failed = false;
         self.messages.pending = true;
-        let client = self.stores.client.clone();
+        let stores = self.stores.clone();
         self.messages.task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SEARCH_DEBOUNCE).await;
-            let reply =
-                client.call_with_reply("orchestration.searchThreads", json!({"query": query}));
+            // Every connected environment searches its own threads.
+            let reply = cx.update(|cx| stores.search_threads(json!({"query": query}), cx));
             let result = reply.recv().await;
             let _ = this.update(cx, |this, cx| {
                 if this.messages.query != query {

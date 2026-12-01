@@ -30,6 +30,10 @@ pub struct EnvironmentsStore {
     pub draft_host: Option<EnvId>,
     /// "Auto balance" picked for the draft (`autoEnvironmentLabel`).
     pub auto_balance: bool,
+    /// The T3 Connect account and the environments it lists.
+    pub cloud: super::cloud::CloudState,
+    /// T3 Connect devices waiting on the connected environments.
+    pub approvals: super::approvals::Approvals,
 }
 
 /// One environment as a list or map shows it.
@@ -46,6 +50,8 @@ pub struct EnvironmentView {
     pub environment: Option<Value>,
     /// `resolveEnvironmentMachineKind`.
     pub machine: &'static str,
+    /// The relay's last health check of a T3 Connect environment.
+    pub relay_health: Option<super::diagnosis::RelayHealth>,
 }
 
 impl EnvironmentView {
@@ -81,10 +87,12 @@ impl EnvironmentView {
         }
         let relay_only = self.routes().len() == 1
             && self.saved.as_ref().is_some_and(|s| s.relay_managed());
+        // With a direct route as well, the relay's health says nothing about the route in use.
         super::diagnosis::present(
             &self.label,
             &self.state,
-            relay_only,
+            if relay_only { super::Via::Relay } else { super::Via::Direct },
+            self.relay_health.as_ref().filter(|_| relay_only),
             env!("T3_APP_VERSION"),
             self.version().as_deref(),
         )
@@ -124,6 +132,8 @@ impl EnvironmentsStore {
             primary_id: None,
             draft_host: None,
             auto_balance: false,
+            cloud: Default::default(),
+            approvals: Default::default(),
         }
     }
 
@@ -206,6 +216,7 @@ impl Stores {
                 enabled: true,
                 state: store.state(&env),
                 phase: store.phase(&env),
+                relay_health: None,
                 id: env,
             });
         }
@@ -229,6 +240,12 @@ impl Stores {
                 enabled: saved.enabled,
                 state: store.state(&env),
                 phase: store.phase(&env),
+                relay_health: store
+                    .cloud
+                    .discovery
+                    .get(&saved.environment_id)
+                    .and_then(|d| d.status.as_ref())
+                    .map(|status| status.health()),
                 saved: Some(saved.clone()),
                 id: env,
             });
@@ -316,6 +333,22 @@ impl Stores {
         {
             return None;
         }
+        if let Event::Stream { key, item } = &event
+            && let Some(watched) = key.strip_prefix(super::approvals::STREAM_KEY)
+        {
+            self.apply_approvals(&EnvId::new(watched), item, cx);
+            return None;
+        }
+        let resync = matches!(event, Event::State(_))
+            || matches!(&event, Event::Config(item) if item.get("type").and_then(Value::as_str) == Some("snapshot"));
+        let handled = self.handle_environment_event(env, event, main, cx);
+        if resync {
+            self.sync_approvals(cx);
+        }
+        handled
+    }
+
+    fn handle_environment_event(&self, env: EnvId, event: Event, main: EnvId, cx: &mut App) -> Option<(EnvId, Event)> {
         match event {
             Event::State(state) => {
                 if env == main && !env.is_primary() {
@@ -356,6 +389,26 @@ impl Stores {
                         store.catalog.set_descriptor(env.as_str(), descriptor);
                         store.catalog.save();
                         cx.notify();
+                    }
+                });
+                None
+            }
+            Event::DirectEndpoints { route, reported } => {
+                self.learn_routes(&env, &route, &reported, cx);
+                None
+            }
+            Event::RouteCredential { route, credential } => {
+                self.update_route(&env, &route, cx, |saved| {
+                    if let SavedRoute::Bearer { dpop, .. } = saved {
+                        *dpop = Some(credential);
+                    }
+                });
+                None
+            }
+            Event::SshCredential { route, token } => {
+                self.update_route(&env, &route, cx, |saved| {
+                    if let SavedRoute::Ssh { token: saved, .. } = saved {
+                        *saved = token;
                     }
                 });
                 None
@@ -538,6 +591,26 @@ impl Stores {
 
     /// `environmentCatalog.remove`: forgets it, its credentials and its rows.
     pub fn remove_environment(&self, env: &EnvId, cx: &mut App) {
+        // A removed SSH environment's forward closes, and a server this app started stops.
+        let ssh: Vec<super::catalog::SshTarget> = self
+            .environments
+            .read(cx)
+            .catalog
+            .get(env.as_str())
+            .map(|saved| {
+                saved
+                    .routes
+                    .iter()
+                    .filter_map(|route| match route {
+                        SavedRoute::Ssh { target, .. } => Some(target.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        for target in ssh {
+            self.client.spawn(async move { super::ssh::disconnect(&target).await });
+        }
         self.client.disconnect(env);
         self.client.forget(env);
         self.save_catalog(cx, |catalog| {
@@ -576,6 +649,46 @@ impl Stores {
 
     pub fn reorder_routes(&self, env: &EnvId, route_ids: &[String], cx: &mut App) {
         if self.save_catalog(cx, |catalog| catalog.reorder_routes(env.as_str(), route_ids)) {
+            self.push_routes(env, cx);
+        }
+    }
+
+    /// `learnRoutes`: the addresses the server reported, merged into the saved routes. Learned
+    /// routes reuse the active route's credential, so pairing trust is unchanged.
+    fn learn_routes(&self, env: &EnvId, active: &str, reported: &[super::routes::ReportedEndpoint], cx: &mut App) {
+        let Some(saved) = self.environments.read(cx).catalog.get(env.as_str()).cloned() else {
+            return;
+        };
+        let active = match saved.routes.iter().find(|r| r.id() == active) {
+            Some(route) => route.clone(),
+            None if active == super::pairing::RELAY_ROUTE_ID => SavedRoute::Relay,
+            None => return,
+        };
+        // This client is no HTTPS page, so plain HTTP routes are usable.
+        let Some(routes) =
+            super::routes::merge_learned_routes(env.as_str(), &saved.routes, &active, reported, true)
+        else {
+            return;
+        };
+        if self.save_catalog(cx, |catalog| catalog.set_routes(env.as_str(), routes)) {
+            self.push_routes(env, cx);
+        }
+    }
+
+    /// Replaces one saved route's credential and hands the routes to the supervisor.
+    fn update_route(&self, env: &EnvId, route: &str, cx: &mut App, change: impl FnOnce(&mut SavedRoute)) {
+        let changed = self.save_catalog(cx, |catalog| {
+            let Some(saved) = catalog.environments.iter_mut().find(|e| e.environment_id == env.as_str()) else {
+                return false;
+            };
+            let Some(target) = saved.routes.iter_mut().find(|r| r.id() == route) else {
+                return false;
+            };
+            let before = target.clone();
+            change(target);
+            *target != before
+        });
+        if changed {
             self.push_routes(env, cx);
         }
     }

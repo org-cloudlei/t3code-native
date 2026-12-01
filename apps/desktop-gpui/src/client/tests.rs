@@ -118,7 +118,7 @@ async fn fake(id: &'static str, label: &'static str, project: &'static str, thre
                     }
                     ("GET", "/.well-known/t3/environment") => {
                         respond(&mut stream, 200, json!({
-                            "environmentId": id, "label": label, "serverVersion": "9.9.9",
+                            "environmentId": id, "label": label, "serverVersion": "9.9.9", "orchestrationProtocolVersion": 2,
                             "platform": {"os": "linux", "arch": "x64"}, "capabilities": {},
                         }))
                         .await
@@ -213,13 +213,12 @@ fn saved(fake: &Fake, id: &str, token: &str) -> SavedEnvironment {
     SavedEnvironment {
         environment_id: id.into(),
         label: id.into(),
-        routes: vec![SavedRoute::Bearer {
-            connection_id: format!("bearer:{id}:x"),
-            http_base_url: fake.http_base.clone(),
-            ws_base_url: fake.ws_base.clone(),
-            token: token.into(),
-            tailscale: false,
-        }],
+        routes: vec![SavedRoute::bearer(
+            format!("bearer:{id}:x"),
+            fake.http_base.clone(),
+            fake.ws_base.clone(),
+            token.into(),
+        )],
         enabled: true,
         descriptor: None,
     }
@@ -273,7 +272,7 @@ fn pairing_spends_the_code_for_a_saved_route() {
     let fake = rt.block_on(fake("env-box", "Box", "p", vec![]));
     let http = super::server_http();
     let saved = rt
-        .block_on(pair(&http, &fake.http_base, "GOODCODE", None))
+        .block_on(pair(&http, &fake.http_base, "GOODCODE", None, None))
         .unwrap();
     assert_eq!(saved.environment_id, "env-box");
     assert_eq!(saved.label, "Box");
@@ -285,14 +284,14 @@ fn pairing_spends_the_code_for_a_saved_route() {
     assert!(connection_id.starts_with("bearer:env-box:http://127.0.0.1:"));
     assert_eq!(saved.descriptor.as_ref().unwrap()["serverVersion"], "9.9.9");
 
-    let wrong = rt.block_on(pair(&http, &fake.http_base, "BADCODE", None));
+    let wrong = rt.block_on(pair(&http, &fake.http_base, "BADCODE", None, None));
     assert_eq!(wrong.unwrap_err(), "The pairing code is invalid or has expired.");
     // A link that reaches another machine is refused before its code is spent.
-    let other = rt.block_on(pair(&http, &fake.http_base, "GOODCODE", Some("env-other")));
+    let other = rt.block_on(pair(&http, &fake.http_base, "GOODCODE", Some("env-other"), None));
     assert!(other.unwrap_err().contains("a different machine"));
     // A pasted pairing link carries both fields.
     let link = format!("{}pair#token=GOODCODE", fake.http_base);
-    assert!(rt.block_on(pair(&http, &link, "", None)).is_ok());
+    assert!(rt.block_on(pair(&http, &link, "", None, None)).is_ok());
 }
 
 #[test]

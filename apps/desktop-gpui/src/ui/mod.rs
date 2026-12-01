@@ -27,6 +27,7 @@ pub mod right_panel;
 pub mod settings;
 pub mod sidebar;
 pub mod snooze_dialog;
+pub mod ssh_prompt;
 pub mod stage;
 pub mod terminal;
 pub mod theme_swatch;
@@ -222,6 +223,7 @@ pub struct Workspace {
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let stores = Stores::get(cx);
+        ssh_prompt::init(window, cx);
         let sidebar = cx.new(|cx| SidebarView::new(window, cx));
         let composer = cx.new(|cx| ComposerView::new(window, cx));
         let chat = cx.new(|cx| ChatView::new(composer.clone(), window, cx));
@@ -1013,6 +1015,7 @@ impl Render for Workspace {
                 ))
             })
             .children(details::overlay::views(cx))
+            .children(ssh_prompt::views(cx))
             .children(settings::theme_editor::views(cx))
             .children(composer::voice::views(cx))
             .children(right_panel::search::views(window, cx))

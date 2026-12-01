@@ -579,13 +579,13 @@ impl SidebarView {
         if !scope.is_empty() {
             input["projectIds"] = json!(scope);
         }
-        // The main environment's search, whose rows join its shell.
-        let client = self.stores.client.on(&self.stores.main_env(cx));
+        let stores = self.stores.clone();
         self.search_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(120))
                 .await;
-            let reply = client.call_with_reply("orchestration.searchThreads", input);
+            // Every connected environment searches its own threads.
+            let reply = cx.update(|cx| stores.search_threads(input, cx));
             let result = reply.recv().await;
             let _ = this.update(cx, |this, cx| {
                 this.searching = false;

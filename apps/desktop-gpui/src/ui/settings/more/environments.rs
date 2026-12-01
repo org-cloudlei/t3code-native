@@ -52,6 +52,12 @@ pub struct EnvironmentsPane {
     pub(super) closed: HashSet<(EnvId, Fold)>,
     pub(super) sessions: HashMap<EnvId, Session>,
     pub(super) load_balancing_open: bool,
+    /// T3 Connect machines being added.
+    pub(super) connecting: HashSet<EnvId>,
+    /// Each link host's `peerLinks.list`.
+    pub(super) peer_links: HashMap<EnvId, super::linked::PeerLinks>,
+    /// The link being forgotten.
+    pub(super) forgetting: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -189,6 +195,11 @@ impl EnvironmentsPane {
             cx.observe(&stores.config, |_, _, cx| cx.notify()),
             cx.observe(&stores.prefs, |_, _, cx| cx.notify()),
         ];
+        // The list asks T3 Connect for the account's machines when it opens.
+        let cloud = &stores.environments.read(cx).cloud;
+        if cloud.signed_in() && !cloud.discovery.listed && !cloud.discovery.refreshing {
+            stores.refresh_relay_discovery(cx);
+        }
         Self {
             map: MapState::new(window, cx),
             stores,
@@ -197,7 +208,52 @@ impl EnvironmentsPane {
             closed: HashSet::new(),
             sessions: HashMap::new(),
             load_balancing_open: false,
+            connecting: HashSet::new(),
+            peer_links: HashMap::new(),
+            forgetting: None,
             _subscriptions: subscriptions,
+        }
+    }
+
+    /// `CloudRemoteEnvironmentRows`: the account's machines not added yet, the listing's
+    /// problem, or the empty state when nothing is saved either.
+    pub(super) fn render_cloud_rows(
+        &self,
+        views: &[EnvironmentView],
+        only: Option<&EnvId>,
+        nothing_saved: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        if !crate::environment::cloud::available() {
+            return if nothing_saved && only.is_none() {
+                vec![self.render_empty(false, cx)]
+            } else {
+                Vec::new()
+            };
+        }
+        let pane = cx.entity().downgrade();
+        let rows = super::connect::cloud_rows(
+            &self.stores,
+            views,
+            only,
+            &self.connecting,
+            move |discovered, cx| {
+                let _ = pane.update(cx, |this, cx| {
+                    this.stores.connect_relay_environment(&discovered.environment, cx);
+                });
+            },
+            cx,
+        );
+        if !rows.is_empty() || only.is_some() || !nothing_saved {
+            return rows;
+        }
+        let discovery = &self.stores.environments.read(cx).cloud.discovery;
+        if discovery.refreshing && discovery.environments.is_empty() {
+            return vec![super::connect::skeleton(cx)];
+        }
+        match super::connect::discovery_problem(&self.stores, cx) {
+            Some(problem) => vec![problem],
+            None => vec![self.render_empty(true, cx)],
         }
     }
 
@@ -734,7 +790,6 @@ impl EnvironmentsPane {
         let theme = cx.theme().clone();
         let extra = crate::theme::extra(cx);
         let routes = view.routes().to_vec();
-        let removable = crate::environment::routes::can_remove_route(&routes);
         let active = view
             .state
             .active_route
@@ -743,7 +798,9 @@ impl EnvironmentsPane {
         let rows = routes.iter().enumerate().map(|(index, route)| {
             let id = route.id().to_owned();
             let label = route_label(route);
-            let address = route.http_base_url().map(str::to_owned);
+            let address = crate::environment::routes::route_address(route);
+            let removable = crate::environment::routes::can_remove_route(&routes, route);
+            let learned = route.is_learned();
             let in_use = active.as_deref() == Some(id.as_str());
             let refused = view.state.refused_routes.contains(&id);
             let env = view.id.clone();
@@ -804,7 +861,11 @@ impl EnvironmentsPane {
                                 .truncate()
                                 .tw_2xs()
                                 .text_color(theme.muted_foreground)
-                                .child(address)
+                                .child(if learned {
+                                    format!("{address} · {}", "found automatically")
+                                } else {
+                                    address
+                                })
                         }))
                         .when(refused && address.is_some(), |d| {
                             d.child(
@@ -957,8 +1018,8 @@ impl EnvironmentsPane {
             .into_any_element()
     }
 
-    /// `EmptyRemoteEnvironments` without T3 Connect.
-    fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// `EmptyRemoteEnvironments`.
+    fn render_empty(&self, cloud: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         v_flex()
             .min_h(px(208.))
@@ -994,7 +1055,11 @@ impl EnvironmentsPane {
                         div()
                             .tw_sm()
                             .text_color(theme.muted_foreground)
-                            .child("Click “Add environment” to pair another environment."),
+                            .child(if cloud {
+                                "Click “Add environment” to pair another environment, or connect one from T3 Connect."
+                            } else {
+                                "Click “Add environment” to pair another environment."
+                            }),
                     ),
             )
             .into_any_element()
@@ -1198,19 +1263,23 @@ impl Render for EnvironmentsPane {
             Shown::List => {
                 let saved: Vec<&EnvironmentView> =
                     views.iter().filter(|v| v.saved.is_some()).collect();
-                if saved.is_empty() {
-                    environments = environments.child(self.render_empty(cx));
-                } else {
-                    for view in saved {
-                        environments = environments.child(self.render_saved_row(view, false, cx));
-                    }
+                let nothing_saved = saved.is_empty();
+                for view in saved {
+                    environments = environments.child(self.render_saved_row(view, false, cx));
                 }
+                environments = environments.children(self.render_cloud_rows(&views, None, nothing_saved, cx));
             }
         }
+        let linked = if shown == Shown::List {
+            self.render_linked(&views, cx)
+        } else {
+            Vec::new()
+        };
         v_flex()
             .gap_8()
             .child(kit::section("This app").child(self.render_local(cx)))
             .child(environments)
+            .children(linked)
             .children(self.render_load_balancing(&views, cx))
     }
 }
@@ -1304,22 +1373,33 @@ impl IntoElement for Row {
     }
 }
 
-/// `RemoveT3ConnectEnvironmentDialog` / the remove confirmation: forgets the environment here.
+/// The remove confirmation: a T3 Connect environment's says what stays on the account
+/// (`RemoveT3ConnectEnvironmentDialog`); any other's offers switching it off instead.
 fn confirm_remove(stores: &Stores, env: &EnvId, label: &str, window: &mut Window, cx: &mut App) {
-    let answer = window.prompt(
-        PromptLevel::Warning,
-        &format!("Remove {label} from this device?"),
-        Some("This device forgets its routes and sign-in. The environment and its threads are not affected."),
-        &["Remove", "Cancel"],
+    let relay = stores
+        .environments
+        .read(cx)
+        .catalog
+        .get(env.as_str())
+        .is_some_and(|saved| saved.relay_managed());
+    if relay && crate::environment::cloud::available() {
+        super::connect::RemoveDialog::open(stores, env, label, window, cx);
+        return;
+    }
+    let (stores, env) = (stores.clone(), env.clone());
+    super::connect::open_confirm(
+        dialog::Confirm {
+            title: format!("Remove {label} from this device?").into(),
+            description: Some(
+                "This forgets its pairing, credentials, and cached threads here. Switch it off instead to keep it saved."
+                    .into(),
+            ),
+            destructive: true,
+            on_confirm: std::rc::Rc::new(move |_, cx| stores.remove_environment(&env, cx)),
+        },
+        window,
         cx,
     );
-    let (stores, env) = (stores.clone(), env.clone());
-    cx.spawn(async move |cx| {
-        if answer.await == Ok(0) {
-            cx.update(|cx| stores.remove_environment(&env, cx));
-        }
-    })
-    .detach();
 }
 
 /// The local environment's `AlertDialog`: turning it off or on restarts the app.
@@ -1522,17 +1602,12 @@ mod tests {
             state,
             environment: None,
             machine: "server",
+            relay_health: None,
         }
     }
 
     fn bearer(id: &str, url: &str) -> SavedRoute {
-        SavedRoute::Bearer {
-            connection_id: id.into(),
-            http_base_url: url.into(),
-            ws_base_url: url.into(),
-            token: "t".into(),
-            tailscale: false,
-        }
+        SavedRoute::bearer(id.into(), url.into(), url.into(), "t".into())
     }
 
     #[test]

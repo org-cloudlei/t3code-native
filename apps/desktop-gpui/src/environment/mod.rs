@@ -2,12 +2,18 @@
 //! them: the bundled local server (the primary) and saved remote ones, each reached over one of
 //! its saved routes and supervised on its own.
 
+pub mod approvals;
 pub mod catalog;
+pub mod cloud;
+pub mod connect;
 pub mod diagnosis;
+pub mod dial;
 pub mod fleet;
 pub mod grouping;
 pub mod pairing;
 pub mod routes;
+pub mod search;
+pub mod ssh;
 pub mod store;
 
 use serde::{Deserialize, Serialize};
@@ -103,7 +109,11 @@ pub enum Reason {
     Configuration,
     Permission,
     Unsupported,
-    /// Native only: the route needs a T3 Connect sign-in this client cannot make.
+    EndpointUnavailable,
+    RelayUnavailable,
+    /// The T3 Connect sign-in is still loading.
+    SessionPending,
+    /// Native only: a T3 Connect route while this device is signed out of T3 Connect.
     SignedOut,
 }
 
@@ -119,9 +129,20 @@ impl Reason {
             Reason::Configuration => "configuration",
             Reason::Permission => "permission",
             Reason::Unsupported => "unsupported",
+            Reason::EndpointUnavailable => "endpoint-unavailable",
+            Reason::RelayUnavailable => "relay-unavailable",
+            Reason::SessionPending => "session-pending",
             Reason::SignedOut => "signed-out",
         }
     }
+}
+
+/// The failure's `via`: which kind of route carried the attempt, when the hop alone does not
+/// say (T3 Code on the host can fail behind the tunnel or on a direct route).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Via {
+    Relay,
+    Direct,
 }
 
 /// `ConnectionTransientError` / `ConnectionBlockedError`: a blocked failure waits for the user
@@ -132,9 +153,14 @@ pub struct Failure {
     pub reason: Reason,
     pub detail: String,
     pub hop: Option<Hop>,
-    pub relay: bool,
+    pub via: Option<Via>,
+    /// `ConnectionFailureCause`: the relay's endpoint failure, or a cause the client named.
+    pub cause: Option<&'static str>,
     pub http_status: Option<u16>,
     pub trace_id: Option<String>,
+    /// The code this device shows while the host decides whether to trust it.
+    pub verification_code: Option<String>,
+    pub server_update_required: bool,
 }
 
 impl Failure {
@@ -144,9 +170,12 @@ impl Failure {
             reason,
             detail: detail.into(),
             hop: None,
-            relay: false,
+            via: None,
+            cause: None,
             http_status: None,
             trace_id: None,
+            verification_code: None,
+            server_update_required: false,
         }
     }
 
@@ -160,6 +189,25 @@ impl Failure {
     pub fn at(mut self, hop: Hop) -> Self {
         self.hop = Some(hop);
         self
+    }
+
+    pub fn via(mut self, via: Via) -> Self {
+        self.via = Some(via);
+        self
+    }
+
+    pub fn because(mut self, cause: &'static str) -> Self {
+        self.cause = Some(cause);
+        self
+    }
+
+    /// `isHostCredentialRefusal`: the host itself answered and refused this device's credential,
+    /// which pairing again fixes.
+    pub fn is_host_credential_refusal(&self) -> bool {
+        self.blocked
+            && self.hop == Some(Hop::Server)
+            && matches!(self.reason, Reason::Authentication | Reason::Permission)
+            && self.cause != Some("clock_skew")
     }
 
     /// `mapRemoteEnvironmentError` for an HTTP answer: the server's tagged error by status.
@@ -312,6 +360,44 @@ pub const APPROVAL_RETRY_MS: u64 = 4_000;
 pub const APPROVAL_FAST_RETRIES: u32 = 150;
 /// `BACKOFF_RESET_AFTER_MS`: a session that stayed up this long resets the ladder.
 pub const BACKOFF_RESET_AFTER_MS: u64 = 30_000;
+
+/// `ORCHESTRATION_PROTOCOL_VERSION`.
+pub const ORCHESTRATION_PROTOCOL_VERSION: u64 = 2;
+
+/// `orchestrationProtocolCompatibilityError`: a server on another wire protocol cannot serve
+/// this client. Servers shipped before negotiation speak the original one.
+pub fn compatibility_failure(descriptor: &serde_json::Value) -> Option<Failure> {
+    let version = descriptor
+        .get("orchestrationProtocolVersion")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(1);
+    let host = descriptor
+        .get("label")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("this host");
+    if version == ORCHESTRATION_PROTOCOL_VERSION {
+        return None;
+    }
+    if version > ORCHESTRATION_PROTOCOL_VERSION {
+        return Some(Failure::blocked(
+            Reason::Unsupported,
+            format!("This client is not supported by this server. Update your app or use a compatible release to connect to {host}."),
+        ));
+    }
+    let capabilities = descriptor.get("capabilities");
+    let self_update = capabilities.and_then(|c| c.get("serverSelfUpdate")).and_then(serde_json::Value::as_str);
+    let desktop_update = capabilities
+        .and_then(|c| c.get("desktopAppUpdate"))
+        .and_then(serde_json::Value::as_bool)
+        == Some(true);
+    let mut failure = Failure::blocked(
+        Reason::Unsupported,
+        format!("This client requires a newer server. Update T3 Code on {host} to connect."),
+    );
+    failure.server_update_required =
+        self_update.is_some_and(|mode| mode != "desktop-managed" || desktop_update);
+    Some(failure)
+}
 
 /// `resolveEnvironmentMachineKind`: the icon the user picked (`settings.environmentIcon`), else
 /// what the platform reports (`environment.platform.machine`), else a server.

@@ -7,40 +7,114 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
 
+/// `DpopConnectionCredential`: a token bound to this device's DPoP key, which the host renews
+/// while the device uses it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DpopCredential {
+    pub access_token: String,
+    pub expires_at_epoch_ms: i64,
+}
+
+/// `DesktopSshEnvironmentTarget`: an SSH host as `ssh -G` resolves it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshTarget {
+    pub alias: String,
+    pub hostname: String,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub port: Option<u16>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum SavedRoute {
     /// `BearerConnectionTarget` with its profile and credential: a direct address paired with a
-    /// pairing code.
+    /// pairing code, or learned from the server's `directEndpoints`.
     #[serde(rename = "bearer", rename_all = "camelCase")]
     Bearer {
         connection_id: String,
         http_base_url: String,
         ws_base_url: String,
+        /// The paired bearer token. Empty on a learned route, which borrows the credential of
+        /// the route it was learned over (`credentialConnectionId`).
+        #[serde(default, skip_serializing_if = "String::is_empty")]
         token: String,
         /// `network: "tailscale"`: found on the server's Tailscale interface.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         tailscale: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        learned: bool,
+        /// `authorization: "t3-connect"`: authorized with a T3 Connect token.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        t3_connect: bool,
+        /// Paired with this device's DPoP key instead of a bearer token.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dpop: Option<DpopCredential>,
     },
     /// `RelayConnectionTarget`: reached through T3 Connect with a cloud sign-in.
     #[serde(rename = "relay")]
     Relay,
+    /// `SshConnectionTarget`: a server this app starts over SSH and reaches through a forward,
+    /// with the token from pairing over SSH that later connects reuse.
+    #[serde(rename = "ssh", rename_all = "camelCase")]
+    Ssh {
+        connection_id: String,
+        target: SshTarget,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        token: String,
+    },
 }
 
 impl SavedRoute {
+    /// A direct route paired with a bearer token.
+    pub fn bearer(connection_id: String, http_base_url: String, ws_base_url: String, token: String) -> Self {
+        SavedRoute::Bearer {
+            connection_id,
+            http_base_url,
+            ws_base_url,
+            token,
+            tailscale: false,
+            learned: false,
+            t3_connect: false,
+            dpop: None,
+        }
+    }
+
     /// `connectionRouteId`.
     pub fn id(&self) -> &str {
         match self {
-            SavedRoute::Bearer { connection_id, .. } => connection_id,
+            SavedRoute::Bearer { connection_id, .. } | SavedRoute::Ssh { connection_id, .. } => {
+                connection_id
+            }
             SavedRoute::Relay => super::pairing::RELAY_ROUTE_ID,
         }
     }
 
+    /// `routeHttpBaseUrl`.
     pub fn http_base_url(&self) -> Option<&str> {
         match self {
             SavedRoute::Bearer { http_base_url, .. } => Some(http_base_url),
-            SavedRoute::Relay => None,
+            SavedRoute::Relay | SavedRoute::Ssh { .. } => None,
         }
+    }
+
+    pub fn is_learned(&self) -> bool {
+        matches!(self, SavedRoute::Bearer { learned: true, .. })
+    }
+
+    /// `isRelayLearnedRoute`.
+    pub fn is_relay_learned(&self) -> bool {
+        matches!(
+            self,
+            SavedRoute::Bearer {
+                learned: true,
+                t3_connect: true,
+                ..
+            }
+        )
     }
 }
 
@@ -63,13 +137,17 @@ pub struct SavedEnvironment {
 }
 
 impl SavedEnvironment {
+    /// `hasRelayRoute`.
     pub fn relay_managed(&self) -> bool {
         self.routes.iter().any(|r| matches!(r, SavedRoute::Relay))
     }
 
-    /// Whether some route can be dialled without a T3 Connect sign-in.
+    /// `hasSavedBearerRoute`: learned routes alone must not make a relay environment
+    /// retryable by hand.
     pub fn has_direct_route(&self) -> bool {
-        self.routes.iter().any(|r| matches!(r, SavedRoute::Bearer { .. }))
+        self.routes
+            .iter()
+            .any(|r| matches!(r, SavedRoute::Bearer { learned: false, .. }))
     }
 }
 
@@ -92,11 +170,38 @@ impl Default for Catalog {
     }
 }
 
-fn path() -> Option<PathBuf> {
+/// Where this client keeps its preferences and credentials.
+pub(crate) fn prefs_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("T3CODE_GPUI_PREFS_DIR") {
-        return Some(PathBuf::from(dir).join("environments.json"));
+        return Some(PathBuf::from(dir));
     }
-    Some(dirs::config_dir()?.join("t3code-gpui").join("environments.json"))
+    Some(dirs::config_dir()?.join("t3code-gpui"))
+}
+
+fn path() -> Option<PathBuf> {
+    Some(prefs_dir()?.join("environments.json"))
+}
+
+/// Writes a credential file whole, readable by this user only, and renames it into place, so a
+/// crash never leaves half a credential file.
+pub(crate) fn write_private(path: &std::path::Path, bytes: &[u8]) {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let temp = path.with_extension("json.tmp");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let written = options
+        .open(&temp)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, bytes));
+    if written.is_ok() {
+        let _ = std::fs::rename(&temp, path);
+    }
 }
 
 impl Catalog {
@@ -109,26 +214,8 @@ impl Catalog {
 
     pub fn save(&self) {
         let Some(path) = path() else { return };
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let Ok(bytes) = serde_json::to_vec_pretty(self) else {
-            return;
-        };
-        // Written whole and renamed, so a crash never leaves half a credential file.
-        let temp = path.with_extension("json.tmp");
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let written = options
-            .open(&temp)
-            .and_then(|mut file| std::io::Write::write_all(&mut file, &bytes));
-        if written.is_ok() {
-            let _ = std::fs::rename(&temp, &path);
+        if let Ok(bytes) = serde_json::to_vec_pretty(self) {
+            write_private(&path, &bytes);
         }
     }
 
@@ -192,17 +279,29 @@ impl Catalog {
         }
     }
 
-    /// `removeRoute`; the last route stays (`canRemoveRoute`).
+    /// `removeRoute`: the route and the learned routes that borrow its credential. A removal
+    /// that would leave no route is refused (`canRemoveRoute`).
     pub fn remove_route(&mut self, environment_id: &str, route_id: &str) -> bool {
         let Some(environment) = self.get_mut(environment_id) else {
             return false;
         };
-        if !super::routes::can_remove_route(&environment.routes) {
+        let next = super::routes::routes_after_removing(&environment.routes, route_id);
+        if next.is_empty() || next.len() == environment.routes.len() {
             return false;
         }
-        let before = environment.routes.len();
-        environment.routes.retain(|r| r.id() != route_id);
-        environment.routes.len() != before
+        environment.routes = next;
+        true
+    }
+
+    /// `learnRoutes`: saves the routes `mergeLearnedRoutes` returned.
+    pub fn set_routes(&mut self, environment_id: &str, routes: Vec<SavedRoute>) -> bool {
+        match self.get_mut(environment_id) {
+            Some(environment) if !routes.is_empty() && environment.routes != routes => {
+                environment.routes = routes;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// `reorderRoutes`: the routes in the given order; unknown ids are ignored.
@@ -236,13 +335,7 @@ mod tests {
     use super::*;
 
     fn bearer(id: &str, url: &str) -> SavedRoute {
-        SavedRoute::Bearer {
-            connection_id: id.into(),
-            http_base_url: url.into(),
-            ws_base_url: url.replace("http", "ws"),
-            token: "secret".into(),
-            tailscale: false,
-        }
+        SavedRoute::bearer(id.into(), url.into(), url.replace("http", "ws"), "secret".into())
     }
 
     fn environment(routes: Vec<SavedRoute>) -> SavedEnvironment {
@@ -283,8 +376,10 @@ mod tests {
 
     #[test]
     fn the_document_round_trips() {
-        let mut catalog = Catalog::default();
-        catalog.local_environment_enabled = false;
+        let mut catalog = Catalog {
+            local_environment_enabled: false,
+            ..Default::default()
+        };
         catalog.register(environment(vec![bearer("a", "http://192.168.1.2/"), SavedRoute::Relay]));
         let json = serde_json::to_value(&catalog).unwrap();
         assert_eq!(json["environments"][0]["routes"][1], serde_json::json!({"kind": "relay"}));

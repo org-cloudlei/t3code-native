@@ -128,6 +128,7 @@ fn route_wire(state: RouteState, cx: &App) -> (Hsla, f32, Option<[f32; 2]>) {
         RouteState::Down => (muted.opacity(0.6), 1., Some([4., 4.])),
         RouteState::Idle => (muted.opacity(0.4), 1., Some([4., 4.])),
         RouteState::Refused => (theme.danger.opacity(0.8), 1., Some([4., 4.])),
+        RouteState::Offered => (muted.opacity(0.5), 1., Some([1., 4.])),
     }
 }
 
@@ -144,7 +145,7 @@ fn dot(phase: Phase, enabled: bool, cx: &App) -> Hsla {
 }
 
 impl EnvironmentsPane {
-    fn inputs(&self, views: &[EnvironmentView]) -> Vec<EnvironmentInput> {
+    fn inputs(&self, views: &[EnvironmentView], cx: &App) -> Vec<EnvironmentInput> {
         views
             .iter()
             .map(|view| EnvironmentInput {
@@ -169,7 +170,40 @@ impl EnvironmentsPane {
                 },
                 active_route: view.state.active_route.clone(),
                 refused: view.state.refused_routes.clone(),
+                offered: false,
             })
+            .chain(self.connect_machines(views, cx).into_iter().map(|(env, label)| EnvironmentInput {
+                env,
+                label,
+                phase: Phase::Available,
+                enabled: true,
+                routes: vec![RouteInput {
+                    id: "offer".into(),
+                    label: "T3 Connect".into(),
+                }],
+                active_route: None,
+                refused: Vec::new(),
+                offered: true,
+            }))
+            .collect()
+    }
+
+    /// The machines on the T3 Connect account this app has not added (`connectOnly`).
+    pub(super) fn connect_machines(&self, views: &[EnvironmentView], cx: &App) -> Vec<(EnvId, String)> {
+        if !crate::environment::cloud::available() {
+            return Vec::new();
+        }
+        let store = self.stores.environments.read(cx);
+        store
+            .cloud
+            .discovery
+            .environments
+            .iter()
+            .map(|d| (d.environment.environment_id.clone(), d.environment.label.clone()))
+            .filter(|(id, _)| {
+                store.primary_id.as_deref() != Some(id.as_str()) && !views.iter().any(|v| v.id.as_str() == id)
+            })
+            .map(|(id, label)| (EnvId::new(&id), label))
             .collect()
     }
 
@@ -194,7 +228,7 @@ impl EnvironmentsPane {
             return;
         };
         let width = self.map.width.get();
-        let inputs = self.inputs(&views);
+        let inputs = self.inputs(&views, cx);
         let layout = fleet::layout("This device", &inputs, Some(width));
         let height = fleet::canvas_height(&layout, width);
         if let Some((_, rect)) = layout.cards.iter().find(|(env, _)| *env == first) {
@@ -280,7 +314,7 @@ impl EnvironmentsPane {
             )
             .child(h_flex().ml_auto().gap_2().child(render_help(cx)));
         let width = self.map.width.get().max(1.);
-        let inputs = self.inputs(views);
+        let inputs = self.inputs(views, cx);
         let layout = fleet::layout("This device", &inputs, (width > 1.).then_some(width));
         let height = fleet::canvas_height(&layout, width);
         let view = self.current_view(&layout, width, height);
@@ -494,6 +528,7 @@ impl EnvironmentsPane {
                 (true, RouteState::Trying) => (extra.warning.opacity(0.6), FontWeight::NORMAL, theme.muted_foreground, false),
                 (true, RouteState::Down | RouteState::Idle) => (theme.border, FontWeight::NORMAL, theme.muted_foreground, true),
                 (true, RouteState::Refused) => (theme.danger.opacity(0.6), FontWeight::NORMAL, theme.danger, true),
+                (true, RouteState::Offered) => (theme.border, FontWeight::NORMAL, theme.muted_foreground, true),
             };
             children.push(
                 rect_style(p.x, p.y, p.width, p.height)
@@ -574,8 +609,84 @@ impl EnvironmentsPane {
             .into_any_element(),
         );
         // The environments' cards.
+        let connect_machines = self.connect_machines(views, cx);
         for (env, rect) in &layout.cards {
             let Some(view) = views.iter().find(|v| &v.id == env) else {
+                // A machine on the T3 Connect account, not added to this app.
+                let Some((_, label)) = connect_machines.iter().find(|(id, _)| id == env) else {
+                    continue;
+                };
+                let availability = self
+                    .stores
+                    .environments
+                    .read(cx)
+                    .cloud
+                    .discovery
+                    .get(env.as_str())
+                    .map(|d| d.availability)
+                    .unwrap_or(crate::environment::cloud::Availability::Checking);
+                let picked = self.map.picked == Some(Picked::Environment(env.clone()));
+                let hover_border = theme.foreground.opacity(0.55);
+                let env_id = env.clone();
+                children.push(
+                    ring(
+                        rect_style(rect.x, rect.y, rect.width, rect.height)
+                            .id(SharedString::from(format!("map-connect-{env}")))
+                            .flex()
+                            .items_center()
+                            .gap(px(8. * s))
+                            .rounded(px(8. * s))
+                            .border(px(s))
+                            .border_dashed()
+                            .border_color(theme.foreground.opacity(0.3))
+                            .bg(extra.card.opacity(0.6))
+                            .px(px(10. * s))
+                            .cursor_pointer()
+                            .hover(move |st| st.border_color(hover_border))
+                            .when(node_dimmed(Some(env)), |d| d.opacity(0.4))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let picked = Picked::Environment(env_id.clone());
+                                this.map.picked = if this.map.picked.as_ref() == Some(&picked) {
+                                    None
+                                } else {
+                                    Some(picked)
+                                };
+                                cx.notify();
+                            }))
+                            .child(
+                                lucide(Lucide::Cloud)
+                                    .size(px(16. * s))
+                                    .flex_none()
+                                    .text_color(theme.muted_foreground),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .tw(12. * s, 16. * s)
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.foreground)
+                                            .child(label.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .tw(11. * s, 16. * s)
+                                            .text_color(theme.muted_foreground)
+                                            .child(format!(
+                                                "Not added · {}",
+                                                super::connect::availability_text(availability)
+                                            )),
+                                    ),
+                            ),
+                        picked,
+                        px(8. * s),
+                    )
+                    .into_any_element(),
+                );
                 continue;
             };
             let offers = offers_links(&self.stores.config_for(env, cx).read(cx).config);
@@ -739,7 +850,7 @@ impl EnvironmentsPane {
                 let dy = f32::from(event.delta.pixel_delta(window.line_height()).y);
                 let width = this.map.width.get();
                 let views = this.stores.environment_views(cx);
-                let layout = fleet::layout("This device", &this.inputs(&views), Some(width));
+                let layout = fleet::layout("This device", &this.inputs(&views, cx), Some(width));
                 let height = fleet::canvas_height(&layout, width);
                 let fit = fleet::fit(&layout, width, height);
                 let current = this.map.held.unwrap_or(fit);
@@ -871,7 +982,10 @@ impl EnvironmentsPane {
             }
             Some(Picked::Environment(env)) => {
                 let Some(view) = views.iter().find(|v| &v.id == env) else {
-                    return div().into_any_element();
+                    // `renderConnectMachine`: the machine's row with its Add button.
+                    return v_flex()
+                        .children(self.render_cloud_rows(views, Some(env), false, cx))
+                        .into_any_element();
                 };
                 let row = if view.saved.is_some() {
                     self.render_saved_row(view, true, cx)

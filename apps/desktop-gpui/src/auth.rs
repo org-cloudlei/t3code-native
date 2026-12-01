@@ -109,7 +109,7 @@ pub fn client_os() -> &'static str {
 }
 
 /// `clientPresentationMetadata`'s desktop label, stored on the server with each session.
-const CLIENT_LABEL: &str = "T3 Code Desktop";
+pub const CLIENT_LABEL: &str = "T3 Code Desktop";
 
 /// `DEFAULT_REMOTE_REQUEST_TIMEOUT_MS`.
 pub const REMOTE_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -240,6 +240,11 @@ pub async fn websocket_ticket(
 /// The RPC socket URL with its ticket, this client's presentation and how it got there
 /// (`resolveRemoteWebSocketConnectionUrl`).
 pub fn socket_url_via(base_ws: &str, ticket: &str, method: &str) -> String {
+    socket_url_with(base_ws, ticket, method, &[])
+}
+
+/// `socket_url_via` with more parameters, such as a DPoP upgrade proof.
+pub fn socket_url_with(base_ws: &str, ticket: &str, method: &str, extra: &[(&str, &str)]) -> String {
     let params = [
         ("wsTicket", ticket),
         ("clientSurface", "desktop"),
@@ -256,6 +261,7 @@ pub fn socket_url_via(base_ws: &str, ticket: &str, method: &str) -> String {
     ];
     let query: Vec<String> = params
         .iter()
+        .chain(extra)
         .map(|(k, v)| format!("{k}={}", encode_component(v)))
         .collect();
     format!("{}?{}", rpc_socket_base(base_ws), query.join("&"))

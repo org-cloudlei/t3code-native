@@ -20,6 +20,8 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::time::Duration;
 
+mod connect_devices;
+
 pub(super) const STREAM_KEY: &str = "settings:auth-access";
 pub(super) const STREAM_TAG: &str = "subscribeAuthAccess";
 
@@ -286,6 +288,8 @@ pub(super) struct AccessState {
     pub clients_open: bool,
     pub permissions_open: bool,
     pub icon_menu: bool,
+    /// The T3 Connect device or request being approved, denied or revoked.
+    pub connect_busy: Option<String>,
     /// Re-renders every second while a link counts down (`useNowSecond`).
     tick: Option<Task<()>>,
 }
@@ -824,6 +828,7 @@ impl SettingsView {
                 cx,
             ));
         }
+        sections.extend(self.render_connect_devices(cx));
         self.ensure_tick(counting, cx);
         sections
     }
@@ -1085,7 +1090,24 @@ impl SettingsView {
                     cx,
                 )
                 .when(others_enabled, |b| {
-                    b.on_click(cx.listener(|this, _, _, cx| this.revoke_others(cx)))
+                    b.on_click(cx.listener(|this, _, window, cx| {
+                        let sessions = this.panes.access.client_sessions();
+                        let revokes_devices = this.connect_devices().is_some_and(|d| !d.is_empty())
+                            || sessions.iter().any(|session| {
+                                session.get("current") != Some(&json!(true))
+                                    && str_of(session, "subject") == Some(connect_devices::CLOUD_CONNECT_SUBJECT)
+                            });
+                        if revokes_devices {
+                            this.request_connect_revoke(
+                                "Revoke all other clients?".into(),
+                                connect_devices::Revoke::Others,
+                                window,
+                                cx,
+                            );
+                        } else {
+                            this.revoke_others(cx);
+                        }
+                    }))
                 }),
             )
             .child(
@@ -1406,8 +1428,19 @@ impl SettingsView {
                         cx,
                     )
                     .when(enabled, |b| {
-                        b.on_click(cx.listener(move |this, _, _, cx| {
-                            this.revoke_client(revoke_id.clone(), cx)
+                        let connect_session = str_of(session, "subject") == Some(connect_devices::CLOUD_CONNECT_SUBJECT);
+                        let name = crate::environment::approvals::device_name(session);
+                        b.on_click(cx.listener(move |this, _, window, cx| {
+                            if connect_session {
+                                this.request_connect_revoke(
+                                    format!("Revoke {name}?"),
+                                    connect_devices::Revoke::Client(revoke_id.clone()),
+                                    window,
+                                    cx,
+                                );
+                            } else {
+                                this.revoke_client(revoke_id.clone(), cx)
+                            }
                         }))
                     }),
                 )

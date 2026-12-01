@@ -124,6 +124,15 @@ impl Toast {
         self.timeout(Duration::ZERO)
     }
 
+    pub fn secondary_action(
+        mut self,
+        label: impl Into<SharedString>,
+        run: impl Fn(ToastId, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.extra_actions.push((label.into(), Some(Rc::new(run))));
+        self
+    }
+
     #[allow(dead_code)]
     pub fn dismiss_after_visible(mut self, after: Duration) -> Self {
         self.dismiss_after_visible = Some(after);

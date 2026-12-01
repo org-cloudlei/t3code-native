@@ -720,7 +720,7 @@ impl ToastStack {
                         })
                 }))
                 .children(toast.extra_actions.iter().enumerate().map(|(index, (label, run))| {
-                    let hover = theme.accent;
+                    let hover = theme.accent.opacity(0.5);
                     div()
                         .id(SharedString::from(format!("toast-extra-{id}-{index}")))
                         .flex_none()
@@ -733,6 +733,7 @@ impl ToastStack {
                         .border_1()
                         .border_color(theme.input)
                         .bg(theme.popover)
+                        .text_color(theme.foreground)
                         .tw_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .whitespace_nowrap()

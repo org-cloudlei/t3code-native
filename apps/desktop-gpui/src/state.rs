@@ -725,6 +725,7 @@ impl Stores {
         for environment in &saved {
             stores.client.connect(environment);
         }
+        stores.watch_connect(cx);
         let pump = stores.clone();
         cx.spawn(async move |cx| {
             while let Ok((env, event)) = pump.client.events.recv().await {
@@ -779,7 +780,11 @@ impl Stores {
                 });
                 self.record_visit(false, cx);
             }
-            Event::State(_) | Event::Descriptor(_) => {}
+            Event::State(_)
+            | Event::Descriptor(_)
+            | Event::DirectEndpoints { .. }
+            | Event::RouteCredential { .. }
+            | Event::SshCredential { .. } => {}
             Event::Thread { thread_id, item } => self.thread.update(cx, |store, cx| {
                 if store.thread_id.as_deref() == Some(thread_id.as_str()) {
                     store.apply(item);

@@ -8530,6 +8530,7 @@ dependencies = [
  "raw-window-handle",
  "reqwest",
  "resvg 0.46.0",
+ "ring",
  "rodio",
  "roxmltree 0.21.2",
  "rquickjs",

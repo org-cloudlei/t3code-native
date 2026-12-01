@@ -57,6 +57,52 @@ fn main() {
     }
     code.push_str("];\n");
     write_fresh(out.join("i18n.rs"), code);
+
+    // SSH environments run `packages/ssh`'s remote shell and Node scripts, taken from their
+    // source as written so the two clients launch remote servers the same way.
+    // Through `../desktop`, as above, so a copy of the crate beside linked app folders builds.
+    let tunnel = root.join("../desktop/../../packages/ssh/src/tunnel.ts");
+    println!("cargo:rerun-if-changed={}", tunnel.display());
+    let source = fs::read_to_string(&tunnel).expect("packages/ssh/src/tunnel.ts");
+    let mut code = String::new();
+    for name in [
+        "REMOTE_PICK_PORT_SCRIPT",
+        "REMOTE_WAIT_READY_SCRIPT",
+        "REMOTE_NODE_ENV_SCRIPT",
+        "REMOTE_RUNNER_SCRIPT",
+        "REMOTE_MANAGED_SERVER_RUNNING_SCRIPT",
+        "REMOTE_ENSURE_T3_HOME_SCRIPT",
+        "REMOTE_LAUNCH_SCRIPT",
+        "REMOTE_PAIRING_SCRIPT",
+        "REMOTE_STOP_SCRIPT",
+    ] {
+        let script = template_literal(&source, name).unwrap_or_else(|| panic!("{name} in tunnel.ts"));
+        writeln!(code, "pub const {name}: &str = {script:?};").unwrap();
+    }
+    write_fresh(out.join("ssh_scripts.rs"), code);
+}
+
+/// The text of `const NAME = `...``: a template literal without interpolations, with its
+/// escapes undone.
+fn template_literal(source: &str, name: &str) -> Option<String> {
+    let start = source.find(&format!("const {name} = `"))? + name.len() + 10;
+    let mut out = String::new();
+    let mut chars = source[start..].chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '`' => return Some(out),
+            '\\' => match chars.next()? {
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                'r' => out.push('\r'),
+                '\n' => {}
+                other => out.push(other),
+            },
+            '$' if chars.peek() == Some(&'{') => panic!("{name} interpolates; it cannot be copied"),
+            other => out.push(other),
+        }
+    }
+    None
 }
 
 /// Replaces the file rather than writing through it: a `target/` copied with hard links would
