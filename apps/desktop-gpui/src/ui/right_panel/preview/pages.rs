@@ -3,7 +3,9 @@
 //! stylesheet lays them out: 15px text at 1.65, one card 860px wide at most. Parsing happens off
 //! the UI thread; a page draws its top-level blocks in a virtualized list.
 
+use crate::i18n::t_jsx;
 use super::{action, toolbar};
+use crate::i18n::t_with;
 use crate::theme;
 use crate::ui::widgets::Typography;
 use gpui_kit::assets::IconName as Lucide;
@@ -797,25 +799,33 @@ pub fn output(document: &Document, look: &Look) -> AnyElement {
 
 /// A document's pages: the reading size bar, then the card with the body's blocks, which draw
 /// only while in view.
+/// What the reading bar says about the document, built while rendering.
+pub type Details = Box<dyn Fn() -> String>;
+
 pub struct PagesView {
     document: Arc<Document>,
-    details: SharedString,
+    details: Details,
     zoom: f32,
     list: ListState,
 }
 
 impl PagesView {
-    pub fn new(document: Arc<Document>, details: impl Into<SharedString>) -> Self {
+    pub fn new(document: Arc<Document>, details: Details) -> Self {
         let count = document.blocks.len();
         Self {
             document,
-            details: details.into(),
+            details,
             zoom: 1.,
             list: ListState::new(count, ListAlignment::Top, px(1000.)),
         }
     }
 
     /// Another page in the same frame, at the same reading size.
+    pub fn set_details(&mut self, details: Details, cx: &mut Context<Self>) {
+        self.details = details;
+        cx.notify();
+    }
+
     pub fn set_document(&mut self, document: Arc<Document>, cx: &mut Context<Self>) {
         self.list.reset(document.blocks.len());
         self.document = document;
@@ -839,7 +849,7 @@ impl Render for PagesView {
                     .flex_1()
                     .min_w_0()
                     .text_color(cx.theme().muted_foreground)
-                    .child(self.details.clone()),
+                    .child((self.details)()),
             )
             .child(
                 action("pages-smaller", Lucide::Minus, "Decrease reading size", None, zoom > 0.5, cx)
@@ -951,17 +961,18 @@ pub struct DocumentPagesView {
 impl DocumentPagesView {
     /// `details` follows the page count, as `documentDetails` with the file's size.
     pub fn new(pages: Vec<Arc<Document>>, slides: bool, size: Option<u64>, cx: &mut Context<Self>) -> Self {
-        let count = pages.len();
-        let noun = match (slides, count == 1) {
-            (true, true) => "slide",
-            (true, false) => "slides",
-            (false, true) => "page",
-            (false, false) => "pages",
-        };
-        let size = size.map_or(String::new(), |bytes| {
-            format!(" · {}", crate::model::file_preview::format_size(bytes))
+        let count = pages.len().to_string();
+        let details: Details = Box::new(move || {
+            let source = if slides {
+                "{count, plural, one {{count} slide} other {{count} slides}}"
+            } else {
+                "{count, plural, one {{count} page} other {{count} pages}}"
+            };
+            let size = size.map_or(String::new(), |bytes| {
+                format!(" · {}", crate::model::file_preview::format_size(bytes))
+            });
+            format!("{}{size}", t_with(source, &[("count", &count)]))
         });
-        let details = format!("{count} {noun}{size}");
         let first = pages.first().cloned().unwrap_or_default();
         let view = cx.new(|_| PagesView::new(first, details));
         Self {
@@ -986,10 +997,12 @@ impl Render for DocumentPagesView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.pages.len();
         let page = self.page;
+        let args = [("page", (page + 1).to_string()), ("count", count.to_string())];
+        let args = args.each_ref().map(|(name, value)| (*name, value.as_str()));
         let (previous, next, label) = if self.slides {
-            ("Previous slide", "Next slide", format!("Slide {} of {count}", page + 1))
+            ("Previous slide", "Next slide", t_with("Slide {page} of {count}", &args))
         } else {
-            ("Previous page", "Next page", format!("Page {} of {count}", page + 1))
+            ("Previous page", "Next page", t_with("Page {page} of {count}", &args))
         };
         v_flex()
             .flex_1()
@@ -1021,7 +1034,7 @@ impl Render for DocumentPagesView {
                 )
             })
             .child(super::notice(
-                "Text and images. Layout and embedded objects may differ from the original.",
+                t_jsx("Text and images. Layout and embedded objects may differ from the original."),
                 cx,
             ))
             .child(self.view.clone())

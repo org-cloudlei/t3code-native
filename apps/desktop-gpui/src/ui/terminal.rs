@@ -6,6 +6,8 @@
 pub(crate) mod grid;
 
 use super::widgets::{Typography, lucide, tip};
+use crate::i18n::t_jsx;
+use crate::i18n::{t, t_ctx, t_with};
 use crate::model::terminal::{self as model, DrawerState, Split, TerminalSession};
 use crate::state::{Route, Stores, TERMINAL_METADATA_KEY, TerminalStore};
 use gpui_kit::assets::IconName as Lucide;
@@ -1177,10 +1179,11 @@ impl TerminalView {
             let view = view.clone();
             let id = id.clone();
             alert
-                .title(format!("Close terminal \"{label}\"?"))
-                .description("This stops the running process and clears its history.")
+                .title(t_with("Close terminal \"{label}\"?", &[("label", &label)]))
+                .description(t("This stops the running process and clears its history."))
                 .show_cancel(true)
-                .ok_text("Confirm")
+                .cancel_text(t_jsx("Cancel"))
+                .ok_text(t_jsx("Confirm"))
                 .ok_variant(ButtonVariant::Danger)
                 .on_ok(move |_, _, cx| {
                     let _ = view.update(cx, |this, cx| this.close_terminal(&id, cx));
@@ -1910,7 +1913,7 @@ impl TerminalView {
                          _: &mut Window,
                          _: &mut Context<gpui_kit::component::menu::PopupMenu>| {
             let item =
-                |label: &'static str,
+                |label: String,
                  run: fn(&mut TerminalView, &str, &mut Context<TerminalView>)| {
                     let view = menu_view.clone();
                     let id = menu_id.clone();
@@ -1925,14 +1928,14 @@ impl TerminalView {
                 };
             menu.min_w(px(180.))
                 .item(
-                    item("Copy", |this, id, cx| {
+                    item(t("Copy"), |this, id, cx| {
                         this.copy(id, cx);
                     })
                     .disabled(!has_selection),
                 )
-                .item(item("Paste", TerminalView::paste))
-                .item(item("Select all", TerminalView::select_all))
-                .item(item("Jump to latest", |this, id, cx| {
+                .item(item(t("Paste"), TerminalView::paste))
+                .item(item(t_ctx("Select all", "select all terminal text"), TerminalView::select_all))
+                .item(item(t("Jump to latest"), |this, id, cx| {
                     this.scroll_to(id, 0, cx)
                 }))
         };
@@ -1993,12 +1996,24 @@ impl TerminalView {
         let theme = cx.theme().clone();
         let limit = drawer.split_limit_reached();
         let max = model::MAX_TERMINALS_PER_GROUP;
-        let split_label = |what: &str, command: &str| {
-            if limit {
-                format!("Split Terminal {what} (max {max} per group)")
-            } else {
-                super::keys::with_shortcut(&format!("Split Terminal {what}"), shortcut(command, cx))
-            }
+        let max = max.to_string();
+        let labelled = |plain: &str, with_shortcut: &str, command: &str| match shortcut(command, cx) {
+            Some(shortcut) => t_with(with_shortcut, &[("shortcut", &shortcut)]),
+            None => t(plain),
+        };
+        let split_label = |horizontal: bool| match (limit, horizontal) {
+            (true, true) => t_with("Split Terminal Horizontally (max {max} per group)", &[("max", &max)]),
+            (true, false) => t_with("Split Terminal Vertically (max {max} per group)", &[("max", &max)]),
+            (false, true) => labelled(
+                "Split Terminal Horizontally",
+                "Split Terminal Horizontally ({shortcut})",
+                "terminal.split",
+            ),
+            (false, false) => labelled(
+                "Split Terminal Vertically",
+                "Split Terminal Vertically ({shortcut})",
+                "terminal.splitVertical",
+            ),
         };
         let active = drawer.active_terminal_id.clone();
         type Handler = Box<dyn Fn(&mut TerminalView, &mut Window, &mut Context<TerminalView>)>;
@@ -2006,28 +2021,28 @@ impl TerminalView {
             (
                 "terminal-split",
                 lucide(Lucide::SquareSplitHorizontal),
-                split_label("Horizontally", "terminal.split"),
+                split_label(true),
                 limit,
                 Box::new(|this, _, cx| this.launch_terminal(Some(Split::Horizontal), cx)),
             ),
             (
                 "terminal-split-vertical",
                 lucide(Lucide::SquareSplitVertical),
-                split_label("Vertically", "terminal.splitVertical"),
+                split_label(false),
                 limit,
                 Box::new(|this, _, cx| this.launch_terminal(Some(Split::Vertical), cx)),
             ),
             (
                 "terminal-new",
                 lucide(Lucide::Plus),
-                super::keys::with_shortcut("New Terminal", shortcut("terminal.new", cx)),
+                labelled("New Terminal", "New Terminal ({shortcut})", "terminal.new"),
                 false,
                 Box::new(|this, _, cx| this.launch_terminal(None, cx)),
             ),
             (
                 "terminal-close",
                 Icon::empty().path("icons/trash-2.svg"),
-                super::keys::with_shortcut("Close Terminal", shortcut("terminal.close", cx)),
+                labelled("Close Terminal", "Close Terminal ({shortcut})", "terminal.close"),
                 false,
                 Box::new(move |this, window, cx| this.confirm_close(&active, window, cx)),
             ),
@@ -2094,9 +2109,12 @@ impl TerminalView {
                 };
                 let count = group.terminal_ids.len();
                 let (label, icon) = match (count > 1, group.vertical) {
-                    (false, _) => ("Single", Lucide::Square),
-                    (true, true) => ("Stacked", Lucide::SquareSplitVertical),
-                    (true, false) => ("Side by side", Lucide::SquareSplitHorizontal),
+                    (false, _) => (t_ctx("Single", "terminal group with one terminal"), Lucide::Square),
+                    (true, true) => (t_ctx("Stacked", "terminals split vertically"), Lucide::SquareSplitVertical),
+                    (true, false) => (
+                        t_ctx("Side by side", "terminals split horizontally"),
+                        Lucide::SquareSplitHorizontal,
+                    ),
                 };
                 let header = h_flex()
                     .id(SharedString::from(format!("terminal-group-{}", group.id)))
@@ -2176,8 +2194,8 @@ impl TerminalView {
         let theme = cx.theme().clone();
         let label = self.label(terminal_id, cx);
         let close_label = match shortcut("terminal.close", cx).filter(|_| active) {
-            Some(shortcut) => format!("Close {label} ({shortcut})"),
-            None => format!("Close {label}"),
+            Some(shortcut) => t_with("Close {terminal} ({shortcut})", &[("terminal", &label), ("shortcut", &shortcut)]),
+            None => t_with("Close {terminal}", &[("terminal", &label)]),
         };
         let group: SharedString = format!("terminal-tab-{terminal_id}").into();
         let close_id = terminal_id.to_owned();

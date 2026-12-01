@@ -28,6 +28,13 @@ fn formats_icu_arguments() {
     let kind = "{kind, select, pr {Pull request} mr {Merge request} other {Change}}";
     assert_eq!(format_icu(kind, &[("kind", "mr")], "en"), "Merge request");
     assert_eq!(format_icu(kind, &[("kind", "x")], "en"), "Change");
+    // Counts a call site already wrote in the locale's format select like the raw number.
+    let rows = "{count, plural, one {# строка} few {# строки} many {# строк} other {# строки}}";
+    assert_eq!(format_icu(rows, &[("count", "1\u{a0}234")], "ru"), "1\u{a0}234 строки");
+    assert_eq!(format_icu(rows, &[("count", "1231")], "ru"), "1\u{a0}231 строка");
+    let total = "{count, plural, one {{count} file} other {{count} files}}";
+    assert_eq!(format_icu(total, &[("count", "12345")], "de"), "12.345 files");
+    assert_eq!(format_icu(total, &[("count", "12.345")], "de"), "12.345 files");
     let tries = "{count, selectordinal, one {{count}st try} two {{count}nd try} few {{count}rd try} other {{count}th try}}";
     assert_eq!(format_icu(tries, &[("count", "22")], "en"), "22nd try");
     assert_eq!(format_icu(tries, &[("count", "13")], "en"), "13th try");

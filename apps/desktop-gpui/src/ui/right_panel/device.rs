@@ -3,7 +3,9 @@
 //! An opened device's screen is a video stream this client doesn't decode; its tab says so in
 //! `DeviceLoadingView`'s failed state.
 
+use crate::i18n::t_jsx;
 use super::{MenuState, icon_xs};
+use crate::i18n::{t, t_ctx, t_text};
 use crate::model::device::{self as model, Device, State};
 use crate::model::right_panel::{DeviceTarget, Surface};
 use crate::state::Stores;
@@ -428,7 +430,7 @@ fn setup_dialog(store: &Entity<DeviceStore>, cx: &mut App) -> AnyElement {
                         } else {
                             theme.muted_foreground
                         })
-                        .child(*label),
+                        .child(t(label)),
                 )
                 .into_any_element()
         })
@@ -467,14 +469,14 @@ fn setup_dialog(store: &Entity<DeviceStore>, cx: &mut App) -> AnyElement {
         } else {
             "Device hub is ready."
         };
-        status_line(text.into(), hub_pending)
+        status_line(t(text), hub_pending)
     });
     let switch_row = |text: &'static str, checked: bool, enabled: bool, label: &'static str, on: Toggle| {
         h_flex()
             .items_start()
             .justify_between()
             .gap_4()
-            .child(div().flex_1().min_w_0().text_color(theme.muted_foreground).child(text))
+            .child(div().flex_1().min_w_0().text_color(theme.muted_foreground).child(t(text)))
             .child(
                 switch(label, checked, enabled, move |checked, _, cx| on(checked, cx), cx),
             )
@@ -491,12 +493,11 @@ fn setup_dialog(store: &Entity<DeviceStore>, cx: &mut App) -> AnyElement {
         }
         let failed = status.status == "failed";
         let detail = status.detail.clone().unwrap_or_else(|| {
-            match status.status.as_str() {
+            t(match status.status.as_str() {
                 "failed" => "Device support could not start.",
                 "installing" => "Installing device tools…",
                 _ => "Starting device tools…",
-            }
-            .into()
+            })
         });
         panel.push(
             v_flex()
@@ -510,9 +511,9 @@ fn setup_dialog(store: &Entity<DeviceStore>, cx: &mut App) -> AnyElement {
                 .child(div().font_weight(FontWeight::MEDIUM).child(host.label.clone()))
                 .child(div().text_color(theme.muted_foreground).child(detail))
                 .when(failed, |d| {
-                    d.child(div().mt_1().text_color(theme.muted_foreground).child(
+                    d.child(div().mt_1().text_color(theme.muted_foreground).child(t_jsx(
                         "Check the host connection and network access, then retry. Your device settings are saved.",
-                    ))
+                    )))
                 })
                 .into_any_element(),
         );
@@ -523,7 +524,7 @@ fn setup_dialog(store: &Entity<DeviceStore>, cx: &mut App) -> AnyElement {
             v_flex()
                 .gap_3()
                 .tw_sm()
-                .child(div().font_weight(FontWeight::MEDIUM).child("Enable the device hub"))
+                .child(div().font_weight(FontWeight::MEDIUM).child(t_jsx("Enable the device hub")))
                 .child(switch_row(
                     "Enable this environment to open simulators and emulators, whether they run here or on a remote device host.",
                     enabled,
@@ -578,21 +579,21 @@ fn setup_dialog(store: &Entity<DeviceStore>, cx: &mut App) -> AnyElement {
                 .gap_3()
                 .tw_sm()
                 .when(step == 0, |d| d.mt_4())
-                .child(div().font_weight(FontWeight::MEDIUM).child("Check simulator support"))
+                .child(div().font_weight(FontWeight::MEDIUM).child(t_jsx("Check simulator support")))
                 .child(platform("iOS", "ios"))
                 .child(platform("Android", "android"))
                 .children(state.diagnostics().into_iter().map(|(label, detail, _)| {
-                    div().tw_xs().text_color(theme.muted_foreground).child(format!("{label}: {detail}"))
+                    div().tw_xs().text_color(theme.muted_foreground).child(t_text("{1}: {2}", &[&label, &detail], None))
                 }))
-                .child(div().tw_xs().text_color(theme.muted_foreground).child(
+                .child(div().tw_xs().text_color(theme.muted_foreground).child(t_jsx(
                     "You can use either platform. Fixing a missing platform does not block the other one.",
-                ))
+                )))
                 .child(
                     div().child(
                         dialog::button(
                             "device-setup-check",
                             checking.then_some(Lucide::LoaderCircle),
-                            if checking { "Checking…" } else { "Check again" },
+                            if checking { t("Checking…") } else { t("Check again") },
                             Variant::Outline,
                             cx,
                         )
@@ -613,19 +614,18 @@ fn setup_dialog(store: &Entity<DeviceStore>, cx: &mut App) -> AnyElement {
         let agent_pending = pending == Some("agent");
         let agent_status = if agent_pending {
             Some(status_line(
-                match state.host_status.as_str() {
+                t(match state.host_status.as_str() {
                     "installing" => "Installing agent tools…",
                     "starting" => "Starting agent tools…",
                     _ => "Updating agent access…",
-                }
-                .into(),
+                }),
                 true,
             ))
         } else if state.agent_access_enabled
             && ready
             && state.hosts.iter().any(|h| h.agent_device_installed)
         {
-            Some(status_line("Agent tools are ready.".into(), false))
+            Some(status_line(t_jsx("Agent tools are ready."), false))
         } else {
             None
         };
@@ -634,7 +634,7 @@ fn setup_dialog(store: &Entity<DeviceStore>, cx: &mut App) -> AnyElement {
             v_flex()
                 .gap_3()
                 .tw_sm()
-                .child(div().font_weight(FontWeight::MEDIUM).child("Allow agent control"))
+                .child(div().font_weight(FontWeight::MEDIUM).child(t_jsx("Allow agent control")))
                 .child(switch_row(
                     "Allow new agent sessions in this environment to start and control local and remote devices, with required tools set up automatically.",
                     state.agent_access_enabled,
@@ -647,9 +647,9 @@ fn setup_dialog(store: &Entity<DeviceStore>, cx: &mut App) -> AnyElement {
                     }),
                 ))
                 .children(agent_status)
-                .child(div().tw_xs().text_color(theme.muted_foreground).child(
+                .child(div().tw_xs().text_color(theme.muted_foreground).child(t_jsx(
                     "Leave this off to keep manual device controls without giving agents access.",
-                ))
+                )))
                 .into_any_element(),
         );
     }
@@ -666,25 +666,25 @@ fn setup_dialog(store: &Entity<DeviceStore>, cx: &mut App) -> AnyElement {
         );
     }
 
-    let footer_button = |id: &'static str, label: &'static str, variant: Variant, enabled: bool| {
+    let footer_button = |id: &'static str, label: String, variant: Variant, enabled: bool| {
         dialog::button(id, None, label, variant, cx).when(!enabled, |b| b.opacity(0.64).cursor_default())
     };
     let back = if step == 0 {
-        footer_button("device-setup-cancel", "Cancel", Variant::Outline, true).on_click(close.clone())
+        footer_button("device-setup-cancel", t_jsx("Cancel"), Variant::Outline, true).on_click(close.clone())
     } else {
-        footer_button("device-setup-back", "Back", Variant::Outline, !blocked)
+        footer_button("device-setup-back", t_jsx("Back"), Variant::Outline, !blocked)
             .when(!blocked, |b| b.on_click(set_step(step - 1)))
     };
     let forward = if step < 2 {
         let enabled = ready && pending.is_none();
-        footer_button("device-setup-continue", "Continue", Variant::Primary, enabled)
+        footer_button("device-setup-continue", t_jsx("Continue"), Variant::Primary, enabled)
             .when(enabled, |b| b.on_click(set_step(step + 1)))
     } else {
         let enabled = ready && pending.is_none();
         let done = configure("complete", json!({"onboardingCompleted": true}));
         footer_button(
             "device-setup-done",
-            if pending == Some("complete") { "Saving…" } else { "Done" },
+            if pending == Some("complete") { t("Saving…") } else { t("Done") },
             Variant::Primary,
             enabled,
         )
@@ -713,11 +713,11 @@ fn setup_dialog(store: &Entity<DeviceStore>, cx: &mut App) -> AnyElement {
                             div()
                                 .tw(20., 27.5)
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child("Set up devices"),
+                                .child(t("Set up devices")),
                         )
-                        .child(div().tw_sm().text_color(theme.muted_foreground).child(
+                        .child(div().tw_sm().text_color(theme.muted_foreground).child(t(
                             "Review what runs on this environment before using simulators and emulators.",
-                        ))
+                        )))
                         .child(stepper),
                 )
                 .child(
@@ -883,7 +883,7 @@ impl DeviceView {
             .child(div().min_w_0().flex_1().child(text))
             .child(
                 icon_xs("device-error-dismiss", Lucide::X, false, false, cx)
-                    .tooltip(tip("Dismiss device error"))
+                    .tooltip(tip(t("Dismiss device error")))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.store.update(cx, |store, cx| {
                             store.error = None;
@@ -913,9 +913,9 @@ impl DeviceView {
                         state
                             .host_status_detail
                             .clone()
-                            .unwrap_or_else(|| "The device hub failed to start.".into())
+                            .unwrap_or_else(|| t("The device hub failed to start."))
                     } else {
-                        "No simulators or emulators were found on this environment.".into()
+                        t("No simulators or emulators were found on this environment.")
                     })
                     .into_any_element(),
             );
@@ -930,15 +930,23 @@ impl DeviceView {
                     let key = device.key();
                     let busy_row = pending.is_some() || stopping.contains(&key);
                     let host = state.host_label(&device.host_id);
+                    let physical = if device.physical {
+                        format!("· {} ", t_ctx("Physical", "physical device, not a simulator"))
+                    } else {
+                        String::new()
+                    };
                     let meta = format!(
-                        "· {} {}· {}",
+                        "· {} {physical}· {}",
                         device.version,
-                        if device.physical { "· Physical " } else { "" },
-                        if device.booted { "Running" } else { "Stopped" }
+                        t_ctx(if device.booted { "Running" } else { "Stopped" }, "device state")
                     );
                     let open_device = (*device).clone();
                     let stop_device = (*device).clone();
-                    let label = if device.booted { "Open" } else { "Start" };
+                    let label = if device.booted {
+                        t_ctx("Open", "verb, opens a running device")
+                    } else {
+                        t_ctx("Start", "verb, boots a device")
+                    };
                     rows.push(
                         h_flex()
                             .gap_3()
@@ -976,7 +984,7 @@ impl DeviceView {
                                     dialog::button(SharedString::from(format!("stop-{key}")), Some(Lucide::Square), "", Variant::Outline, cx)
                                         .size(px(28.))
                                         .px_0()
-                                        .tooltip(tip("Stop"))
+                                        .tooltip(tip(t_ctx("Stop", "verb, powers off a running device")))
                                         .when(busy_row, |b| b.opacity(0.64).cursor_default())
                                         .when(!busy_row, |b| {
                                             b.on_click(cx.listener(move |this, _, _, cx| {
@@ -1028,7 +1036,7 @@ impl DeviceView {
                                 .tw_sm()
                                 .text_color(theme.muted_foreground)
                                 .child(lucide(Lucide::Smartphone).size(px(16.)).flex_none())
-                                .child(div().font_weight(FontWeight::MEDIUM).child(model::group_title(platform, devices))),
+                                .child(div().font_weight(FontWeight::MEDIUM).child(t(model::group_title(platform, devices)))),
                         )
                         .child(
                             v_flex()
@@ -1048,7 +1056,7 @@ impl DeviceView {
                 div()
                     .max_w(px(384.))
                     .tw_xs()
-                    .child("No Android virtual devices found. Create one in Android Studio's Device Manager, then refresh.")
+                    .child(t_jsx("No Android virtual devices found. Create one in Android Studio's Device Manager, then refresh."))
                     .into_any_element(),
             );
         }
@@ -1066,7 +1074,7 @@ impl DeviceView {
                     .flex_wrap()
                     .when(groups.is_empty(), |d| d.justify_center())
                     .child(
-                        dialog::button("devices-refresh", None, "Refresh devices", Variant::Outline, cx)
+                        dialog::button("devices-refresh", None, t_jsx("Refresh devices"), Variant::Outline, cx)
                             .h(px(28.))
                             .px(px(9.))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1075,7 +1083,7 @@ impl DeviceView {
                     )
                     .when(!stoppable.is_empty(), |d| {
                         d.child(
-                            dialog::button("devices-stop-all", None, "Stop all devices", Variant::Outline, cx)
+                            dialog::button("devices-stop-all", None, t_jsx("Stop all devices"), Variant::Outline, cx)
                                 .h(px(28.))
                                 .px(px(9.))
                                 .when(all_stopping, |b| b.opacity(0.64).cursor_default())
@@ -1163,14 +1171,14 @@ impl Render for DeviceView {
                     .py_2()
                     .tw_xs()
                     .text_color(theme.muted_foreground)
-                    .child(format!("Starting {}… This can take a minute.", booting.join(", ")))
+                    .child(t_text("Starting {1}… This can take a minute.", &[&booting.join(", ")], None))
                     .into_any_element(),
             );
         }
         let host_label = |device: &Device| state.host_label(&device.host_id);
         let body = if let (Some(device), Some(target)) = (active, self.target.clone()) {
             let description = format!("{} · {}", host_label(&device), device.version);
-            let close = dialog::button("device-close", None, "Close", Variant::Outline, cx)
+            let close = dialog::button("device-close", None, t("Close"), Variant::Outline, cx)
                 .h(px(28.))
                 .px(px(9.))
                 .on_click(cx.listener({
@@ -1192,7 +1200,7 @@ impl Render for DeviceView {
             self.loading(
                 device.name.clone(),
                 description,
-                "Stream failed.".into(),
+                t("Stream failed."),
                 true,
                 vec![h_flex().gap_2().child(close).child(power).into_any_element()],
                 cx,
@@ -1202,18 +1210,18 @@ impl Render for DeviceView {
                 Some(device) => (
                     device.name.clone(),
                     format!("{} · {}", host_label(device), device.version),
-                    if device.booted { "Opening device…" } else { "Starting device…" }.to_owned(),
+                    t(if device.booted { "Opening device…" } else { "Starting device…" }),
                 ),
                 None => (
-                    "Devices".into(),
+                    t("Devices"),
                     String::new(),
                     if state.host_status == "installing" {
                         state
                             .host_status_detail
                             .clone()
-                            .unwrap_or_else(|| "Installing device support…".into())
+                            .unwrap_or_else(|| t("Installing device support…"))
                     } else {
-                        "Finding devices…".into()
+                        t("Finding devices…")
                     },
                 ),
             };

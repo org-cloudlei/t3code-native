@@ -678,7 +678,7 @@ impl SheetsView {
         self.sheets
             .get(index)
             .and_then(|sheet| sheet.name.clone())
-            .unwrap_or_else(|| format!("Sheet {}", index + 1))
+            .unwrap_or_else(|| crate::i18n::t_with("Sheet {number}", &[("number", &(index + 1).to_string())]))
     }
 
     fn select(&mut self, page: usize, cx: &mut Context<Self>) {
@@ -716,7 +716,7 @@ impl Render for SheetsView {
         .width(240.);
         let rows_label = super::table::rows_label(sheet.rows.len() as u64);
         let columns_label = super::table::columns_label(sheet.columns as u64);
-        let size = if self.size == 0 { "0 bytes".to_owned() } else { format_size(self.size) };
+        let size = format_size(self.size);
         let rule = theme.border.opacity(0.6);
         v_flex()
             .flex_1()
@@ -758,16 +758,19 @@ impl Render for SheetsView {
                     .tw_xs()
                     .text_color(theme.muted_foreground)
                     .child(format!(
-                        "Sheet {} of {count} · {rows_label} · {columns_label} · {size}",
-                        page + 1
+                        "{} · {rows_label} · {columns_label} · {size}",
+                        crate::i18n::t_with(
+                            "Sheet {page} of {count}",
+                            &[("page", &(page + 1).to_string()), ("count", &count.to_string())],
+                        ),
                     )),
             )
             .child(super::notice(
-                if sheet.truncated {
+                crate::i18n::t(if sheet.truncated {
                     "Cell values only. Charts, images, and formatting are not shown. Limited to 500 rows and 50 columns."
                 } else {
                     "Cell values only. Charts, images, and formatting are not shown."
-                },
+                }),
                 cx,
             ))
             .map(|d| match &self.table {
@@ -777,7 +780,7 @@ impl Render for SheetsView {
                         .p_6()
                         .tw_xs()
                         .text_color(theme.muted_foreground)
-                        .child("This sheet is empty."),
+                        .child(crate::i18n::t_jsx("This sheet is empty.")),
                 ),
             })
             .into_any_element()

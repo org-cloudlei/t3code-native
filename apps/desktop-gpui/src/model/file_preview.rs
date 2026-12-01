@@ -93,27 +93,20 @@ pub fn kind(path: &str) -> Kind {
 /// `formatAttachmentSize`: whole kilobytes, rounded up, or megabytes to one place.
 pub fn format_size(bytes: u64) -> String {
     if bytes == 0 {
-        return "0 bytes".into();
+        return crate::i18n::t("0 bytes");
     }
     let kilobytes = bytes.div_ceil(1024).max(1);
     if kilobytes >= 1024 {
-        format!("{:.1} MB", bytes as f64 / (1024. * 1024.))
+        let size = format!("{:.1}", bytes as f64 / (1024. * 1024.));
+        crate::i18n::t_with("{size} MB", &[("size", &size)])
     } else {
-        format!("{kilobytes} KB")
+        crate::i18n::t_with("{size} KB", &[("size", &crate::i18n::number(kilobytes))])
     }
 }
 
 /// `Intl.NumberFormat` grouping for byte counts and row numbers.
 pub fn group_digits(value: u64) -> String {
-    let digits = value.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
+    crate::i18n::number(value)
 }
 
 #[cfg(test)]

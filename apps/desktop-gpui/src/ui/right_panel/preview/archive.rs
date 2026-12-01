@@ -2,6 +2,8 @@
 //! their sizes and dates, and a text or picture entry opened in place. Encrypted ZIP entries
 //! (traditional ZipCrypto) ask for the password before anything shows.
 
+use crate::i18n::{t_jsx, t_jsx_ctx};
+use crate::i18n::{t, t_with};
 use super::{action, failure, loading};
 use crate::model::file_preview::{format_size, group_digits};
 use crate::ui::widgets::{Typography, lucide};
@@ -590,7 +592,7 @@ impl ArchivePreview {
 }
 
 fn date_label(date: Option<(u32, u32, u32)>) -> String {
-    date.map_or_else(|| "-".into(), |(y, m, d)| format!("{m}/{d}/{y}"))
+    date.map_or_else(|| "-".into(), |(y, m, d)| super::super::l10n::short_date(y, m, d))
 }
 
 impl Render for ArchivePreview {
@@ -618,7 +620,7 @@ impl Render for ArchivePreview {
                     .map(|(path, _)| path.clone())
                     .unwrap_or_else(|| {
                         if self.folder.is_empty() {
-                            "Archive contents".into()
+                            t("Archive contents")
                         } else {
                             self.folder.clone()
                         }
@@ -659,9 +661,11 @@ impl Render for ArchivePreview {
                             .flex_none()
                             .text_color(theme.muted_foreground)
                             .child(format!(
-                                "{} {} · {}",
-                                group_digits(count),
-                                if count == 1 { "entry" } else { "entries" },
+                                "{} · {}",
+                                t_with(
+                                    "{count, plural, one {{formatted} entry} other {{formatted} entries}}",
+                                    &[("count", &count.to_string()), ("formatted", &group_digits(count))],
+                                ),
                                 format_size(total)
                             )),
                     );
@@ -693,7 +697,7 @@ impl Render for ArchivePreview {
                     }
                     None => {
                         let rows = rows(&archive.entries, &self.folder);
-                        let head = |label: &'static str, right: bool| {
+                        let head = |label: String, right: bool| {
                             div()
                                 .px_3()
                                 .py_2()
@@ -706,9 +710,9 @@ impl Render for ArchivePreview {
                             .child(
                                 h_flex()
                                     .text_color(theme.muted_foreground)
-                                    .child(head("Name", false).flex_1())
-                                    .child(head("Size", true).w(px(80.)))
-                                    .child(head("Modified", true).w(px(112.))),
+                                    .child(head(t_jsx_ctx("Name", "column header, file name"), false).flex_1())
+                                    .child(head(t_jsx_ctx("Size", "column header, file size"), true).w(px(80.)))
+                                    .child(head(t_jsx_ctx("Modified", "column header, last modified date"), true).w(px(112.))),
                             )
                             .children(rows.iter().enumerate().map(|(i, row)| {
                                 let hover = theme.muted.opacity(0.4);
@@ -770,7 +774,7 @@ impl Render for ArchivePreview {
                                     div()
                                         .p_6()
                                         .text_color(theme.muted_foreground)
-                                        .child("This folder is empty."),
+                                        .child(t_jsx("This folder is empty.")),
                                 )
                             });
                         div()

@@ -245,9 +245,10 @@ impl PdfPreview {
 
     fn find_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
         if let Some((input, _)) = &self.find.input {
+            crate::ui::widgets::sync_placeholder(input, crate::i18n::t("Find in PDF"), window, cx);
             return input.clone();
         }
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in PDF"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("Find in PDF")));
         let subscription = cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
             if let InputEvent::Change = event {
                 let query = input.read(cx).value().to_string();
@@ -404,10 +405,9 @@ impl PdfPreview {
         let ready = matches!(self.status, Status::Ready);
         let count = self.pages.len();
         let label = if ready {
-            format!(
-                "{} / {count} {}",
-                current + 1,
-                if count == 1 { "page" } else { "pages" }
+            crate::i18n::t_with(
+                "{count, plural, one {{current} / {count} page} other {{current} / {count} pages}}",
+                &[("count", &crate::i18n::number(count)), ("current", &(current + 1).to_string())],
             )
         } else {
             "PDF".into()
@@ -448,7 +448,7 @@ impl PdfPreview {
                     .min_w(px(56.))
                     .text_center()
                     .child(match self.zoom {
-                        None => "Fit width".to_owned(),
+                        None => crate::i18n::t("Fit width"),
                         Some(_) => format!("{}%", (scale * 100.).round()),
                     }),
             )
@@ -471,9 +471,9 @@ impl PdfPreview {
             .when(!self.find.query.is_empty(), |d| {
                 let count = self.find.hits.len();
                 let status = if self.find.searching {
-                    "Searching…".to_owned()
+                    crate::i18n::t("Searching…")
                 } else if let Some(error) = &self.find.error {
-                    error.clone()
+                    crate::i18n::t(error)
                 } else {
                     format!("{}/{count}", if count > 0 { self.find.current + 1 } else { 0 })
                 };

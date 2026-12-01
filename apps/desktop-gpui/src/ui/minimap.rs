@@ -196,7 +196,7 @@ pub fn render(
                                     .font_weight(FontWeight::MEDIUM)
                                     .truncate()
                                     .child(if item.user.is_empty() {
-                                        "User message".to_owned()
+                                        crate::i18n::t_jsx("User message")
                                     } else {
                                         item.user.clone()
                                     }),

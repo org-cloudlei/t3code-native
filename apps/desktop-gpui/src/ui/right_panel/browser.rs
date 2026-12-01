@@ -293,7 +293,7 @@ impl BrowserStore {
                 }
                 Ok(Err(error)) => {
                     this.stores.show_toast(
-                        crate::model::toast::Toast::error("Unable to resize browser viewport")
+                        crate::model::toast::Toast::error(crate::i18n::t("Unable to resize browser viewport"))
                             .error_description(error),
                         cx,
                     );
@@ -874,10 +874,10 @@ impl BrowserStore {
                     });
                     cx.notify();
                 }
-                Ok(Err(error)) => this.stores.notify_error(
-                    format!("Unable to open browser: {error}"),
-                    cx,
-                ),
+                Ok(Err(error)) => {
+                    let toast = crate::model::toast::Toast::error(crate::i18n::t("Unable to open browser"));
+                    this.stores.show_toast(toast.error_description(error), cx);
+                }
                 Err(_) => {}
             });
         })

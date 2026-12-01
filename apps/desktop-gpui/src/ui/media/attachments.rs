@@ -539,7 +539,7 @@ fn snapshot_strip(source: &Value, round: Round, window: &mut Window, cx: &mut Ap
                         .tw(10., 14.)
                         .text_color(white().opacity(0.7))
                         .child(if title.is_empty() {
-                            "Captured window".to_owned()
+                            crate::i18n::t("Captured window")
                         } else {
                             title
                         }),

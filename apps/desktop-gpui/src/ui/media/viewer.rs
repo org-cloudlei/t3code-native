@@ -2,6 +2,8 @@
 //! `chat/ZoomableImage.tsx`'s zoom and pan and SnapShot captures' accessibility data
 //! (`chat/SnapShotAttachmentDetails.tsx`).
 
+use crate::i18n::t;
+use crate::i18n::t_jsx;
 use super::store::{self, State, Tier};
 use super::{Item, Kind, Preview};
 use crate::ui::markdown::{self, syntax};
@@ -493,7 +495,7 @@ impl Viewer {
                         .child(svg().path("app-icons/PlayFilled.svg").size(px(16.)).text_color(white())),
                 )
             })
-            .when_some(message, |d, message| d.child(message.to_owned()))
+            .when_some(message, |d, message| d.child(t(message)))
             .children(link)
             .into_any_element()
     }
@@ -517,7 +519,7 @@ impl Viewer {
             };
             let index = self.index;
             overlay_button("viewer-contents", if showing { "icons/image.svg" } else { "icons/text.svg" }, cx)
-                .tooltip(tip(label))
+                .tooltip(tip(t(label)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     if !this.details.remove(&index) {
@@ -593,7 +595,7 @@ fn snapshot_contents(cx: &App) -> AnyElement {
         .anchor(Anchor::BottomCenter)
         .trigger(popup::trigger(
             overlay_button("viewer-snapshot-trigger", "icons/image.svg", cx)
-                .tooltip(tip("No accessibility data")),
+                .tooltip(tip(t("No accessibility data"))),
         ))
         .content(|_, _, cx| {
             let theme = cx.theme();
@@ -605,7 +607,7 @@ fn snapshot_contents(cx: &App) -> AnyElement {
                     div()
                         .tw_sm()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("Accessibility data"),
+                        .child(t_jsx("Accessibility data")),
                 )
                 .child(
                     div()
@@ -616,7 +618,7 @@ fn snapshot_contents(cx: &App) -> AnyElement {
                         .p(px(10.))
                         .tw(12., 16.)
                         .text_color(theme.muted_foreground)
-                        .child("The app or capture backend did not provide verified accessibility data."),
+                        .child(t_jsx("The app or capture backend did not provide verified accessibility data.")),
                 )
         })
         .into_any_element()
@@ -645,7 +647,7 @@ pub fn open_media_link(item: &Item, cx: &App) -> Option<AnyElement> {
     };
     let client = crate::state::Stores::get(cx).client.clone();
     Some(
-        secondary_button("open-media", Lucide::ExternalLink, label, cx)
+        secondary_button("open-media", Lucide::ExternalLink, t(label), cx)
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 if let Some(url) = &original {
@@ -770,11 +772,11 @@ impl Render for Viewer {
                     .absolute()
                     .top_0()
                     .right_0()
-                    .tooltip(tip(if matches!(item.kind, Kind::Video(_)) {
+                    .tooltip(tip(t(if matches!(item.kind, Kind::Video(_)) {
                         "Close video preview"
                     } else {
                         "Close image preview"
-                    }))
+                    })))
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
                         this.close(window, cx);
@@ -787,7 +789,7 @@ impl Render for Viewer {
                         .absolute()
                         .left_0()
                         .top(middle.min(viewport.height * 0.46))
-                        .tooltip(tip("Previous media"))
+                        .tooltip(tip(t("Previous media")))
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
                             this.navigate(-1, cx);
@@ -798,7 +800,7 @@ impl Render for Viewer {
                         .absolute()
                         .right_0()
                         .top(middle.min(viewport.height * 0.46))
-                        .tooltip(tip("Next media"))
+                        .tooltip(tip(t("Next media")))
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
                             this.navigate(1, cx);

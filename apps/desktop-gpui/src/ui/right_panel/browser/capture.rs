@@ -23,14 +23,14 @@ pub fn artifacts_dir() -> Option<PathBuf> {
 }
 
 /// `revealInFileExplorerLabel`.
-pub fn reveal_label() -> &'static str {
-    if cfg!(target_os = "macos") {
+pub fn reveal_label() -> String {
+    crate::i18n::t(if cfg!(target_os = "macos") {
         "Reveal in Finder"
     } else if cfg!(target_os = "windows") {
         "Reveal in File Explorer"
     } else {
         "Reveal in Files"
-    }
+    })
 }
 
 /// Writes the capture off the UI thread, then shows where it went.
@@ -65,7 +65,7 @@ pub fn save_screenshot(stores: &Stores, thread_id: String, page_url: String, png
             }
             Err(error) => {
                 stores.show_toast(
-                    Toast::error("Unable to capture screenshot").error_description(error),
+                    Toast::error(crate::i18n::t("Unable to capture screenshot")).error_description(error),
                     cx,
                 );
             }
@@ -87,13 +87,13 @@ struct ScreenshotToast {
 impl ScreenshotToast {
     /// `updateScreenshotToast`.
     fn toast(self: &Rc<Self>) -> Toast {
-        let toast = Toast::success("Screenshot saved");
+        let toast = Toast::success(crate::i18n::t("Screenshot saved"));
         let action = |run: fn(&Rc<Self>, &mut App)| -> ToastAction {
             let this = self.clone();
             Rc::new(move |_, _, cx| run(&this, cx))
         };
-        let image_label = if self.image_copied.get() { "Copied!" } else { "Copy image" };
-        let path_label = if self.path_copied.get() { "Copied!" } else { "Copy path" };
+        let image_label = crate::i18n::t(if self.image_copied.get() { "Copied!" } else { "Copy image" });
+        let path_label = crate::i18n::t(if self.path_copied.get() { "Copied!" } else { "Copy path" });
         let mut toast = toast
             .stacked()
             .thread(self.thread_id.clone())

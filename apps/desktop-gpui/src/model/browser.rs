@@ -451,7 +451,7 @@ impl ThreadSessions {
 /// `surfaceTitle` for a preview tab: the page's title, else its host, else "Browser".
 pub fn tab_title(status: &NavStatus) -> String {
     let Some(url) = status.url() else {
-        return "Browser".into();
+        return crate::i18n::t("Browser");
     };
     let title = status.title().trim();
     if !title.is_empty() {
@@ -461,7 +461,7 @@ pub fn tab_title(status: &NavStatus) -> String {
         .ok()
         .and_then(|url| host_with_port(&url))
         .filter(|host| !host.is_empty())
-        .unwrap_or_else(|| "Browser".into())
+        .unwrap_or_else(|| crate::i18n::t("Browser"))
 }
 
 /// `URL.host`: the host and any non-default port.
@@ -475,7 +475,7 @@ pub fn host_with_port(url: &url::Url) -> Option<String> {
 
 /// `describePreviewError`.
 pub fn describe_error(description: &str) -> String {
-    match description {
+    let friendly = match description {
         "ERR_NAME_NOT_RESOLVED" | "ERR_NAME_RESOLUTION_FAILED" => "DNS address could not be found",
         "ERR_CONNECTION_REFUSED" => "Connection refused",
         "ERR_SOCKS_CONNECTION_FAILED" => "Could not reach this port on the environment",
@@ -488,9 +488,9 @@ pub fn describe_error(description: &str) -> String {
         "ERR_CERT_DATE_INVALID" => "Certificate is expired or not yet valid",
         "ERR_TOO_MANY_REDIRECTS" => "Too many redirects",
         "" => "Network error",
-        other => other,
-    }
-    .to_owned()
+        other => return other.to_owned(),
+    };
+    crate::i18n::t(friendly)
 }
 
 /// `projectDesktopNavStatus` with `truncatePreviewTitle`: what `preview.reportStatus` sends.
@@ -744,8 +744,10 @@ pub fn local_servers(list: Option<&Value>, configured: &[String]) -> Vec<LocalSe
             let title = server
                 .get("processName")
                 .and_then(Value::as_str)
-                .unwrap_or("Listening")
-                .to_owned();
+                .map_or_else(
+                    || crate::i18n::t_ctx("Listening", "a local server is listening on a port"),
+                    str::to_owned,
+                );
             Some(LocalServer {
                 host,
                 port,

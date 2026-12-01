@@ -27,6 +27,8 @@ pub mod table;
 pub mod woff2;
 pub mod xml;
 
+use crate::i18n::t_jsx;
+use crate::i18n::t;
 use crate::theme;
 use crate::ui::widgets::{Typography, lucide, tip};
 use gpui_kit::assets::IconName as Lucide;
@@ -115,8 +117,10 @@ pub fn loading(cx: &App) -> AnyElement {
 /// What "Try again" runs.
 pub type Retry = Rc<dyn Fn(&mut App)>;
 
-/// `FileSurfaceFailure`: the message in the destructive color, and "Try again" when it can.
+/// `FileSurfaceFailure`: the message in the destructive color, and "Try again" when it can. The
+/// previews keep their failures in English, so a language switch reaches them here.
 pub fn failure(message: impl Into<SharedString>, retry: Option<Retry>, cx: &App) -> AnyElement {
+    let message = t(&message.into());
     let theme = cx.theme();
     let accent = theme.accent;
     v_flex()
@@ -129,7 +133,7 @@ pub fn failure(message: impl Into<SharedString>, retry: Option<Retry>, cx: &App)
         .px_6()
         .text_center()
         .tw(12., 19.5)
-        .child(div().text_color(theme.danger).child(message.into()))
+        .child(div().text_color(theme.danger).child(message))
         .when_some(retry, |d, retry| {
             d.child(
                 div()
@@ -143,7 +147,7 @@ pub fn failure(message: impl Into<SharedString>, retry: Option<Retry>, cx: &App)
                     .text_color(theme.foreground)
                     .cursor_pointer()
                     .hover(move |s| s.bg(accent))
-                    .child("Try again")
+                    .child(t_jsx("Try again"))
                     .on_click(move |_, _, cx| retry(cx)),
             )
         })
@@ -180,8 +184,8 @@ pub fn unsupported(name: &str, detail: Option<String>, cx: &App) -> AnyElement {
         .filter(|(stem, ext)| !stem.is_empty() && !ext.is_empty())
         .map(|(_, ext)| ext.to_owned());
     let hint = detail.unwrap_or_else(|| match extension {
-        Some(ext) => format!("Save it to open in an app that supports {ext} files."),
-        None => "Save it to open in an app that supports this format.".into(),
+        Some(ext) => crate::i18n::t_text("Save it to open in an app that supports {1} files.", &[&ext], None),
+        None => t_jsx("Save it to open in an app that supports this format."),
     });
     v_flex()
         .flex_1()
@@ -196,7 +200,7 @@ pub fn unsupported(name: &str, detail: Option<String>, cx: &App) -> AnyElement {
             div()
                 .tw_sm()
                 .font_weight(FontWeight::MEDIUM)
-                .child("No preview for this file"),
+                .child(t_jsx("No preview for this file")),
         )
         .child(
             div()
@@ -209,7 +213,7 @@ pub fn unsupported(name: &str, detail: Option<String>, cx: &App) -> AnyElement {
 }
 
 /// `FileSurfaceAction`: a 28px ghost button, or a toggle when `pressed` is known; disabled ones
-/// sit at 64% with no pointer.
+/// sit at 64% with no pointer. `label` is the English message; the tooltip shows it translated.
 pub fn action(
     id: impl Into<ElementId>,
     icon: Lucide,
@@ -243,7 +247,7 @@ pub fn action(
                 d.opacity(0.64)
             }
         })
-        .tooltip(tip(label))
+        .tooltip(tip(t(&label)))
         .child(lucide(icon).size(px(14.)).text_color(color))
 }
 
@@ -342,11 +346,11 @@ pub fn password_prompt(
         .justify_center()
         .gap_3()
         .p_4()
-        .child(div().tw_sm().child(if incorrect {
+        .child(div().tw_sm().child(t(if incorrect {
             "Incorrect password. Try again."
         } else {
             "This file requires a password."
-        }))
+        })))
         .child(
             h_flex()
                 .w_full()
@@ -357,7 +361,7 @@ pub fn password_prompt(
                     crate::ui::dialog::button(
                         "file-unlock",
                         None,
-                        "Unlock",
+                        t_jsx("Unlock"),
                         crate::ui::dialog::Variant::Primary,
                         cx,
                     )
@@ -377,7 +381,7 @@ pub fn save_as(name: String, bytes: Rc<Vec<u8>>, cx: &mut App) {
             return;
         };
         if let Err(error) = std::fs::write(&target, bytes.as_slice()) {
-            let toast = crate::state::Toast::error("Could not save file").description(error.to_string());
+            let toast = crate::state::Toast::error(t("Could not save file")).description(error.to_string());
             cx.update(|cx| stores.show_toast(toast, cx));
         }
     })
@@ -396,7 +400,7 @@ pub fn download(target: &Target, cx: &mut App) {
                 cx.update(|cx| save_as(name, Rc::new(bytes), cx));
             }
             Ok(Err(error)) => {
-                let toast = crate::state::Toast::error("Could not save file").description(error);
+                let toast = crate::state::Toast::error(t("Could not save file")).description(t(&error));
                 cx.update(|cx| stores.show_toast(toast, cx));
             }
             Err(_) => {}

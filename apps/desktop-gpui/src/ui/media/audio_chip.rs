@@ -2,6 +2,7 @@
 //! progress filling the chip, the time beside the name. A sound loads when its chip first draws;
 //! chips repaint only while one plays.
 
+use crate::i18n::t_with;
 use super::store::Source;
 use crate::ui::composer::chip::{accent, file_accent, ink};
 use crate::ui::right_panel::preview::audio::{Player, Report};
@@ -197,18 +198,18 @@ pub fn chip(name: &str, source: Source, open: Option<OpenFile>, window: &mut Win
     let color = if failed { cx.theme().danger } else { ink(kind, cx) };
     let fill = accent(kind, cx).opacity(0.17);
     let (icon, label) = match (failed, ready) {
-        (true, _) if open.is_some() => (Lucide::TriangleAlert, format!("Audio unavailable. Open {name}")),
-        (true, _) => (Lucide::TriangleAlert, format!("Audio unavailable. Retry {name}")),
-        (false, None) => (Lucide::LoaderCircle, format!("Loading {name}")),
-        (false, Some((true, ..))) => (Lucide::Pause, format!("Pause {name}")),
-        (false, Some((false, ..))) => (Lucide::Play, format!("Play {name}")),
+        (true, _) if open.is_some() => (Lucide::TriangleAlert, t_with("Audio unavailable. Open {name}", &[("name", name)])),
+        (true, _) => (Lucide::TriangleAlert, t_with("Audio unavailable. Retry {name}", &[("name", name)])),
+        (false, None) => (Lucide::LoaderCircle, t_with("Loading {name}", &[("name", name)])),
+        (false, Some((true, ..))) => (Lucide::Pause, t_with("Pause {name}", &[("name", name)])),
+        (false, Some((false, ..))) => (Lucide::Play, t_with("Play {name}", &[("name", name)])),
     };
     let progress = ready.map_or(0., |(_, elapsed, total)| match total {
         Some(total) if total > 0. => (elapsed / total).min(1.) as f32,
         _ => 0.,
     });
     let clock = if failed {
-        "Unavailable".to_owned()
+        crate::i18n::t("Unavailable")
     } else {
         match ready {
             None => "...".to_owned(),
@@ -240,7 +241,7 @@ pub fn chip(name: &str, source: Source, open: Option<OpenFile>, window: &mut Win
         .font_weight(FontWeight::MEDIUM)
         .text_color(color)
         .tooltip(tip(if failed {
-            "Audio unavailable. Open the file or retry playback.".to_owned()
+            crate::i18n::t("Audio unavailable. Open the file or retry playback.")
         } else {
             name.to_owned()
         }))

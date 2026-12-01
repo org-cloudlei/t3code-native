@@ -3,11 +3,14 @@
 //! `PreviewUnreachable` and `PreviewEmptyState` (local servers and recent URLs).
 
 use super::super::webview::{DRAWS_OVER_PAGE, PageCommand};
+use crate::i18n::{t_jsx, t_jsx_ctx};
+use super::super::l10n;
 use super::super::{MenuState, dropdown, icon_xs};
 use super::annotate::{Annotation, AnnotationEvent};
 use super::device_toolbar::DeviceToolbar;
 use super::{BrowserEvent, BrowserStore, TabKey};
 use crate::model::browser::viewport::{self as viewport_model, Viewport};
+use crate::i18n::{Rich, t, t_ctx, t_text, t_with};
 use crate::model::browser::{self as model, NavStatus};
 use crate::state::Stores;
 use crate::ui::dialog::{self, Variant};
@@ -70,8 +73,8 @@ impl BrowserView {
     ) -> Self {
         let stores = Stores::get(cx);
         let store = super::store(cx);
-        let url_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search or enter URL"));
-        let find_input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in page"));
+        let url_input = cx.new(|cx| InputState::new(window, cx).placeholder(t("Search or enter URL")));
+        let find_input = cx.new(|cx| InputState::new(window, cx).placeholder(t("Find in page")));
         let focus = cx.focus_handle();
         let subscriptions = vec![
             // `previewFocus` follows the page's focus into the key context.
@@ -176,7 +179,7 @@ impl BrowserView {
     fn capture(&mut self, record: bool, cx: &mut Context<Self>) {
         if record {
             self.stores.show_toast(
-                crate::model::toast::Toast::error("Unable to start recording")
+                crate::model::toast::Toast::error(t("Unable to start recording"))
                     .description("Recording isn't available in this app yet."),
                 cx,
             );
@@ -248,7 +251,7 @@ impl BrowserView {
                     }
                     Err(error) => {
                         self.stores.show_toast(
-                            crate::model::toast::Toast::error("Unable to capture screenshot")
+                            crate::model::toast::Toast::error(t("Unable to capture screenshot"))
                                 .error_description(error.clone()),
                             cx,
                         );
@@ -354,10 +357,7 @@ impl BrowserView {
                 window.focus(&self.focus, cx);
                 self.open_url(url.clone(), url, window, cx);
             }
-            Err(_) => self.stores.notify_error(
-                "Could not open this address: Enter an http or https URL.",
-                cx,
-            ),
+            Err(_) => invalid_address(&self.stores, cx),
         }
     }
 
@@ -365,10 +365,7 @@ impl BrowserView {
     fn open_listed(&mut self, raw: String, window: &mut Window, cx: &mut Context<Self>) {
         match model::normalize_url(&raw) {
             Ok(url) => self.open_url(url, raw, window, cx),
-            Err(_) => self.stores.notify_error(
-                "Could not open this address: Enter an http or https URL.",
-                cx,
-            ),
+            Err(_) => invalid_address(&self.stores, cx),
         }
     }
 
@@ -396,7 +393,7 @@ impl BrowserView {
             && self.page(cx).is_some();
         if !available {
             self.stores
-                .notify("Find on page isn't available for this page", None, cx);
+                .notify(t("Find on page isn't available for this page"), None, cx);
             return;
         }
         self.find_open = true;
@@ -494,12 +491,12 @@ impl BrowserView {
         let nav = h_flex()
             .gap(px(2.))
             .child(
-                button("preview-back", Lucide::ArrowLeft, "Back".into(), back, cx).when(back, |b| {
+                button("preview-back", Lucide::ArrowLeft, t_jsx_ctx("Back", "browser navigation"), back, cx).when(back, |b| {
                     b.on_click(cx.listener(|this, _, _, cx| this.command(PageCommand::Back, cx)))
                 }),
             )
             .child(
-                button("preview-forward", Lucide::ArrowRight, "Forward".into(), forward, cx)
+                button("preview-forward", Lucide::ArrowRight, t_jsx_ctx("Forward", "browser navigation"), forward, cx)
                     .when(forward, |b| {
                         b.on_click(
                             cx.listener(|this, _, _, cx| this.command(PageCommand::Forward, cx)),
@@ -510,7 +507,7 @@ impl BrowserView {
                 button(
                     "preview-refresh",
                     Lucide::RefreshCw,
-                    if loading { "Stop" } else { "Refresh" }.into(),
+                    if loading { t_ctx("Stop", "stop loading the page") } else { t("Refresh") },
                     !idle,
                     cx,
                 )
@@ -533,7 +530,7 @@ impl BrowserView {
         let profile_name = profiles
             .iter()
             .find(|p| p.id == profile_id)
-            .map_or_else(|| "Removed profile".to_owned(), |p| p.name.clone());
+            .map_or_else(|| t("Removed profile"), |p| p.name.clone());
         let badge = (profile_id != default_profile).then(|| {
             div()
                 .id("preview-profile")
@@ -563,7 +560,7 @@ impl BrowserView {
                         .group_hover("preview-address", |s| s.visible())
                         .child(
                             icon_xs("preview-open-external", Lucide::ExternalLink, false, false, cx)
-                                .tooltip(tip("Open in system browser"))
+                                .tooltip(tip(t_jsx("Open in system browser")))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     let url = this.status(cx).url().map(str::to_owned);
                                     if let Some(url) = url {
@@ -622,7 +619,7 @@ impl BrowserView {
             .child(
                 icon_xs("preview-more", Lucide::EllipsisVertical, false, more_open, cx)
                     .debug_selector(|| "Preview menu".into())
-                    .when(!more_open, |d| d.tooltip(tip("More")))
+                    .when(!more_open, |d| d.tooltip(tip(t_jsx_ctx("More", "more actions menu"))))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.menu.toggle();
                         this.appearance_open = false;
@@ -648,13 +645,13 @@ impl BrowserView {
                 icon_xs("preview-annotate", Lucide::MousePointerClick, false, picking, cx)
                     .debug_selector(|| "preview-annotate".into())
                     .when(picking, |d| d.bg(theme.secondary).text_color(primary))
-                    .tooltip(tip(if unreachable {
+                    .tooltip(tip(t(if unreachable {
                         "Page didn't load. Pick is unavailable until the page renders"
                     } else if picking {
                         "Cancel annotation (Esc)"
                     } else {
                         "Annotate elements, regions, and drawings"
-                    }))
+                    })))
                     .map(|b| {
                         if tab && !unreachable && has_page {
                             b.on_click(cx.listener(|this, _, window, cx| this.toggle_annotation(window, cx)))
@@ -667,7 +664,7 @@ impl BrowserView {
                 button(
                     "preview-capture",
                     Lucide::Camera,
-                    "Screenshot · Shift-click to record".into(),
+                    t("Screenshot · Shift-click to record"),
                     has_page && !unreachable,
                     cx,
                 )
@@ -681,7 +678,7 @@ impl BrowserView {
                 button(
                     "preview-float",
                     Lucide::PictureInPicture2,
-                    "Float preview over chat".into(),
+                    t("Float preview over chat"),
                     has_page && !unreachable,
                     cx,
                 )
@@ -819,7 +816,7 @@ impl BrowserView {
             }
             None => (false, false),
         };
-        let item = |id: &'static str, label: &'static str, enabled: bool, cx: &mut Context<Self>| {
+        let item = |id: &'static str, label: String, enabled: bool, cx: &mut Context<Self>| {
             popup::item(id, cx)
                 .child(div().flex_1().child(label))
                 .when(!enabled, |d| d.opacity(0.64).cursor_default())
@@ -837,7 +834,7 @@ impl BrowserView {
             cx.notify();
         };
         let zoom_button = |id: &'static str, icon: Lucide, label: &'static str, outline: bool, direction: i32, cx: &mut Context<Self>| {
-            let base = icon_xs(id, icon, false, false, cx).tooltip(tip(label));
+            let base = icon_xs(id, icon, false, false, cx).tooltip(tip(t(label)));
             let base = if outline {
                 base.border_1()
                     .border_color(theme.input)
@@ -854,7 +851,7 @@ impl BrowserView {
             .when(!enabled, |b| b.opacity(0.64).cursor_default())
         };
         let appearance = self.appearance_open.then(|| {
-            let radio = |value: &'static str, label: &'static str, cx: &mut Context<Self>| {
+            let radio = |value: &'static str, label: String, cx: &mut Context<Self>| {
                 popup::item(SharedString::from(format!("appearance-{value}")), cx)
                     .child(
                         div()
@@ -886,9 +883,9 @@ impl BrowserView {
                 .child(
                     popup::menu(cx)
                         .id("preview-appearance-menu")
-                        .child(radio("system", "System", cx))
-                        .child(radio("light", "Light", cx))
-                        .child(radio("dark", "Dark", cx)),
+                        .child(radio("system", t_ctx("System", "color scheme"), cx))
+                        .child(radio("light", t_ctx("Light", "color scheme"), cx))
+                        .child(radio("dark", t_ctx("Dark", "color scheme"), cx)),
                 )
         });
         let view = cx.entity().downgrade();
@@ -896,7 +893,7 @@ impl BrowserView {
             .id("preview-more-menu")
             .relative()
             .child(
-                item("preview-find", "Find on page", enabled, cx)
+                item("preview-find", t_jsx("Find on page"), enabled, cx)
                     .child(
                         div()
                             .tw_xs()
@@ -910,13 +907,13 @@ impl BrowserView {
                         }))
                     }),
             )
-            .child(item("preview-hard-reload", "Hard reload", enabled, cx).when(enabled, |d| {
+            .child(item("preview-hard-reload", t_jsx("Hard reload"), enabled, cx).when(enabled, |d| {
                 d.on_click(cx.listener(move |this, _, _, cx| {
                     close(this, cx);
                     this.command(PageCommand::HardReload, cx)
                 }))
             }))
-            .child(item("preview-devtools", "Open DevTools", enabled, cx).when(enabled, |d| {
+            .child(item("preview-devtools", t_jsx("Open DevTools"), enabled, cx).when(enabled, |d| {
                 d.on_click(cx.listener(move |this, _, _, cx| {
                     close(this, cx);
                     this.command(PageCommand::DevTools, cx)
@@ -925,7 +922,7 @@ impl BrowserView {
             .child(
                 item(
                     "preview-window",
-                    if separate { "Close separate preview window" } else { "Open separate preview window" },
+                    t(if separate { "Close separate preview window" } else { "Open separate preview window" }),
                     enabled,
                     cx,
                 )
@@ -939,7 +936,7 @@ impl BrowserView {
             .child(
                 item(
                     "preview-device-toolbar",
-                    if device_toolbar { "Hide device toolbar" } else { "Show device toolbar" },
+                    t(if device_toolbar { "Hide device toolbar" } else { "Show device toolbar" }),
                     enabled,
                     cx,
                 )
@@ -951,7 +948,7 @@ impl BrowserView {
                 }),
             )
             .child(
-                item("preview-appearance", "Appearance", enabled, cx)
+                item("preview-appearance", t_jsx("Appearance"), enabled, cx)
                     .child(
                         lucide(Lucide::ChevronRight)
                             .size(px(16.))
@@ -973,7 +970,7 @@ impl BrowserView {
                     .justify_between()
                     .tw_sm()
                     .when(!enabled, |d| d.opacity(0.64))
-                    .child("Zoom")
+                    .child(t_jsx("Zoom"))
                     .child(
                         h_flex()
                             .gap_1()
@@ -991,14 +988,14 @@ impl BrowserView {
                     ),
             )
             .child(popup::separator(cx))
-            .child(popup::label(format!("Profile: {profile}"), cx).max_w(px(256.)).truncate())
-            .child(item("preview-clear-cookies", "Clear cookies", true, cx).on_click(cx.listener(
+            .child(popup::label(t_text("Profile: {1}", &[profile], None), cx).max_w(px(256.)).truncate())
+            .child(item("preview-clear-cookies", t_jsx("Clear cookies"), true, cx).on_click(cx.listener(
                 move |this, _, _, cx| {
                     close(this, cx);
                     this.command(PageCommand::ClearData, cx)
                 },
             )))
-            .child(item("preview-clear-cache", "Clear cache", true, cx).on_click(cx.listener(
+            .child(item("preview-clear-cache", t_jsx("Clear cache"), true, cx).on_click(cx.listener(
                 move |this, _, _, cx| {
                     close(this, cx);
                     this.command(PageCommand::ClearData, cx)
@@ -1040,18 +1037,18 @@ impl BrowserView {
                         .shadow(dialog::control_shadow())
                         .child(lucide(Lucide::Globe).size(px(18.)).text_color(theme.muted_foreground)),
                 )
-                .child(div().tw_xl().font_weight(FontWeight::SEMIBOLD).child("No preview yet"))
+                .child(div().tw_xl().font_weight(FontWeight::SEMIBOLD).child(t_jsx("No preview yet")))
                 .child(
                     div()
                         .mt_1()
                         .max_w(px(384.))
                         .tw_sm()
                         .text_color(theme.muted_foreground)
-                        .child("Type a URL above, or run a dev script. Local servers this thread starts will show up here automatically."),
+                        .child(t_jsx("Type a URL above, or run a dev script. Local servers this thread starts will show up here automatically.")),
                 )
                 .into_any_element();
         }
-        let header = |icon: AnyElement, title: &'static str| {
+        let header = |icon: AnyElement, title: String| {
             h_flex()
                 .gap_2()
                 .tw_sm()
@@ -1087,9 +1084,9 @@ impl BrowserView {
                     let subtitle = format!(
                         "{}{}",
                         if entry.title.is_some() { format!("{label} · ") } else { String::new() },
-                        crate::model::relative_time(
+                        l10n::relative_label(
                             &chrono::DateTime::from_timestamp_millis(entry.last_visited_at)
-                                .map(|t| t.to_rfc3339())
+                                .map(|at| at.to_rfc3339())
                                 .unwrap_or_default(),
                             chrono::Utc::now(),
                         )
@@ -1131,7 +1128,7 @@ impl BrowserView {
                                 .invisible()
                                 .group_hover(group, |s| s.visible())
                                 .text_color(theme.muted_foreground)
-                                .tooltip(tip(format!("Remove {} from history", model::recent_label(&remove))))
+                                .tooltip(tip(t_with("Remove {url} from history", &[("url", &model::recent_label(&remove))])))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     let project = this.project.id.clone();
@@ -1150,7 +1147,7 @@ impl BrowserView {
                             .path("icons/history.svg")
                             .size(px(16.))
                             .flex_none()
-                            .into_any_element(), "Recently used"))
+                            .into_any_element(), t_jsx("Recently used")))
                     .child(list(rows))
                     .into_any_element(),
             );
@@ -1188,14 +1185,14 @@ impl BrowserView {
             sections.push(
                 v_flex()
                     .gap_3()
-                    .child(header(lucide(Lucide::RadioTower).size(px(16.)).flex_none().into_any_element(), "Local servers"))
+                    .child(header(lucide(Lucide::RadioTower).size(px(16.)).flex_none().into_any_element(), t_jsx("Local servers")))
                     .child(list(rows))
                     .child(
                         div()
                             .px_1()
                             .tw_xs()
                             .text_color(theme.muted_foreground)
-                            .child("Select a live local server to open it in this browser tab."),
+                            .child(t_jsx("Select a live local server to open it in this browser tab.")),
                     )
                     .into_any_element(),
             );
@@ -1240,7 +1237,7 @@ impl BrowserView {
                 .border_color(theme.border)
                 .bg(theme.muted.opacity(0.4))
                 .tw_sm()
-                .child(div().mb_2().font_weight(FontWeight::MEDIUM).child("Try:"))
+                .child(div().mb_2().font_weight(FontWeight::MEDIUM).child(t_jsx("Try:")))
                 .children(
                     [
                         "Checking your connection",
@@ -1253,7 +1250,7 @@ impl BrowserView {
                             .pl_2()
                             .text_color(theme.muted_foreground)
                             .child("•")
-                            .child(line)
+                            .child(t_jsx(line))
                     }),
                 )
         });
@@ -1283,17 +1280,23 @@ impl BrowserView {
                             .mb_3()
                             .tw(24., 30.)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("This site can’t be reached"),
+                            .child(t_jsx("This site can’t be reached")),
                     )
                     .child(
                         div()
                             .tw(14., 22.75)
                             .text_color(theme.muted_foreground)
                             .child(
-                                h_flex()
-                                    .flex_wrap()
-                                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(host))
-                                    .child(format!(": {friendly}.")),
+                                h_flex().flex_wrap().children(
+                                    crate::i18n::t_parts("<span>{2}</span>: {3}.").into_iter().map(|part| match part {
+                                        Rich::Element { .. } => div()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.foreground)
+                                            .child(host.clone()),
+                                        Rich::Value(_) => div().child(friendly.clone()),
+                                        Rich::Text(text) => div().whitespace_nowrap().child(text),
+                                    }),
+                                ),
                             ),
                     )
                     .children(details)
@@ -1310,7 +1313,7 @@ impl BrowserView {
                             .pt_8()
                             .gap_2()
                             .child(
-                                sm(dialog::button("preview-details", None, if self.details_open { "Hide details" } else { "Details" }, Variant::Outline, cx))
+                                sm(dialog::button("preview-details", None, t(if self.details_open { "Hide details" } else { "Details" }), Variant::Outline, cx))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.details_open = !this.details_open;
                                         cx.notify();
@@ -1318,7 +1321,7 @@ impl BrowserView {
                             )
                             .child(div().flex_1())
                             .child(
-                                sm(dialog::button("preview-reload", None, "Reload", Variant::Primary, cx))
+                                sm(dialog::button("preview-reload", None, t_jsx("Reload"), Variant::Primary, cx))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.details_open = false;
                                         this.command(PageCommand::Reload, cx)
@@ -1348,7 +1351,7 @@ impl BrowserView {
         let step = |id: &'static str, icon: Lucide, label: &'static str, forward: bool, cx: &mut Context<Self>| {
             icon_xs(id, icon, false, false, cx)
                 .rounded_full()
-                .tooltip(tip(label))
+                .tooltip(tip(t(label)))
                 .when(!navigable, |b| b.opacity(0.64).cursor_default())
                 .when(navigable, |b| {
                     b.on_click(cx.listener(move |this, _, _, cx| this.step_find(forward, cx)))
@@ -1391,7 +1394,7 @@ impl BrowserView {
             .child(
                 icon_xs("find-close", Lucide::X, false, false, cx)
                     .rounded_full()
-                    .tooltip(tip("Close find"))
+                    .tooltip(tip(t("Close find")))
                     .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
             )
             .capture_action(cx.listener(|this, _: &Escape, window, cx| this.close_find(window, cx)))
@@ -1445,6 +1448,8 @@ impl Focusable for BrowserView {
 
 impl Render for BrowserView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::ui::widgets::sync_placeholder(&self.url_input, t("Search or enter URL"), window, cx);
+        crate::ui::widgets::sync_placeholder(&self.find_input, t("Find in page"), window, cx);
         let theme = cx.theme().clone();
         if let Some(key) = self.key.clone() {
             self.store.update(cx, |store, cx| store.ensure_page(&key, window, cx));
@@ -1577,6 +1582,14 @@ impl Render for BrowserView {
                     .children(find),
             )
     }
+}
+
+/// `handleSubmitUrl`'s toast for an address the browser cannot open.
+fn invalid_address(stores: &Stores, cx: &mut App) {
+    stores.show_toast(
+        crate::model::toast::Toast::error(t("Could not open this address")).description(t("Enter an http or https URL.")),
+        cx,
+    );
 }
 
 fn message(text: &str, cx: &App) -> AnyElement {

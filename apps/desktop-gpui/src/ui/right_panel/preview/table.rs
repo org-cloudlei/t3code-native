@@ -2,6 +2,7 @@
 //! `VirtualTablePreview`): the records are indexed once off the UI thread, and only the rows and
 //! columns in view are parsed and drawn. The first record is the header.
 
+use crate::i18n::t_jsx;
 use super::{loading, notice};
 use crate::model::file_preview::{format_size, group_digits};
 use crate::ui::widgets::{Typography, tip};
@@ -565,7 +566,7 @@ impl Render for TablePreview {
             .when(cells.is_none(), |d| d.child(header_bar))
             .when(index.columns_truncated, |d| {
                 d.child(notice(
-                    "Showing the first 1,024 columns. Source and Save retain every column.",
+                    t_jsx("Showing the first 1,024 columns. Source and Save retain every column."),
                     cx,
                 ))
             });
@@ -580,7 +581,7 @@ impl Render for TablePreview {
                         .p_6()
                         .tw_xs()
                         .text_color(theme.muted_foreground)
-                        .child("This file is empty."),
+                        .child(t_jsx("This file is empty.")),
                 )
                 .into_any_element();
         }

@@ -214,7 +214,10 @@ impl Render for FontPreview {
             Status::Failed(error) => {
                 return super::unsupported(
                     "",
-                    Some(format!("{error} Save it to open in another app.")),
+                    Some(crate::i18n::t_with(
+                        "{error} Save it to open in another app.",
+                        &[("error", &crate::i18n::t(error))],
+                    )),
                     cx,
                 );
             }
@@ -224,6 +227,7 @@ impl Render for FontPreview {
         let gap = |px_: f32| div().h(px(px_)).flex_none();
         let line = |size: f32| (size * 1.4).round();
         let mono = theme.mono_font_family.clone();
+        let sample = crate::i18n::t(SAMPLE);
         let mut column = v_flex()
             .w_full()
             .p(px(32.))
@@ -234,7 +238,7 @@ impl Render for FontPreview {
                 div()
                     .tw(40., 46.)
                     .font_weight(FontWeight::NORMAL)
-                    .child("Font preview"),
+                    .child(crate::i18n::t("Font preview")),
             )
             .child(gap(26.8))
             .child(
@@ -256,7 +260,7 @@ impl Render for FontPreview {
                             .opacity(0.6)
                             .child(format!("{size} px")),
                     )
-                    .child(div().tw(size, line(size)).child(SAMPLE)),
+                    .child(div().tw(size, line(size)).child(sample.clone())),
             );
             previous = size;
         }

@@ -3,6 +3,8 @@
 //! `RightPanelTabs.tsx`'s `SideChatTabIcon`, and an unused one goes with its tab as in
 //! `hooks/useRightPanelSurfaceClose.ts`.
 
+use crate::i18n::t_jsx;
+use crate::i18n::{t, t_with};
 use crate::commands::{self, DispatchMode};
 use crate::model::ThreadShell;
 use crate::model::right_panel::Surface;
@@ -216,14 +218,14 @@ async fn run_start(
     let target = crate::client::new_id();
     dispatch(stores, fork_command(parent_id, &target))
         .await
-        .map_err(|error| failure("Could not start a side chat.", error))?;
+        .map_err(|error| failure(&t("Could not start a side chat."), error))?;
     // Drops the empty side chat a failed start leaves behind; one that got its message stays.
     let discard = |cx: &mut AsyncApp| {
         cx.update(|_| stores.dispatch(delete_command(&target, true)));
     };
     if !wait_for_shell(stores, &target, cx).await {
         discard(cx);
-        return Err("The side chat was created, but it did not reach this client.".into());
+        return Err(t("The side chat was created, but it did not reach this client."));
     }
     let shell_mode = cx.update(|cx| {
         stores
@@ -235,17 +237,14 @@ async fn run_start(
     });
     let Some(shell_mode) = shell_mode else {
         discard(cx);
-        return Err("The side chat is no longer available.".into());
+        return Err(t("The side chat is no longer available."));
     };
     if shell_mode.as_deref() != Some(runtime_mode.as_str())
         && let Err(error) =
             dispatch(stores, commands::set_runtime_mode(&target, &runtime_mode)).await
     {
         discard(cx);
-        return Err(failure(
-            "Could not set the side chat's permission mode.",
-            error,
-        ));
+        return Err(failure(&t("Could not set the side chat's permission mode."), error));
     }
     // Send before showing the tab: closing a tab whose side chat has no run deletes it.
     match message {
@@ -264,7 +263,7 @@ async fn run_start(
             }
             if let Err(error) = dispatch(stores, command).await {
                 discard(cx);
-                return Err(failure("Could not send the side chat message.", error));
+                return Err(failure(&t("Could not send the side chat message."), error));
             }
         }
         None => {
@@ -324,16 +323,16 @@ pub fn release_closed(stores: &Stores, surfaces: &[Surface], cx: &mut App) {
     }
 }
 
-/// The tab's title: the side chat's own, "Side chat" until it is titled.
+/// The tab's title: the side chat's own, "Thread" until it loads.
 pub fn title(stores: &Stores, thread_id: &str, cx: &App) -> String {
     stores
         .shell
         .read(cx)
         .shell
         .thread(thread_id)
-        .map(|t| t.title.clone())
-        .filter(|t| !t.trim().is_empty())
-        .unwrap_or_else(|| "Side chat".into())
+        .map(|thread| thread.title.clone())
+        .filter(|title| !title.trim().is_empty())
+        .unwrap_or_else(|| t("Thread"))
 }
 
 /// `sideChatTabState`: what the tab's dot says.
@@ -481,8 +480,8 @@ impl SideChatView {
         }
         open_confirm(
             dialog::Confirm {
-                title: format!("Delete side chat \"{title}\"?").into(),
-                description: Some("This permanently clears its conversation history.".into()),
+                title: t_with("Delete side chat \"{title}\"?", &[("title", &title)]).into(),
+                description: Some(t("This permanently clears its conversation history.").into()),
                 destructive: true,
                 on_confirm: Rc::new(delete),
             },
@@ -513,7 +512,7 @@ impl SideChatView {
                 }
                 Ok(Err(error)) => stores.toast(
                     ToastKind::Error,
-                    "Could not delete the side chat",
+                    t("Could not delete the side chat"),
                     Some(error.into()),
                     Some(5),
                     cx,
@@ -528,8 +527,8 @@ impl SideChatView {
         let theme = cx.theme().clone();
         let shell = self.shell(cx);
         let title = shell
-            .map(|t| t.title.clone())
-            .unwrap_or_else(|| "Side chat".into());
+            .map(|thread| thread.title.clone())
+            .unwrap_or_else(|| t("Side chat"));
         // Closing an unused side chat deletes it, which would leave the link unreadable.
         let can_add = shell.is_some_and(|t| t.latest_user_message_at.is_some());
         let can_delete = shell.is_some() && !self.deleting;
@@ -558,11 +557,11 @@ impl SideChatView {
                 }
             })
             .tooltip(tip(if can_add {
-                "Adds this side chat to the main thread's next message."
+                t("Adds this side chat to the main thread's next message.")
             } else {
-                "Available after the first message."
+                t("Available after the first message.")
             }))
-            .child("Add to chat")
+            .child(t_jsx("Add to chat"))
             .on_click(cx.listener(|this, _, window, cx| this.add_to_chat(window, cx)));
         let icon_button = |id: &'static str, label: &'static str, icon: Icon, enabled: bool| {
             let muted = crate::theme::extra(cx).icon_muted;
@@ -633,7 +632,7 @@ pub fn deleted(cx: &App) -> AnyElement {
         .p_3()
         .tw_xs()
         .text_color(cx.theme().muted_foreground)
-        .child("This side chat was deleted.")
+        .child(t_jsx("This side chat was deleted."))
         .into_any_element()
 }
 

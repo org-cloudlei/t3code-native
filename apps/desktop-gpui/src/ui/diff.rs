@@ -5,6 +5,7 @@
 //! patches four at a time (`useReviewFilePatches`), each header saying when its patch failed or
 //! is partial (`DiffFileStatus`). Virtualized so a large diff lays out only the visible lines.
 
+use crate::i18n::{t_jsx, t_jsx_ctx};
 use super::right_panel::{MenuState, dropdown};
 use super::widgets::{Typography, lucide, tip};
 use crate::model::diff::{
@@ -13,6 +14,7 @@ use crate::model::diff::{
     git_repositories, is_test_file, pair_lines, parse_commits, reached_repositories, ref_choices,
     section_for_path, sort_files, turn_sections, turn_summaries,
 };
+use crate::i18n::{t, t_ctx, t_text, t_with};
 use crate::model::tool_diff::{parse_patch, tool_call_diff};
 use crate::state::Stores;
 use crate::theme;
@@ -866,9 +868,10 @@ impl DiffView {
 
     fn ref_query(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
         if let Some((input, _)) = &self.ref_query {
+            crate::ui::widgets::sync_placeholder(input, t("Search refs..."), window, cx);
             return input.clone();
         }
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search refs..."));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(t("Search refs...")));
         let subscription = cx.subscribe(&input, |this, state, event: &InputEvent, cx| {
             if let InputEvent::Change = event {
                 let query = state.read(cx).value().to_string();
@@ -929,10 +932,10 @@ impl DiffView {
         };
         let status_button = status.map(|status| {
             let (icon, label) = match status {
-                FileStatus::Failed => (Lucide::RotateCw, "Retry loading diff"),
+                FileStatus::Failed => (Lucide::RotateCw, t("Retry loading diff")),
                 FileStatus::Partial => (
                     Lucide::Info,
-                    "This file is too large to show in full. Counts include all changes.",
+                    t("This file is too large to show in full. Counts include all changes."),
                 ),
             };
             let muted = theme.muted_foreground;
@@ -992,9 +995,9 @@ impl DiffView {
                     .rounded(px(6.))
                     .hover(move |d| d.bg(accent))
                     .tooltip(tip(if expanded {
-                        "Collapse diff"
+                        t("Collapse diff")
                     } else {
-                        "Expand diff"
+                        t("Expand diff")
                     }))
                     .child(
                         lucide(if expanded {
@@ -1039,7 +1042,7 @@ impl DiffView {
                     .justify_center()
                     .rounded(px(6.))
                     .hover(move |d| d.bg(accent))
-                    .tooltip(tip("Copy file path"))
+                    .tooltip(tip(t("Copy path")))
                     .child(
                         lucide(Lucide::Copy)
                             .size(px(12.))
@@ -1267,7 +1270,7 @@ impl DiffView {
                     selected.as_deref() == Some(turn.run_id.as_str()),
                     cx,
                 )
-                .child(format!("Turn {}", turn.turn_count))
+                .child(t_text("Turn {1}", &[&turn.turn_count.to_string()], None))
                 .child(
                     div()
                         .ml_auto()
@@ -1307,7 +1310,7 @@ impl DiffView {
         };
         let mut rows: Vec<AnyElement> = Vec::new();
         match &self.commits {
-            None => rows.push(disabled("Loading commits...".into(), cx)),
+            None => rows.push(disabled(t_jsx("Loading commits..."), cx)),
             Some(Err(error)) => rows.push(disabled(error.clone(), cx)),
             Some(Ok((commits, truncated))) => {
                 for commit in commits {
@@ -1366,10 +1369,13 @@ impl DiffView {
                     );
                 }
                 if commits.is_empty() {
-                    rows.push(disabled("No commits on this branch.".into(), cx));
+                    rows.push(disabled(t_jsx("No commits on this branch."), cx));
                 } else if *truncated {
                     rows.push(disabled(
-                        format!("Showing latest {} commits", commits.len()),
+                        t_with(
+                            "{count, plural, one {Showing latest {count} commits} other {Showing latest {count} commits}}",
+                            &[("count", &crate::i18n::number(commits.len()))],
+                        ),
                         cx,
                     ));
                 }
@@ -1413,7 +1419,7 @@ impl DiffView {
         let menu = open.then(|| {
             let latest = turns.first().map(|t| t.run_id.clone());
             let on_latest = matches!(&selection, Selection::Turn { run_id } if Some(run_id) == latest.as_ref());
-            let submenu_row = |id: &'static str, text: &'static str, which: Submenu, cx: &mut Context<Self>| {
+            let submenu_row = |id: &'static str, text: String, which: Submenu, cx: &mut Context<Self>| {
                 let active = self.submenu == Some(which);
                 let accent = theme.accent;
                 super::popup::item(id, cx)
@@ -1450,13 +1456,13 @@ impl DiffView {
                 menu = menu
                     .child(
                         Self::radio("scope-changes", matches!(selection, Selection::Branch { .. }), cx)
-                            .child("Changes")
+                            .child(t_jsx("Changes"))
                             .on_hover(Self::close_submenu(cx))
                             .on_click(cx.listener(|this, _, _, cx| this.select_scope(false, cx))),
                     )
                     .child(
                         Self::radio("scope-uncommitted", selection == Selection::Unstaged, cx)
-                            .child("Uncommitted")
+                            .child(t_jsx("Uncommitted"))
                             .on_hover(Self::close_submenu(cx))
                             .on_click(cx.listener(|this, _, _, cx| this.select_scope(true, cx))),
                     );
@@ -1464,7 +1470,7 @@ impl DiffView {
             menu = menu.child(
                 Self::radio("scope-latest", on_latest, cx)
                     .when(latest.is_none(), |d| d.opacity(0.64).cursor_default())
-                    .child("Latest turn")
+                    .child(t_jsx("Latest turn"))
                     .on_hover(Self::close_submenu(cx))
                     .when_some(latest.clone(), |d, run| {
                         d.on_click(cx.listener(move |this, _, _, cx| {
@@ -1472,9 +1478,9 @@ impl DiffView {
                         }))
                     }),
             );
-            menu = menu.child(submenu_row("scope-turn", "Turn", Submenu::Turns, cx));
+            menu = menu.child(submenu_row("scope-turn", t_jsx_ctx("Turn", "agent turn"), Submenu::Turns, cx));
             if !turns_only {
-                menu = menu.child(submenu_row("scope-commits", "Commits", Submenu::Commits, cx));
+                menu = menu.child(submenu_row("scope-commits", t_jsx("Commits"), Submenu::Commits, cx));
             }
             let sub = match self.submenu {
                 Some(Submenu::Turns) => Some((self.render_turns(turns, cx), 4. + 32. * if turns_only { 1. } else { 3. })),
@@ -1589,7 +1595,10 @@ impl DiffView {
             if query.trim().is_empty() {
                 rows.push(
                     row("base-automatic".into(), selected.is_none(), cx)
-                        .child(div().min_w_0().truncate().child("Automatic"))
+                        .child(div().min_w_0().truncate().child(t_jsx_ctx(
+                            "Automatic",
+                            "compare against the default base ref",
+                        )))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.select(Selection::Branch { base: None }, cx)
                         }))
@@ -1620,7 +1629,7 @@ impl DiffView {
                 };
                 let trailing: AnyElement = if both {
                     switch(SharedString::from(format!("base-remote-{}", choice.id)), use_remote, cx)
-                    .tooltip(tip(format!("Use remote version of {}", choice.label)))
+                    .tooltip(tip(t_with("Use remote version of {ref}", &[("ref", &choice.label)])))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         if let Some(next) = toggle_to.clone() {
@@ -1631,7 +1640,7 @@ impl DiffView {
                 } else if choice.remote.is_some() {
                     div()
                         .id(SharedString::from(format!("base-remote-only-{}", choice.id)))
-                        .tooltip(tip("Remote only"))
+                        .tooltip(tip(t_jsx("Remote only")))
                         .child(
                             lucide(Lucide::Check)
                                 .size(px(12.))
@@ -1714,7 +1723,7 @@ impl DiffView {
                                     .py_2()
                                     .tw_sm()
                                     .text_color(theme.muted_foreground)
-                                    .child("No matching refs."),
+                                    .child(t_jsx("No matching refs.")),
                             )
                         }),
                 );
@@ -1778,24 +1787,24 @@ impl DiffView {
                 .and_then(|p| p.source.commit_subject.clone())
         });
         let scope_label = match &selection {
-            Selection::Branch { .. } => "Changes".to_owned(),
-            Selection::Unstaged => "Uncommitted".to_owned(),
-            Selection::Commit { sha, .. } => commit_subject
+            Selection::Branch { .. } => t("Changes"),
+            Selection::Unstaged => t("Uncommitted"),
+            Selection::Commit { .. } => commit_subject
                 .clone()
-                .unwrap_or_else(|| format!("Commit {}", sha.chars().take(7).collect::<String>())),
-            Selection::Turn { run_id } if Some(run_id.as_str()) == latest => "Latest turn".to_owned(),
+                .unwrap_or_else(|| t_ctx("Commit", "a git commit")),
+            Selection::Turn { run_id } if Some(run_id.as_str()) == latest => t("Latest turn"),
             Selection::Turn { run_id } => {
                 let count = turns.iter().find(|t| t.run_id == *run_id).map(|t| t.turn_count);
-                format!("Turn {}", count.map_or_else(|| "?".to_owned(), |c| c.to_string()))
+                t_with("Turn {count}", &[("count", &count.map_or_else(|| "?".to_owned(), crate::i18n::number))])
             }
-            Selection::ToolCall { .. } => "Tool call".to_owned(),
+            Selection::ToolCall { .. } => t("Tool call"),
         };
         let scope = self.render_scope(scope_label, turns, cx);
         let base_label = preview
             .as_ref()
             .and_then(|p| p.base_ref.clone())
             .or_else(|| selection.base().map(str::to_owned))
-            .unwrap_or_else(|| "Automatic".into());
+            .unwrap_or_else(|| t_ctx("Automatic", "compare against the default base ref"));
         // `canSelectBranchBase`: only the branch scope compares against a chosen target.
         let refs = matches!(selection, Selection::Branch { .. }).then(|| {
             let refs_room = width - 16. - 8. - END_GROUP - 83. - 12.;
@@ -1816,7 +1825,7 @@ impl DiffView {
                                 .debug_selector(|| "vs".into())
                                 .flex_none()
                                 .tooltip(tip(refs_tip))
-                                .child("vs"),
+                                .child(t_jsx("vs")),
                         )
                     } else {
                         d.child(
@@ -1909,7 +1918,7 @@ impl DiffView {
                         d.hover(move |s| s.bg(hover).text_color(fg))
                     }
                 })
-                .tooltip(tip(label))
+                .tooltip(tip(t(label)))
                 .child(lucide(icon).size(px(14.)).opacity(0.8))
         };
         let test_count = preview
@@ -1943,9 +1952,9 @@ impl DiffView {
                 d.child(
                     ghost("diff-refresh", Lucide::RefreshCw, cx)
                         .tooltip(tip(if refreshing {
-                            "Refreshing diff…"
+                            t("Refreshing diff…")
                         } else {
-                            "Refresh diff"
+                            t("Refresh diff")
                         }))
                         .on_click(cx.listener(|this, _, _, cx| this.fetch(cx))),
                 )
@@ -1962,9 +1971,9 @@ impl DiffView {
                         cx,
                     )
                     .tooltip(tip(if all_collapsed {
-                        "Expand all files"
+                        t("Expand all files")
                     } else {
-                        "Collapse all files"
+                        t("Collapse all files")
                     }))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_all(cx))),
                 )
@@ -1989,9 +1998,9 @@ impl DiffView {
             .child(
                 toggle("diff-wrap", Lucide::TextWrap, wrap, theme.foreground)
                     .tooltip(tip(if wrap {
-                        "Disable line wrapping"
+                        t("Disable line wrapping")
                     } else {
-                        "Enable line wrapping"
+                        t("Enable line wrapping")
                     }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.wrap = Some(!wrap);
@@ -2002,9 +2011,9 @@ impl DiffView {
             .child(
                 toggle("diff-whitespace", Lucide::Pilcrow, ignore, theme.foreground)
                     .tooltip(tip(if ignore {
-                        "Show whitespace changes"
+                        t("Show whitespace changes")
                     } else {
-                        "Hide whitespace changes"
+                        t("Hide whitespace changes")
                     }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.ignore_whitespace = Some(!ignore);
@@ -2016,12 +2025,12 @@ impl DiffView {
                 d.child(
                     toggle("diff-hide-tests", Lucide::FlaskConicalOff, hide, theme.foreground)
                         .tooltip(tip(if hide {
-                            format!(
-                                "Show {test_count} hidden test {}",
-                                if test_count == 1 { "file" } else { "files" }
+                            t_with(
+                                "{count, plural, one {Show {count} hidden test file} other {Show {count} hidden test files}}",
+                                &[("count", &crate::i18n::number(test_count))],
                             )
                         } else {
-                            "Hide test files".to_owned()
+                            t("Hide test files")
                         }))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.hide_tests = !hide;
@@ -2038,9 +2047,9 @@ impl DiffView {
                         theme.foreground,
                     )
                     .tooltip(tip(if self.tree_open {
-                        "Hide file tree"
+                        t("Hide file tree")
                     } else {
-                        "Show file tree"
+                        t("Show file tree")
                     }))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.tree_open = !this.tree_open;
@@ -2344,7 +2353,7 @@ impl DiffView {
             .as_ref()
             .map(|c| c.project_name.clone())
             .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| "Project folder".into());
+            .unwrap_or_else(|| t("Project folder"));
         let sections = self.turn_diff.as_ref().map(|d| turn_sections(d, &root)).unwrap_or_default();
         if sections.iter().any(|s| s.repository_path.is_some()) { sections } else { Vec::new() }
     }
@@ -2442,7 +2451,7 @@ impl DiffView {
             .as_ref()
             .map(|c| c.project_name.clone())
             .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| "Project folder".into());
+            .unwrap_or_else(|| t("Project folder"));
         let current = self.git_repository(cx);
         let mut rows = Vec::new();
         if self.is_repo(cx) {
@@ -2481,7 +2490,7 @@ impl DiffView {
         let selected = sections.iter().find(|s| Some(&s.key) == filter.as_ref()).cloned();
         let mut rows = vec![
             Self::radio("diff-section-all", selected.is_none(), cx)
-                .child("All repositories")
+                .child(t_jsx("All repositories"))
                 .on_click(cx.listener(|this, _, _, cx| this.select_section(None, cx)))
                 .into_any_element(),
         ];
@@ -2506,7 +2515,7 @@ impl DiffView {
                     .into_any_element(),
             );
         }
-        let label = selected.map_or_else(|| "All repositories".to_owned(), |s| s.name);
+        let label = selected.map_or_else(|| t("All repositories"), |s| s.name);
         Some(self.picker("diff-section", label, |this| &mut this.section_menu, rows, cx))
     }
 
@@ -2522,17 +2531,17 @@ impl DiffView {
             .p_3()
             .gap_3()
             .tw_xs()
-            .child(div().text_color(theme.muted_foreground).child("The provider recorded file content without a diff."))
+            .child(div().text_color(theme.muted_foreground).child(t_jsx("The provider recorded file content without a diff.")))
             .children(content.into_iter().map(|(label, text)| {
                 v_flex()
                     .gap_1()
-                    .child(div().text_color(theme.muted_foreground).child(label))
+                    .child(div().text_color(theme.muted_foreground).child(t(&label)))
                     .child(
                         div()
                             .font_family(theme.mono_font_family.clone())
                             .tw_2xs()
                             .map(|d| if wrap { d } else { d.whitespace_nowrap() })
-                            .child(if text.is_empty() { "Empty content.".to_owned() } else { text }),
+                            .child(if text.is_empty() { t("Empty content.") } else { text }),
                     )
             }))
             .into_any_element()
@@ -2540,7 +2549,7 @@ impl DiffView {
 
     fn render_notices(&self, cx: &App) -> Vec<AnyElement> {
         let theme = cx.theme();
-        let strip = |text: &'static str| {
+        let strip = |text: String| {
             div()
                 .flex_none()
                 .border_b_1()
@@ -2559,25 +2568,28 @@ impl DiffView {
         };
         if preview.source.incomplete {
             notices.push(strip(if self.error.is_some() {
-                "Showing tracked changes. Untracked changes could not be loaded. Refresh to retry."
+                t("Showing tracked changes. Untracked changes could not be loaded. Refresh to retry.")
             } else {
-                "Showing tracked changes. Checking untracked files..."
+                t("Showing tracked changes. Checking untracked files...")
             }));
         }
         if preview.truncated && !preview.lazy() {
             notices.push(strip(if self.selection().is_git() && !preview.files.is_empty() {
-                "This preview exceeds the size limit. Changes shown are incomplete. Totals include all changes."
+                t("This preview exceeds the size limit. Changes shown are incomplete. Totals include all changes.")
             } else {
-                "This preview exceeds the size limit. Changes shown are incomplete."
+                t("This preview exceeds the size limit. Changes shown are incomplete.")
             }));
         }
         if let Some((_, recorded)) = &self.tool_call
             && !preview.files.is_empty()
             && *recorded > preview.files.len()
         {
-            let text = format!(
-                "This tool call changed {recorded} files. The recorded patch omits {} of them.",
-                recorded - preview.files.len()
+            let text = t_with(
+                "This tool call changed {recorded} files. The recorded patch omits {omitted} of them.",
+                &[
+                    ("recorded", &crate::i18n::number(recorded)),
+                    ("omitted", &crate::i18n::number(recorded - preview.files.len())),
+                ],
             );
             notices.push(
                 div()
@@ -2754,11 +2766,11 @@ impl Render for DiffView {
             .as_ref()
             .map_or(0, |p| p.files.iter().filter(|f| is_test_file(&f.path)).count());
         let body: AnyElement = if no_folder {
-            message("Select a thread to inspect turn diffs.".into())
+            message(t_jsx("Select a thread to inspect turn diffs."))
         } else if !is_repo && self.git_repositories(cx).is_empty() && !self.has_repository_changes(cx) && !tool_call {
-            message("Turn diffs are unavailable because this project is not a git repository.".into())
+            message(t_jsx("Turn diffs are unavailable because this project is not a git repository."))
         } else if matches!(selection, Selection::Turn { .. }) && turns.is_empty() {
-            message("No completed turns yet.".into())
+            message(t_jsx("No completed turns yet."))
         } else if let Some(content) = recorded_content {
             self.render_recorded_content(content, cx)
         } else if self.preview.is_none() {
@@ -2774,21 +2786,20 @@ impl Render for DiffView {
                     )
                     .into_any_element(),
                 _ => message(
-                    match &selection {
+                    t(match &selection {
                         Selection::ToolCall { .. } => "Loading tool call diff...",
                         Selection::Turn { .. } => "Loading checkpoint diff...",
                         Selection::Unstaged => "Loading uncommitted changes...",
                         Selection::Commit { .. } => "Loading commit...",
                         Selection::Branch { .. } => "Loading changes...",
-                    }
-                    .into(),
+                    }),
                 ),
             }
         } else if self.preview.as_ref().is_some_and(|p| p.files.is_empty()) {
             message(if self.preview.as_ref().is_some_and(|p| p.truncated) {
-                "No patch available for this selection.".into()
+                t("No patch available for this selection.")
             } else {
-                "No net changes in this selection.".into()
+                t("No net changes in this selection.")
             })
         } else if shown.is_empty() && test_count > 0 {
             let link = theme.foreground;
@@ -2801,9 +2812,9 @@ impl Render for DiffView {
                 .px_3()
                 .tw_xs()
                 .text_color(theme.muted_foreground.opacity(0.7))
-                .child(format!(
-                    "{test_count} test {} hidden",
-                    if test_count == 1 { "file" } else { "files" }
+                .child(t_with(
+                    "{count, plural, one {{count} test file hidden} other {{count} test files hidden}}",
+                    &[("count", &crate::i18n::number(test_count))],
                 ))
                 .child(
                     div()
@@ -2811,7 +2822,7 @@ impl Render for DiffView {
                         .cursor_pointer()
                         .text_color(link)
                         .underline()
-                        .child("Show test files")
+                        .child(t("Show test files"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.hide_tests = false;
                             this.rebuild(cx);

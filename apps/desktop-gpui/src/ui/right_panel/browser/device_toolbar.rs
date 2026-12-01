@@ -1,7 +1,9 @@
 //! `BrowserDeviceToolbar` over an emulated viewport, with `BrowserViewportResizeHandles` and
 //! the drag of `useBrowserViewportResize`.
 
+use crate::i18n::{t_jsx, t_jsx_ctx};
 use super::super::{MenuState, dropdown, icon_xs};
+use crate::i18n::{t, t_ctx, t_with};
 use super::{BrowserStore, TabKey};
 use crate::model::browser::viewport::{self as model, Direction, Layout, Size, Viewport};
 use crate::ui::popup;
@@ -337,7 +339,7 @@ impl DeviceToolbar {
                 .cursor(cursor)
                 .text_color(grip_color(direction))
                 .hover(move |s| s.text_color(hover))
-                .tooltip(tip(format!("{label}. Use arrow keys to resize.")))
+                .tooltip(tip(t_with("{label}. Use arrow keys to resize.", &[("label", &t(label))])))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -442,7 +444,10 @@ impl DeviceToolbar {
         let theme = cx.theme().clone();
         let setting = self.setting(cx);
         let selected = model::selected_preset(&setting);
-        let label = selected.map_or("Responsive", |p| p.label);
+        let label = selected.map_or_else(
+            || t_ctx("Responsive", "browser viewport preset that follows the panel size"),
+            |p| p.label.to_owned(),
+        );
         let open = self.select.open;
         let hover = theme.accent;
         let trigger = h_flex()
@@ -480,10 +485,10 @@ impl DeviceToolbar {
                 .child(
                     popup::item("preset-responsive", cx)
                         .child(check(selected.is_none(), cx))
-                        .child("Responsive")
+                        .child(t_ctx("Responsive", "browser viewport preset that follows the panel size"))
                         .on_click(cx.listener(|this, _, _, cx| this.select_preset(None, cx))),
                 )
-                .child(popup::label("Standard", cx));
+                .child(popup::label(t_jsx_ctx("Standard", "group of standard device sizes"), cx));
             for preset in model::PRESETS {
                 menu = menu.child(
                     popup::item(SharedString::from(format!("preset-{}", preset.id)), cx)
@@ -541,7 +546,7 @@ impl Render for DeviceToolbar {
             cx,
         )
         .when(locked, |d| d.text_color(theme.foreground))
-        .tooltip(tip(if locked { "Unlock aspect ratio" } else { "Lock aspect ratio" }))
+        .tooltip(tip(t_jsx(if locked { "Unlock aspect ratio" } else { "Lock aspect ratio" })))
         .when(pending || !valid, |d| d.opacity(0.64).cursor_default())
         .when(!pending && valid, |d| {
             d.on_click(cx.listener(|this, _, _, cx| {
@@ -563,12 +568,12 @@ impl Render for DeviceToolbar {
                 let accent = theme.accent;
                 move |d| d.bg(accent)
             })
-            .tooltip(tip("Rotate viewport"))
+            .tooltip(tip(t("Rotate viewport")))
             .child(svg().path("app-icons/ScreenRotation.svg").size(px(14.)).text_color(crate::theme::extra(cx).icon_muted))
             .when(pending, |d| d.opacity(0.64).cursor_default())
             .when(!pending, |d| d.on_click(cx.listener(|this, _, _, cx| this.rotate(cx))));
         let close = icon_xs("viewport-close", Lucide::X, false, false, cx)
-            .tooltip(tip("Close device toolbar"))
+            .tooltip(tip(t("Close device toolbar")))
             .when(!pending, |d| {
                 d.on_click(cx.listener(|this, _, _, cx| {
                     this.locked = false;
@@ -596,7 +601,7 @@ impl Render for DeviceToolbar {
                         .tw_2xs()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.muted_foreground)
-                        .child("Dimensions"),
+                        .child(t_jsx("Dimensions")),
                 )
             })
             .child(self.render_select(toolbar_width >= 440., cx))

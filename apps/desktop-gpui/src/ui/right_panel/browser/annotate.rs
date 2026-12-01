@@ -468,8 +468,8 @@ impl Annotation {
                 if shot.is_none() {
                     let stores = Stores::get(cx);
                     stores.show_toast(
-                        crate::model::toast::Toast::error("Could not capture the picked element")
-                            .description("The annotation was kept without the screenshot.")
+                        crate::model::toast::Toast::error(crate::i18n::t("Could not capture the picked element"))
+                            .description(crate::i18n::t("The annotation was kept without the screenshot."))
                             .stacked(),
                         cx,
                     );

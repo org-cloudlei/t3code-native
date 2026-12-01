@@ -3,7 +3,9 @@
 //! `search/ProjectContentSearchDialog.tsx` ("Search in <project>", `projects.searchContents`).
 //! Both open in the command palette's place and open their pick as a file tab.
 
+use crate::i18n::t_jsx;
 use super::surfaces::SurfaceContext;
+use crate::i18n::{number, t, t_ctx, t_with};
 use crate::state::Stores;
 use crate::theme;
 use crate::ui::markdown::syntax;
@@ -266,9 +268,9 @@ impl SearchView {
         let stores = Stores::get(cx);
         let target = SurfaceContext::resolve(&stores, cx);
         let placeholder = match (mode, target.cwd.is_some()) {
-            (Mode::Files, _) => "Search files…".to_owned(),
-            (Mode::Content, true) => format!("Search in {}", target.project_name),
-            (Mode::Content, false) => "Search project contents…".to_owned(),
+            (Mode::Files, _) => t("Search files…"),
+            (Mode::Content, true) => t_with("Search in {project}", &[("project", &target.project_name)]),
+            (Mode::Content, false) => t("Search project contents…"),
         };
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let subscriptions = vec![cx.subscribe(&input, |this, state, event: &InputEvent, cx| {
@@ -382,7 +384,7 @@ impl SearchView {
                         }
                     }
                     Ok(Err(error)) => results.error = Some(error),
-                    Err(_) => results.error = Some("Workspace query failed.".into()),
+                    Err(_) => results.error = Some(t("Workspace query failed.")),
                 }
                 this.results = results;
                 this.selected = 0;
@@ -509,8 +511,11 @@ impl SearchView {
                 .text_color(theme.foreground)
                 .into_any_element())
         };
-        let group =
-            |keys: Vec<Div>, label: &'static str| h_flex().gap_1().children(keys).child(label);
+        let group = |keys: Vec<Div>, label: String| h_flex().gap_1().children(keys).child(label);
+        let back = match self.mode {
+            Mode::Files => t_ctx("Back", "button, leaves the file picker"),
+            Mode::Content => t("Back"),
+        };
         h_flex()
             .h(px(FOOTER))
             .flex_none()
@@ -529,10 +534,10 @@ impl SearchView {
                     .gap_3()
                     .child(group(
                         vec![arrow(Lucide::ArrowUp), arrow(Lucide::ArrowDown)],
-                        "Navigate",
+                        t_jsx("Navigate"),
                     ))
-                    .child(group(vec![key("Enter")], "Open file"))
-                    .child(group(vec![key("Esc")], "Back")),
+                    .child(group(vec![key("Enter")], t("Open file")))
+                    .child(group(vec![key("Esc")], back)),
             )
     }
 
@@ -572,7 +577,7 @@ impl SearchView {
                 }
             })
             .when(enabled, |d| d.cursor_pointer())
-            .tooltip(tip(label))
+            .tooltip(tip(t(label)))
             .child(glyph)
             .when(enabled, |d| {
                 d.on_click(cx.listener(move |this, _, _, cx| {
@@ -809,20 +814,23 @@ impl SearchView {
         };
         let results = self.results.matches.len();
         let (text, danger) = if self.pending {
-            ("Searching…".to_owned(), false)
+            (t_jsx("Searching…"), false)
         } else if let Some(error) = &self.results.error {
             (error.clone(), true)
         } else if self.query.chars().count() > CONTENT_QUERY_MAX {
             (
-                format!("Search is limited to {CONTENT_QUERY_MAX} characters."),
+                t_with("Search is limited to {count} characters.", &[("count", &number(CONTENT_QUERY_MAX))]),
                 true,
             )
         } else if self.results.invalid_regex {
-            ("Invalid regular expression".to_owned(), true)
-        } else if self.results.truncated {
-            (format!("{results}+ results in {files} files"), false)
+            (t_jsx("Invalid regular expression"), true)
         } else {
-            (format!("{results} results in {files} files"), false)
+            let source = if self.results.truncated {
+                "{results}+ results in {files} files"
+            } else {
+                "{results} results in {files} files"
+            };
+            (t_with(source, &[("results", &number(results)), ("files", &number(files))]), false)
         };
         Some(
             h_flex()
@@ -852,7 +860,7 @@ impl SearchView {
 
     fn empty_message(&self) -> String {
         if self.cwd.is_none() {
-            return "Open a project to search its files.".into();
+            return t_jsx("Open a project to search its files.");
         }
         match self.mode {
             Mode::Files => {
@@ -860,22 +868,22 @@ impl SearchView {
                     error.clone()
                 } else if self.pending || self.results.query.is_none() {
                     if self.query.trim().is_empty() {
-                        "Indexing workspace files…".into()
+                        t("Indexing workspace files…")
                     } else {
-                        "Searching workspace files…".into()
+                        t("Searching workspace files…")
                     }
                 } else if self.query.trim().is_empty() {
-                    "No files found.".into()
+                    t("No files found.")
                 } else {
-                    "No matching files.".into()
+                    t("No matching files.")
                 }
             }
             Mode::Content => {
                 if !self.query.trim().is_empty() && !self.pending && self.results.error.is_none()
                 {
-                    "No results found.".into()
+                    t("No results found.")
                 } else {
-                    "Type to search across your project.".into()
+                    t("Type to search across your project.")
                 }
             }
         }

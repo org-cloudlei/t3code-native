@@ -3,6 +3,7 @@
 //! separate window, or closes it. A page in a child window (Linux, Windows) can't have GPUI drawn
 //! over it, so there the page starts under a strip that holds the handle.
 
+use crate::i18n::t_jsx;
 use super::super::icon_xs;
 use super::super::webview::DRAWS_OVER_PAGE;
 use super::{BrowserStore, TabKey};
@@ -262,7 +263,7 @@ impl Render for MiniPlayer {
                 .bg(theme.muted)
                 .tw_xs()
                 .text_color(theme.muted_foreground)
-                .child("Reconnecting preview…")
+                .child(t_jsx("Reconnecting preview…"))
                 .into_any_element(),
         };
         let pill_key = key.clone();
@@ -283,13 +284,13 @@ impl Render for MiniPlayer {
                 .shadow_lg()
                 .child(
                     icon_xs("mini-open-panel", Lucide::PanelRight, false, false, cx)
-                        .tooltip(tip("Open in right panel"))
+                        .tooltip(tip(t_jsx("Open in right panel")))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, _, cx| this.open_in_panel(&pill_key, cx))),
                 )
                 .child(
                     icon_xs("mini-separate", Lucide::PictureInPicture2, false, separate, cx)
-                        .tooltip(tip(if separate { "Close separate window" } else { "Pop into separate window" }))
+                        .tooltip(tip(crate::i18n::t(if separate { "Close separate window" } else { "Pop into separate window" })))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let key = separate_key.clone();
@@ -298,7 +299,7 @@ impl Render for MiniPlayer {
                 )
                 .child(
                     icon_xs("mini-close", Lucide::X, false, false, cx)
-                        .tooltip(tip("Close floating preview"))
+                        .tooltip(tip(t_jsx("Close floating preview")))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let thread = close_key.0.clone();

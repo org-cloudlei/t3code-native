@@ -2,6 +2,7 @@
 //! (`hooks/usePreviewPanelInlineSize.ts`). A surface is data here; `ui::right_panel::surfaces`
 //! gives each kind its body.
 
+use crate::i18n::t;
 use serde::{Deserialize, Serialize};
 
 /// `PREVIEW_PANEL_MIN_WIDTH`, `PREVIEW_PANEL_DEFAULT_WIDTH`, `SIBLING_COLUMN_MIN_WIDTH`.
@@ -299,20 +300,20 @@ impl Surface {
     /// comes from its session, which the caller asks instead.
     pub fn title(&self, terminal_label: impl Fn(&str) -> String) -> String {
         match self {
-            Surface::Browser { .. } => "Browser".into(),
+            Surface::Browser { .. } => t("Browser"),
             Surface::Terminal {
                 active_terminal_id, ..
             } => terminal_label(active_terminal_id),
-            Surface::Files => "Files".into(),
+            Surface::Files => t("Files"),
             Surface::File { relative_path, .. } => relative_path
                 .rsplit(['/', '\\'])
                 .next()
                 .unwrap_or(relative_path)
                 .to_owned(),
-            Surface::Diff => "Diff".into(),
-            Surface::PullRequest { number: 0, .. } => "Pull request".into(),
+            Surface::Diff => t("Diff"),
+            Surface::PullRequest { number: 0, .. } => t("Pull request"),
             Surface::PullRequest { number, .. } => format!("#{number}"),
-            Surface::LinkedItems => "Linked items".into(),
+            Surface::LinkedItems => t("Linked items"),
             Surface::Issue { key, .. } => {
                 if !key.is_empty() && key.chars().all(|c| c.is_ascii_digit()) {
                     format!("#{key}")
@@ -322,8 +323,8 @@ impl Surface {
             }
             Surface::Device { target } => target
                 .as_ref()
-                .map_or_else(|| "Device".into(), |target| target.name.clone()),
-            Surface::Thread { .. } => "Side chat".into(),
+                .map_or_else(|| t("Device"), |target| target.name.clone()),
+            Surface::Thread { .. } => t("Thread"),
         }
     }
 }

@@ -586,10 +586,13 @@ impl OfficePreview {
 
     fn details(&self) -> String {
         let count = self.sizes.len();
+        let fit = crate::i18n::t("Fit to width");
         match self.format {
-            Format::Word if self.more => format!("{count}+ pages · Fit to width"),
-            Format::Word => format!("{} · Fit to width", plural(count, "page", "pages")),
-            Format::Slides => format!("{} · Fit to width", plural(count, "slide", "slides")),
+            Format::Word if self.more => {
+                format!("{} · {fit}", crate::i18n::t_with("{count}+ pages", &[("count", &count.to_string())]))
+            }
+            Format::Word => format!("{} · {fit}", plural(count, "page", "pages")),
+            Format::Slides => format!("{} · {fit}", plural(count, "slide", "slides")),
             Format::Sheets => plural(self.sheets.len(), "sheet", "sheets"),
         }
     }
@@ -654,7 +657,10 @@ impl OfficePreview {
                                 .flex_1()
                                 .text_center()
                                 .tw_xs()
-                                .child(format!("Slide {} of {count}", current + 1)),
+                                .child(crate::i18n::t_with(
+                                    "Slide {page} of {count}",
+                                    &[("page", &(current + 1).to_string()), ("count", &count.to_string())],
+                                )),
                         )
                         .child(
                             action("slide-next", Lucide::ChevronRight, "Next slide", None, current + 1 < count, cx)
@@ -924,7 +930,10 @@ impl Render for OfficePreview {
             Status::Failed(error) => {
                 return unsupported(
                     "",
-                    Some(format!("{error} Save it or open it in another app.")),
+                    Some(crate::i18n::t_with(
+                        "{error} Save it or open it in another app.",
+                        &[("error", &crate::i18n::t(error))],
+                    )),
                     cx,
                 );
             }

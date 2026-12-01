@@ -76,9 +76,9 @@ impl Render for MermaidPreview {
                 .p_6()
                 .tw_xs()
                 .text_color(theme.muted_foreground)
-                .child(
+                .child(crate::i18n::t_jsx(
                     "This diagram contains resource URLs, markup, node metadata, or custom configuration. Show Mermaid source to inspect it safely.",
-                )
+                ))
                 .into_any_element();
         }
         let view = cx.entity_id();
@@ -93,9 +93,10 @@ impl Render for MermaidPreview {
                         h_flex()
                             .justify_between()
                             .gap_2()
-                            .child(div().tw_xs().text_color(theme.danger).child(format!(
-                                "Unable to render diagram: {}",
-                                failure.message.split_whitespace().collect::<Vec<_>>().join(" ")
+                            .child(div().tw_xs().text_color(theme.danger).child(crate::i18n::t_text(
+                                "Unable to render diagram: {1}",
+                                &[&failure.message.split_whitespace().collect::<Vec<_>>().join(" ")],
+                                None,
                             )))
                             .when(failure.load, |d| {
                                 d.child(
@@ -110,7 +111,7 @@ impl Render for MermaidPreview {
                                         .font_weight(FontWeight::MEDIUM)
                                         .cursor_pointer()
                                         .hover(move |s| s.bg(accent))
-                                        .child("Retry")
+                                        .child(crate::i18n::t_jsx("Retry"))
                                         .on_click(move |_, _, cx| {
                                             retry_diagram(&retry, cx);
                                             cx.notify(view);
@@ -164,7 +165,7 @@ impl Render for MermaidPreview {
                         crate::ui::media::viewer::open(
                             crate::ui::media::Preview {
                                 items: vec![crate::ui::media::Item {
-                                    name: "Mermaid diagram".into(),
+                                    name: crate::i18n::t("Mermaid diagram").into(),
                                     kind: crate::ui::media::Kind::Diagram(expand.clone(), key),
                                     vector: true,
                                     snapshot: None,

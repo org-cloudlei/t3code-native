@@ -8,6 +8,7 @@ pub mod browser;
 pub mod device;
 pub mod editor;
 pub mod files;
+pub mod l10n;
 pub mod linked_items;
 pub mod preview;
 pub mod search;
@@ -17,7 +18,9 @@ pub mod webview;
 
 use super::chrome::{CONTROLS_RIGHT, top_bar};
 use super::widgets::{Typography, kbd, lucide, tip};
+use crate::i18n::{t, t_with};
 use crate::model::right_panel::{self as model, Launcher, PanelState, Surface};
+use crate::i18n::t_jsx;
 use crate::state::{Page, Route, Stores};
 use crate::theme;
 use gpui_kit::assets::IconName as Lucide;
@@ -395,19 +398,23 @@ pub fn close_surfaces(
         .collect();
     let (title, description) = if let [label] = labels.as_slice() {
         (
-            format!("Close terminal \"{label}\"?"),
-            "This stops the running process and clears its history.".to_owned(),
+            t_with("Close terminal \"{label}\"?", &[("label", label)]),
+            t("This stops the running process and clears its history."),
         )
     } else {
+        let quoted = labels
+            .iter()
+            .map(|label| format!("\"{label}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
         (
-            format!("Close {} terminals?", labels.len()),
-            format!(
-                "This stops their running processes and clears their histories: {}.",
-                labels
-                    .iter()
-                    .map(|label| format!("\"{label}\""))
-                    .collect::<Vec<_>>()
-                    .join(", ")
+            t_with(
+                "Close {count, plural, one {{count} terminal} other {{count} terminals}}?",
+                &[("count", &crate::i18n::number(labels.len()))],
+            ),
+            t_with(
+                "This stops their running processes and clears their histories: {labels}.",
+                &[("labels", &quoted)],
             ),
         )
     };
@@ -418,7 +425,8 @@ pub fn close_surfaces(
             .title(title.clone())
             .description(description.clone())
             .show_cancel(true)
-            .ok_text("Confirm")
+            .cancel_text(t_jsx("Cancel"))
+            .ok_text(t_jsx("Confirm"))
             .ok_variant(ButtonVariant::Danger)
             .on_ok(move |_, _, cx| {
                 finish(cx);
@@ -562,7 +570,7 @@ pub fn terminal_and_panel_toggles(stores: &Stores, cx: &App) -> [AnyElement; 2] 
         layout.terminal_open(&key),
         cx,
     )
-    .tooltip(tip(super::keys::titled("Toggle terminal drawer", "terminal.toggle", cx)))
+    .tooltip(tip(super::keys::titled(&t("Toggle terminal drawer"), "terminal.toggle", cx)))
     .on_click(move |_, _, cx| super::terminal::toggle(&terminal_stores, cx));
     let right_stores = stores.clone();
     let right = panel_toggle(
@@ -571,7 +579,7 @@ pub fn terminal_and_panel_toggles(stores: &Stores, cx: &App) -> [AnyElement; 2] 
         layout.right_open(&key),
         cx,
     )
-    .tooltip(tip(super::keys::titled("Toggle right panel", "rightPanel.toggle", cx)))
+    .tooltip(tip(super::keys::titled(&t("Toggle right panel"), "rightPanel.toggle", cx)))
     .on_click(move |_, _, cx| toggle(&right_stores, cx));
     [terminal.into_any_element(), right.into_any_element()]
 }
@@ -586,7 +594,7 @@ fn maximize_toggle(stores: &Stores, cx: &App) -> AnyElement {
     } else {
         (Lucide::Maximize2, "Maximize panel")
     };
-    let label = super::keys::titled(label, "rightPanel.toggleMaximized", cx);
+    let label = super::keys::titled(&t(label), "rightPanel.toggleMaximized", cx);
     let stores = stores.clone();
     panel_toggle("toggle-maximize", icon, maximized, cx)
         .tooltip(tip(label))
@@ -1112,7 +1120,7 @@ impl RightPanelView {
                 close_surfaces(&aux_stores, &aux_key, vec![aux_surface.clone()], window, cx)
             })
             .context_menu(move |menu, _, _| {
-                let item = |label: &'static str, disabled: bool, action: TabAction| {
+                let item = |label: String, disabled: bool, action: TabAction| {
                     let view = menu_view.clone();
                     let key = menu_key.clone();
                     let surface = menu_surface.clone();
@@ -1127,16 +1135,16 @@ impl RightPanelView {
                 let file = matches!(menu_surface, Surface::File { .. });
                 menu.min_w(px(180.))
                     .when(file, |menu| {
-                        menu.item(item("Copy path", false, TabAction::CopyPath))
+                        menu.item(item(t("Copy path"), false, TabAction::CopyPath))
                     })
-                    .item(item("Close", false, TabAction::Close))
-                    .item(item("Close others", count <= 1, TabAction::CloseOthers))
+                    .item(item(t("Close"), false, TabAction::Close))
+                    .item(item(t("Close others"), count <= 1, TabAction::CloseOthers))
                     .item(item(
-                        "Close to the right",
+                        t("Close to the right"),
                         index + 1 >= count,
                         TabAction::CloseToRight,
                     ))
-                    .item(item("Close all", count == 0, TabAction::CloseAll))
+                    .item(item(t("Close all"), count == 0, TabAction::CloseAll))
             });
         tab.into_any_element()
     }
@@ -1195,7 +1203,7 @@ impl RightPanelView {
         let open = self.menu.open;
         let trigger = icon_xs("add-panel-surface", Lucide::Plus, true, open, cx)
             .debug_selector(|| "Add panel surface".into())
-            .when(!open, |d| d.tooltip(tip("Add panel surface")))
+            .when(!open, |d| d.tooltip(tip(t("Add panel surface"))))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.menu.toggle();
                 this.menu_highlight = None;
@@ -1224,7 +1232,7 @@ impl RightPanelView {
                                 .mx(px(-2.))
                                 .text_color(theme.muted_foreground.opacity(0.8)),
                         )
-                        .child(launcher.label())
+                        .child(t(launcher.label()))
                         .child(
                             div()
                                 .ml_auto()
@@ -1259,7 +1267,7 @@ impl RightPanelView {
                                     this.launch(launcher, window, cx)
                                 }))
                             } else {
-                                d.tooltip(tip(launcher.disabled_reason()))
+                                d.tooltip(tip(t(launcher.disabled_reason())))
                             }
                         })
                         .into_any_element()
@@ -1378,12 +1386,12 @@ impl RightPanelView {
                     .rounded(px(8.))
                     .tw_sm()
                     .child(launcher_icon(launcher).size(px(16.)).flex_none())
-                    .child(div().flex_1().min_w_0().truncate().child(launcher.label()))
+                    .child(div().flex_1().min_w_0().truncate().child(t(launcher.label())))
                     .child(kbd(launcher.key(), cx));
                 if !enabled {
                     return row
                         .opacity(0.5)
-                        .tooltip(tip(launcher.unavailable_hint()))
+                        .tooltip(tip(t(launcher.unavailable_hint())))
                         .into_any_element();
                 }
                 row.cursor_pointer()
@@ -1435,7 +1443,7 @@ impl RightPanelView {
                             .tw_sm()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.foreground)
-                            .child("Open a surface"),
+                            .child(t("Open a surface")),
                     )
                     .child(v_flex().gap(px(2.)).children(rows)),
             )
@@ -1447,7 +1455,7 @@ impl RightPanelView {
         let open = self.picker_profiles.open;
         let trigger = icon_xs("open-browser-profile", Lucide::ChevronDown, true, open, cx)
             .debug_selector(|| "Open browser in a profile".into())
-            .when(!open, |d| d.tooltip(tip("Open browser in a profile")))
+            .when(!open, |d| d.tooltip(tip(t("Open browser in a profile"))))
             .on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
                 this.picker_profiles.toggle();
@@ -1488,7 +1496,7 @@ impl RightPanelView {
             let button = no_drag(
                 icon_xs(id, icon, false, false, cx)
                     .debug_selector(|| label.into())
-                    .tooltip(tip(label)),
+                    .tooltip(tip(t(label))),
             );
             if !enabled {
                 return button.opacity(0.64).cursor_default().into_any_element();

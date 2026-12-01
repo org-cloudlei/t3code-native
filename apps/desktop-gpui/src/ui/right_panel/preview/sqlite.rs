@@ -2,6 +2,7 @@
 //! the file's bytes in memory, read-only, on a thread of its own. A table shows 50 rows at a
 //! time, at most 50 columns and 1,024 characters a cell, blobs by their size.
 
+use crate::i18n::t_jsx;
 use super::{failure, fetch, loading, notice, toolbar};
 use super::table::{columns_label, rows_label};
 use crate::model::file_preview::{format_size, group_digits};
@@ -288,7 +289,7 @@ impl Render for SqlitePreview {
                 .p_6()
                 .tw_xs()
                 .text_color(theme.muted_foreground)
-                .child("This database has no readable tables.")
+                .child(t_jsx("This database has no readable tables."))
                 .into_any_element();
         };
         let busy = self.rows.is_none();
@@ -312,13 +313,15 @@ impl Render for SqlitePreview {
         .width(240.)
         .enabled(!busy);
         let range = if count == 0 {
-            "0 rows".to_owned()
+            crate::i18n::t("0 rows")
         } else {
-            format!(
-                "{}–{} of {}",
-                group_digits((page * PAGE + 1) as u64),
-                group_digits(count.min(((page + 1) * PAGE) as u64)),
-                group_digits(count)
+            crate::i18n::t_with(
+                "{start}–{end} of {total}",
+                &[
+                    ("start", &group_digits((page * PAGE + 1) as u64)),
+                    ("end", &group_digits(count.min(((page + 1) * PAGE) as u64))),
+                    ("total", &group_digits(count)),
+                ],
             )
         };
         let previous = name.clone();
@@ -351,7 +354,7 @@ impl Render for SqlitePreview {
         let columns = self
             .rows
             .as_ref()
-            .map_or("… columns".to_owned(), |(columns, _)| columns_label(columns.len() as u64));
+            .map_or_else(|| crate::i18n::t("… columns"), |(columns, _)| columns_label(columns.len() as u64));
         let size = self.size.map_or(String::new(), |size| format!(" · {}", format_size(size)));
         let status = div()
             .flex_none()
@@ -454,7 +457,7 @@ impl Render for SqlitePreview {
                             div()
                                 .p_6()
                                 .text_color(theme.muted_foreground)
-                                .child("This table is empty."),
+                                .child(t_jsx("This table is empty.")),
                         )
                     })
                     .into_any_element()
@@ -467,7 +470,7 @@ impl Render for SqlitePreview {
             .child(bar)
             .child(status)
             .child(notice(
-                "Read-only. Up to 50 columns and 1,024 characters per cell. Blob contents are omitted.",
+                t_jsx("Read-only. Up to 50 columns and 1,024 characters per cell. Blob contents are omitted."),
                 cx,
             ))
             .child(body)

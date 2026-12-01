@@ -2,6 +2,7 @@
 //! highlighted in the notebook's language, and their saved outputs. Code is never run; HTML
 //! outputs draw through the document pages' sanitized subset.
 
+use crate::i18n::t_jsx;
 use crate::model::file_preview::format_size;
 use crate::ui::markdown::syntax;
 use crate::ui::media::store::{Source, State, Tier};
@@ -351,9 +352,11 @@ impl Render for NotebookPreview {
         let notebook = self.notebook.clone();
         let count = notebook.cells.len();
         let status = format!(
-            "{} {} · {}{}",
-            crate::model::file_preview::group_digits(count as u64),
-            if count == 1 { "cell" } else { "cells" },
+            "{} · {}{}",
+            crate::i18n::t_with(
+                "{count, plural, one {{formatted} cell} other {{formatted} cells}}",
+                &[("count", &count.to_string()), ("formatted", &crate::model::file_preview::group_digits(count as u64))],
+            ),
             notebook.language,
             if self.size > 0 {
                 format!(" · {}", format_size(self.size))
@@ -468,7 +471,7 @@ impl Render for NotebookPreview {
                     .text_color(theme.muted_foreground)
                     .child(status),
             )
-            .child(super::notice("Saved outputs only. Code is never executed.", cx))
+            .child(super::notice(t_jsx("Saved outputs only. Code is never executed."), cx))
             .child(
                 div()
                     .relative()
@@ -494,7 +497,7 @@ impl Render for NotebookPreview {
                                             div()
                                                 .tw_sm()
                                                 .text_color(theme.muted_foreground)
-                                                .child("This notebook is empty."),
+                                                .child(t_jsx("This notebook is empty.")),
                                         )
                                     })
                                     .when(remaining > 0, |d| {
@@ -503,8 +506,9 @@ impl Render for NotebookPreview {
                                                 crate::ui::dialog::button(
                                                     "notebook-more",
                                                     None,
-                                                    format!(
-                                                        "Show more cells ({remaining} remaining)"
+                                                    crate::i18n::t_with(
+                                                        "{count, plural, one {Show more cells ({count} remaining)} other {Show more cells ({count} remaining)}}",
+                                                        &[("count", &crate::i18n::number(remaining))],
                                                     ),
                                                     crate::ui::dialog::Variant::Outline,
                                                     cx,

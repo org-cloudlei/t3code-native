@@ -80,7 +80,7 @@ fn open(store: Entity<BrowserStore>, key: TabKey, title: Option<String>, cx: &mu
         }),
         Err(error) => store.update(cx, |store, cx| {
             store.stores.show_toast(
-                crate::model::toast::Toast::error("Unable to update popped-out preview")
+                crate::model::toast::Toast::error(crate::i18n::t("Unable to update popped-out preview"))
                     .error_description(error.to_string()),
                 cx,
             );

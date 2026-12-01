@@ -2,6 +2,7 @@
 //! share: `BranchToolbar.logic.ts`, `GitActionsControl.logic.ts`,
 //! `packages/client-runtime/src/state/{gitActions,vcsAction}.ts` and `@t3tools/shared/git`.
 
+use crate::i18n::{number, t, t_ctx, t_with};
 use serde_json::Value;
 
 /// `VcsStatusResult`: a `subscribeVcsStatus` snapshot with its local and remote parts merged.
@@ -123,19 +124,12 @@ pub enum Term {
 }
 
 impl Term {
-    pub fn short(self) -> &'static str {
+    /// `changeRequestTermKind`: the `term` a message's `select` picks by.
+    fn kind(self) -> &'static str {
         match self {
-            Term::Pr => "PR",
-            Term::Mr => "MR",
-            Term::Cr => "change request",
-        }
-    }
-
-    pub fn long(self) -> &'static str {
-        match self {
-            Term::Pr => "pull request",
-            Term::Mr => "merge request",
-            Term::Cr => "change request",
+            Term::Pr => "pr",
+            Term::Mr => "mr",
+            Term::Cr => "cr",
         }
     }
 }
@@ -243,16 +237,16 @@ pub fn local_name_from_remote(name: &str, remote: Option<&str>) -> String {
 }
 
 /// `BranchPickerRefItem`'s badge.
-pub fn ref_badge(r: &VcsRef, project_cwd: Option<&str>) -> Option<&'static str> {
+pub fn ref_badge(r: &VcsRef, project_cwd: Option<&str>) -> Option<String> {
     let elsewhere = matches!((&r.worktree_path, project_cwd), (Some(path), Some(cwd)) if path != cwd);
     if r.current {
-        Some("current")
+        Some(t_ctx("current", "git ref badge, the checked-out branch"))
     } else if elsewhere {
-        Some("worktree")
+        Some(t_ctx("worktree", "git ref badge, checked out in another worktree"))
     } else if r.is_remote {
-        Some("remote")
+        Some(t_ctx("remote", "git ref badge, a remote branch"))
     } else if r.is_default {
-        Some("default")
+        Some(t_ctx("default", "git ref badge, the default branch"))
     } else {
         None
     }
@@ -418,13 +412,13 @@ pub fn trigger_label(
     start_from_origin: bool,
 ) -> String {
     let Some(branch) = branch else {
-        return "Select ref".into();
+        return t("Select ref");
     };
     if env_mode == EnvMode::Worktree && active_worktree.is_none() {
         return if start_from_origin && branch_is_remote == Some(false) {
-            format!("From {branch} (remote)")
+            t_with("From {branch} (remote)", &[("branch", branch)])
         } else {
-            format!("From {branch}")
+            t_with("From {branch}", &[("branch", branch)])
         };
     }
     branch.to_owned()
@@ -446,12 +440,16 @@ pub fn ref_status_text(
     page: Option<&RefPage>,
 ) -> Option<String> {
     if initial_pending {
-        Some("Loading refs...".into())
+        Some(t("Loading refs..."))
     } else if fetching_next {
-        Some("Loading more refs...".into())
+        Some(t("Loading more refs..."))
     } else {
-        page.filter(|p| p.next_cursor.is_some())
-            .map(|page| format!("Showing {shown} of {} refs", page.total_count))
+        page.filter(|p| p.next_cursor.is_some()).map(|page| {
+            t_with(
+                "{total, plural, one {Showing {shown} of {total} refs} other {Showing {shown} of {total} refs}}",
+                &[("shown", &number(shown)), ("total", &number(page.total_count))],
+            )
+        })
     }
 }
 
@@ -538,13 +536,19 @@ impl QuickAction {
             QuickKind::Run(StackedAction::Commit) => ActionIcon::Commit,
             QuickKind::Run(StackedAction::Push | StackedAction::CommitPush) => ActionIcon::Push,
             QuickKind::Run(_) => ActionIcon::Pr,
-            QuickKind::Hint => match self.label.as_str() {
-                "Commit" => ActionIcon::Commit,
-                "Push" => ActionIcon::Push,
-                _ => ActionIcon::Info,
-            },
+            QuickKind::Hint if self.label == commit_label() => ActionIcon::Commit,
+            QuickKind::Hint if self.label == push_label() => ActionIcon::Push,
+            QuickKind::Hint => ActionIcon::Info,
         }
     }
+}
+
+fn commit_label() -> String {
+    t_ctx("Commit", "verb, git action")
+}
+
+fn push_label() -> String {
+    t_ctx("Push", "verb, git action")
 }
 
 /// `resolveQuickAction`.
@@ -555,48 +559,48 @@ pub fn quick_action(status: Option<&VcsStatus>, busy: bool) -> QuickAction {
         disabled: false,
         hint: None,
     };
-    let hint = |label: &str, hint: String| QuickAction {
-        label: label.to_owned(),
+    let hint = |label: String, hint: String| QuickAction {
+        label,
         kind: QuickKind::Hint,
         disabled: true,
         hint: Some(hint),
     };
     if busy {
-        return hint("Commit", "Git action in progress.".into());
+        return hint(commit_label(), t("Git action in progress."));
     }
     let Some(status) = status else {
-        return hint("Commit", "Git status is unavailable.".into());
+        return hint(commit_label(), t("Git status is unavailable."));
     };
-    let term = status.term();
+    let term = [("term", status.term().kind())];
     let ahead = status.ahead > 0;
     let behind = status.behind > 0;
     let default_delta = status.ahead_of_default.unwrap_or(status.ahead) > 0;
-    let up_to_date = || "Branch is up to date. No action needed.".to_owned();
+    let up_to_date = || t("Branch is up to date. No action needed.");
     if status.ref_name.is_none() {
         return hint(
-            "Commit",
-            format!(
-                "Create and checkout a ref before pushing or opening a {}.",
-                term.long()
+            commit_label(),
+            t_with(
+                "Create and checkout a ref before pushing or opening a {term, select, mr {merge request} cr {change request} other {pull request}}.",
+                &term,
             ),
         );
     }
     if status.has_changes {
         if behind || (!status.has_upstream && !status.has_primary_remote) {
-            return run("Commit".into(), StackedAction::Commit);
+            return run(commit_label(), StackedAction::Commit);
         }
         if status.open_pr || status.is_default_ref {
-            return run("Commit & push".into(), StackedAction::CommitPush);
+            return run(t("Commit & push"), StackedAction::CommitPush);
         }
         return run(
-            format!("Commit, push & {}", term.short()),
+            t_with("Commit, push & {term, select, mr {MR} cr {change request} other {PR}}", &term),
             StackedAction::CommitPushPr,
         );
     }
     if !status.has_upstream {
         if !status.has_primary_remote {
             return QuickAction {
-                label: "Publish repository".into(),
+                label: t("Publish repository"),
                 kind: QuickKind::OpenPublish,
                 disabled: false,
                 hint: None,
@@ -604,28 +608,28 @@ pub fn quick_action(status: Option<&VcsStatus>, busy: bool) -> QuickAction {
         }
         if !ahead {
             return if status.open_pr {
-                hint("Commit", up_to_date())
+                hint(commit_label(), up_to_date())
             } else {
-                hint("Push", "No local commits to push.".into())
+                hint(push_label(), t("No local commits to push."))
             };
         }
         if status.open_pr || status.is_default_ref {
-            return run("Push".into(), StackedAction::Push);
+            return run(push_label(), StackedAction::Push);
         }
         return run(
-            format!("Push & create {}", term.short()),
+            t_with("Push & create {term, select, mr {MR} cr {change request} other {PR}}", &term),
             StackedAction::CreatePr,
         );
     }
     if ahead && behind {
         return hint(
-            "Sync ref",
-            "Branch has diverged from upstream. Rebase/merge first.".into(),
+            t("Sync ref"),
+            t("Branch has diverged from upstream. Rebase/merge first."),
         );
     }
     if behind {
         return QuickAction {
-            label: "Pull".into(),
+            label: t("Pull"),
             kind: QuickKind::Pull,
             disabled: false,
             hint: None,
@@ -633,20 +637,20 @@ pub fn quick_action(status: Option<&VcsStatus>, busy: bool) -> QuickAction {
     }
     if ahead {
         if status.open_pr || status.is_default_ref {
-            return run("Push".into(), StackedAction::Push);
+            return run(push_label(), StackedAction::Push);
         }
         return run(
-            format!("Push & create {}", term.short()),
+            t_with("Push & create {term, select, mr {MR} cr {change request} other {PR}}", &term),
             StackedAction::CreatePr,
         );
     }
     if status.open_pr && status.has_upstream {
-        return hint("Commit", up_to_date());
+        return hint(commit_label(), up_to_date());
     }
     if default_delta && !status.is_default_ref {
-        return run(format!("Create {}", term.short()), StackedAction::CreatePr);
+        return run(t_with("Create {term, select, mr {MR} cr {change request} other {PR}}", &term), StackedAction::CreatePr);
     }
-    hint("Commit", up_to_date())
+    hint(commit_label(), up_to_date())
 }
 
 /// `GitActionMenuItem.id`.
@@ -679,7 +683,7 @@ pub fn menu_items(status: Option<&VcsStatus>, busy: bool) -> Vec<MenuItem> {
     let can_pr = !busy && has_branch && !status.open_pr && default_delta && !behind && reachable;
     let commit = MenuItem {
         id: MenuId::Commit,
-        label: "Commit".into(),
+        label: commit_label(),
         disabled: !can_commit,
     };
     if !status.has_primary_remote {
@@ -687,7 +691,7 @@ pub fn menu_items(status: Option<&VcsStatus>, busy: bool) -> Vec<MenuItem> {
     }
     let push = MenuItem {
         id: MenuId::Push,
-        label: "Push".into(),
+        label: push_label(),
         disabled: !can_push,
     };
     if status.open_pr {
@@ -698,7 +702,7 @@ pub fn menu_items(status: Option<&VcsStatus>, busy: bool) -> Vec<MenuItem> {
         push,
         MenuItem {
             id: MenuId::Pr,
-            label: format!("Create {}", status.term().short()),
+            label: t_with("Create {term, select, mr {MR} cr {change request} other {PR}}", &[("term", status.term().kind())]),
             disabled: !can_pr,
         },
     ]
@@ -710,39 +714,33 @@ pub fn menu_disabled_reason(item: &MenuItem, status: Option<&VcsStatus>, busy: b
         return None;
     }
     if busy {
-        return Some("Git action in progress.".into());
+        return Some(t("Git action in progress."));
     }
     let Some(status) = status else {
-        return Some("Git status is unavailable.".into());
+        return Some(t("Git status is unavailable."));
     };
     let has_branch = status.ref_name.is_some();
     let behind = status.behind > 0;
-    let term = status.term().long();
+    let term = [("term", status.term().kind())];
     Some(match item.id {
-        MenuId::Commit if !status.has_changes => {
-            "Worktree is clean. Make changes before committing.".into()
-        }
-        MenuId::Commit => "Commit is currently unavailable.".into(),
-        MenuId::Push if !has_branch => "Detached HEAD: check out a branch before pushing.".into(),
-        MenuId::Push if behind => "Branch is behind upstream. Pull/rebase before pushing.".into(),
+        MenuId::Commit if !status.has_changes => t("Worktree is clean. Make changes before committing."),
+        MenuId::Commit => t("Commit is currently unavailable."),
+        MenuId::Push if !has_branch => t("Detached HEAD: check out a branch before pushing."),
+        MenuId::Push if behind => t("Branch is behind upstream. Pull/rebase before pushing."),
         MenuId::Push if !status.has_upstream && !status.has_primary_remote => {
-            "Add an \"origin\" remote before pushing.".into()
+            t("Add an \"origin\" remote before pushing.")
         }
-        MenuId::Push if status.ahead == 0 => "No local commits to push.".into(),
-        MenuId::Push => "Push is currently unavailable.".into(),
-        MenuId::Pr if !has_branch => {
-            format!("Detached HEAD: check out a branch before creating a {term}.")
-        }
+        MenuId::Push if status.ahead == 0 => t("No local commits to push."),
+        MenuId::Push => t("Push is currently unavailable."),
+        MenuId::Pr if !has_branch => t_with("Detached HEAD: check out a branch before creating a {term, select, mr {merge request} cr {change request} other {pull request}}.", &term),
         MenuId::Pr if !status.has_upstream && !status.has_primary_remote => {
-            format!("Add an \"origin\" remote before creating a {term}.")
+            t_with("Add an \"origin\" remote before creating a {term, select, mr {merge request} cr {change request} other {pull request}}.", &term)
         }
         MenuId::Pr if status.ahead_of_default.unwrap_or(status.ahead) == 0 => {
-            format!("No local commits to include in a {term}.")
+            t_with("No local commits to include in a {term, select, mr {merge request} cr {change request} other {pull request}}.", &term)
         }
-        MenuId::Pr if behind => {
-            format!("Branch is behind upstream. Pull/rebase before creating a {term}.")
-        }
-        MenuId::Pr => format!("Create {term} is currently unavailable."),
+        MenuId::Pr if behind => t_with("Branch is behind upstream. Pull/rebase before creating a {term, select, mr {merge request} cr {change request} other {pull request}}.", &term),
+        MenuId::Pr => t_with("Create {term, select, mr {merge request} cr {change request} other {pull request}} is currently unavailable.", &term),
     })
 }
 
@@ -760,9 +758,9 @@ pub fn menu_notices(status: Option<&VcsStatus>) -> Vec<MenuNotice> {
     };
     let mut notices = Vec::new();
     if status.ref_name.is_none() {
-        notices.push(MenuNotice::Detached(format!(
-            "Detached HEAD: create and check out a branch to enable push and {} actions.",
-            status.term().long()
+        notices.push(MenuNotice::Detached(t_with(
+            "Detached HEAD: create and check out a branch to enable push and {term, select, mr {merge request} cr {change request} other {pull request}} actions.",
+            &[("term", status.term().kind())],
         )));
     } else if !status.has_changes && status.behind > 0 && status.ahead == 0 {
         notices.push(MenuNotice::Behind);
@@ -810,34 +808,39 @@ pub fn default_branch_copy(
     includes_commit: bool,
     term: Term,
 ) -> DialogCopy {
-    let tail = "You can continue on this ref or create a feature ref and run the same action there.";
-    let (short, long) = (term.short(), term.long());
+    let args = [("branch", branch), ("term", term.kind())];
     match (action, includes_commit) {
         (StackedAction::Push | StackedAction::CommitPush, true) => DialogCopy {
-            title: "Commit & push to default ref?".into(),
-            description: format!(
-                "This action will commit and push changes on \"{branch}\". {tail}"
+            title: t("Commit & push to default ref?"),
+            description: t_with(
+                "This action will commit and push changes on \"{branch}\". You can continue on this ref or create a feature ref and run the same action there.",
+                &args,
             ),
-            continue_label: format!("Commit & push to {branch}"),
+            continue_label: t_with("Commit & push to {branch}", &args),
         },
         (StackedAction::Push | StackedAction::CommitPush, false) => DialogCopy {
-            title: "Push to default ref?".into(),
-            description: format!("This action will push local commits on \"{branch}\". {tail}"),
-            continue_label: format!("Push to {branch}"),
+            title: t("Push to default ref?"),
+            description: t_with(
+                "This action will push local commits on \"{branch}\". You can continue on this ref or create a feature ref and run the same action there.",
+                &args,
+            ),
+            continue_label: t_with("Push to {branch}", &args),
         },
         (_, true) => DialogCopy {
-            title: format!("Commit, push & create {short} from default ref?"),
-            description: format!(
-                "This action will commit, push, and create a {long} on \"{branch}\". {tail}"
+            title: t_with("Commit, push & create {term, select, mr {MR} cr {change request} other {PR}} from default ref?", &args),
+            description: t_with(
+                "This action will commit, push, and create a {term, select, mr {merge request} cr {change request} other {pull request}} on \"{branch}\". You can continue on this ref or create a feature ref and run the same action there.",
+                &args,
             ),
-            continue_label: format!("Commit, push & create {short}"),
+            continue_label: t_with("Commit, push & create {term, select, mr {MR} cr {change request} other {PR}}", &args),
         },
         (_, false) => DialogCopy {
-            title: format!("Push & create {short} from default ref?"),
-            description: format!(
-                "This action will push local commits and create a {long} on \"{branch}\". {tail}"
+            title: t_with("Push & create {term, select, mr {MR} cr {change request} other {PR}} from default ref?", &args),
+            description: t_with(
+                "This action will push local commits and create a {term, select, mr {merge request} cr {change request} other {pull request}} on \"{branch}\". You can continue on this ref or create a feature ref and run the same action there.",
+                &args,
             ),
-            continue_label: format!("Push & create {short}"),
+            continue_label: t_with("Push & create {term, select, mr {MR} cr {change request} other {PR}}", &args),
         },
     }
 }
@@ -849,14 +852,17 @@ pub fn feature_branch_unavailable(
     branch: &str,
     has_changes: bool,
 ) -> Option<String> {
+    let args = [("branch", branch)];
     if !has_changes {
-        return Some(format!(
-            "There are no changes to commit, so a feature branch can't be named. Create a branch yourself or continue on {branch}."
+        return Some(t_with(
+            "There are no changes to commit, so a feature branch can't be named. Create a branch yourself or continue on {branch}.",
+            &args,
         ));
     }
     matches!(action, StackedAction::Push | StackedAction::CreatePr).then(|| {
-        format!(
-            "This action doesn't commit your changes, so a feature branch can't be named. Create a branch yourself or continue on {branch}."
+        t_with(
+            "This action doesn't commit your changes, so a feature branch can't be named. Create a branch yourself or continue on {branch}.",
+            &args,
         )
     })
 }
@@ -957,12 +963,13 @@ pub fn progress(state: Option<&ActionState>) -> Option<Progress> {
     let state = state?;
     let pull = state.operation == Operation::Pull;
     let label = state.current_label.trim();
-    let status = if !label.is_empty() && label != RUN_ACTION_LABEL {
-        label.to_owned()
-    } else if pull {
-        "Pulling latest changes...".into()
-    } else {
-        "Starting source control action...".into()
+    let status = match &state.hook_name {
+        _ if label.is_empty() || label == RUN_ACTION_LABEL => {
+            t(if pull { "Pulling latest changes..." } else { "Starting source control action..." })
+        }
+        // `vcsActionLabelText`: the hook line is ours, a phase label is the server's.
+        Some(hook) if label == format!("Running {hook}...") => t_with("Running {hook}...", &[("hook", hook)]),
+        _ => label.to_owned(),
     };
     let output = state
         .last_output_line
@@ -985,9 +992,12 @@ pub fn progress(state: Option<&ActionState>) -> Option<Progress> {
 pub fn format_elapsed(started_ms: u64, now_ms: u64) -> String {
     let seconds = now_ms.saturating_sub(started_ms) / 1000;
     if seconds < 60 {
-        format!("{seconds}s")
+        t_with("{seconds}s", &[("seconds", &number(seconds))])
     } else {
-        format!("{}m {}s", seconds / 60, seconds % 60)
+        t_with(
+            "{minutes}m {seconds}s",
+            &[("minutes", &number(seconds / 60)), ("seconds", &number(seconds % 60))],
+        )
     }
 }
 
@@ -1005,7 +1015,7 @@ pub const SUCCESS_VISIBLE_MS: u64 = 10_000;
 pub fn stacked_success(result: &Value, term: Term) -> Success {
     if result.pointer("/pr/status").and_then(Value::as_str) == Some("created") {
         return Success {
-            title: format!("Created {}", term.short()),
+            title: t_with("Created {term, select, mr {MR} cr {change request} other {PR}}", &[("term", term.kind())]),
             description: None,
         };
     }
@@ -1013,8 +1023,7 @@ pub fn stacked_success(result: &Value, term: Term) -> Success {
         title: result
             .pointer("/toast/title")
             .and_then(Value::as_str)
-            .unwrap_or("Done")
-            .to_owned(),
+            .map_or_else(|| t("Done"), str::to_owned),
         description: result
             .pointer("/toast/description")
             .and_then(Value::as_str)
@@ -1043,17 +1052,17 @@ pub fn pull_success(result: &Value) -> Success {
         .unwrap_or_default();
     if result.get("status").and_then(Value::as_str) == Some("pulled") {
         let description = match result.get("upstreamRef").and_then(Value::as_str) {
-            Some(upstream) => format!("Updated {ref_name} from {upstream}"),
-            None => format!("Updated {ref_name} from upstream"),
+            Some(upstream) => t_with("Updated {ref} from {upstream}", &[("ref", ref_name), ("upstream", upstream)]),
+            None => t_with("Updated {ref} from upstream", &[("ref", ref_name)]),
         };
         Success {
-            title: "Pulled".into(),
+            title: t("Pulled"),
             description: Some(description),
         }
     } else {
         Success {
-            title: "Already up to date".into(),
-            description: Some(format!("{ref_name} is already synchronized.")),
+            title: t("Already up to date"),
+            description: Some(t_with("{ref} is already synchronized.", &[("ref", ref_name)])),
         }
     }
 }
@@ -1124,7 +1133,7 @@ pub fn error_message(raw: &str) -> String {
         ),
         _ if !field("message").is_empty() => field("message").to_owned(),
         _ if !field("detail").is_empty() => field("detail").to_owned(),
-        _ => "An error occurred.".into(),
+        _ => t("An error occurred."),
     }
 }
 
@@ -1186,13 +1195,13 @@ mod tests {
         let mut main = r("main");
         main.current = true;
         main.is_default = true;
-        assert_eq!(ref_badge(&main, Some("/p")), Some("current"));
+        assert_eq!(ref_badge(&main, Some("/p")).as_deref(), Some("current"));
         let mut other = r("x");
         other.worktree_path = Some("/wt".into());
-        assert_eq!(ref_badge(&other, Some("/p")), Some("worktree"));
+        assert_eq!(ref_badge(&other, Some("/p")).as_deref(), Some("worktree"));
         other.worktree_path = Some("/p".into());
         other.is_remote = true;
-        assert_eq!(ref_badge(&other, Some("/p")), Some("remote"));
+        assert_eq!(ref_badge(&other, Some("/p")).as_deref(), Some("remote"));
         assert_eq!(ref_badge(&r("y"), None), None);
     }
 

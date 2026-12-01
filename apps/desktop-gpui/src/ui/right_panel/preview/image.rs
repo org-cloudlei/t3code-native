@@ -63,7 +63,7 @@ impl Render for ImagePreview {
             State::Failed(_) => {
                 return v_flex()
                     .size_full()
-                    .child(super::failure("Unable to load workspace image.", None, cx))
+                    .child(super::failure(crate::i18n::t_jsx("Unable to load workspace image."), None, cx))
                     .into_any_element();
             }
             State::Loading(_) => (None, None),
@@ -72,7 +72,7 @@ impl Render for ImagePreview {
         let ready = natural.is_some();
         let label = match natural {
             Some((w, h)) => format!("{} × {}", group_digits(w.into()), group_digits(h.into())),
-            None => "Loading image…".into(),
+            None => crate::i18n::t("Loading image…"),
         };
         let bar = toolbar(cx)
             .justify_between()

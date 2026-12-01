@@ -6,6 +6,7 @@
 //! their line, over the lines after it.
 
 use super::FilesView;
+use crate::i18n::t_jsx;
 use crate::model::line_comments::{self as logic, CommentKind, FileComment, LineSelection};
 use crate::state::Route;
 use crate::ui::composer::ComposerView;
@@ -136,7 +137,7 @@ impl FilesView {
         let owner = path.to_owned();
         let (field, subscription) = textarea::make(
             (2, 8),
-            "Add a comment…",
+            crate::i18n::t("Add a comment…"),
             None,
             Frame::Small,
             window,
@@ -410,13 +411,13 @@ impl FilesView {
                         .mt(px(6.))
                         .flex_wrap()
                         .gap_1()
-                        .child(div().mr_auto().text_size(px(9.)).text_color(theme.muted_foreground.opacity(0.7)).child("⌘/Ctrl Enter to send"))
+                        .child(div().mr_auto().text_size(px(9.)).text_color(theme.muted_foreground.opacity(0.7)).child(t_jsx("⌘/Ctrl Enter to send")))
                         .child(
-                            parts::xs_button("file-comment-cancel", None, "Cancel", Variant::GhostMuted, true, cx)
+                            parts::xs_button("file-comment-cancel", None, t_jsx("Cancel"), Variant::GhostMuted, true, cx)
                                 .on_click(cx.listener(move |this, _, window, cx| this.remove_comment(&cancel_path, None, window, cx))),
                         )
                         .child(
-                            parts::xs_button("file-comment-submit", None, "Comment", Variant::Primary, !empty, cx)
+                            parts::xs_button("file-comment-submit", None, crate::i18n::t_ctx("Comment", "verb, submit button"), Variant::Primary, !empty, cx)
                                 .when(!empty, |b| b.on_click(cx.listener(move |this, _, window, cx| this.submit_comment(&submit_path, window, cx)))),
                         ),
                 )

@@ -121,7 +121,7 @@ impl Render for HtmlPreview {
                 .text_center()
                 .tw(12., 19.5)
                 .text_color(cx.theme().danger)
-                .child(message.clone())
+                .child(crate::i18n::t(message))
                 .into_any_element(),
         }
     }

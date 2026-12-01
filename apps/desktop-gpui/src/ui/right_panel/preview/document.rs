@@ -219,7 +219,7 @@ impl Render for DocumentPreview {
                             .flex_none()
                             .px(px(2.))
                             .text_color(theme.muted_foreground)
-                            .child("File"),
+                            .child(crate::i18n::t_ctx("File", "label for a file opened from the workspace")),
                     )
                     .child(
                         lucide(Lucide::ChevronRight)

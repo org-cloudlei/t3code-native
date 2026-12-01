@@ -273,7 +273,7 @@ pub fn frame(
             .justify_center()
             .tw_xs()
             .text_color(theme.muted_foreground)
-            .child(format!("Unable to load {}", reference.title))
+            .child(crate::i18n::t_text("Unable to load {1}", &[&reference.title], None))
             .into_any_element(),
         Some(Ok(html)) => {
             let fence = if html.contains("```") { "````" } else { "```" };
@@ -307,8 +307,8 @@ pub fn frame(
                         _ => {
                             let stores = Stores::get(cx);
                             stores.show_toast(
-                                crate::state::Toast::error("Page unavailable")
-                                    .description("Reconnect to the environment and try again."),
+                                crate::state::Toast::error(crate::i18n::t("Page unavailable"))
+                                    .description(crate::i18n::t("Reconnect to the environment and try again.")),
                                 cx,
                             );
                         }
@@ -329,7 +329,7 @@ pub fn frame(
                     Lucide::Maximize2,
                     cx,
                 )
-                .tooltip(tip("Open full screen"))
+                .tooltip(tip(crate::i18n::t_jsx("Open full screen")))
                 .on_click(open),
             ),
         )

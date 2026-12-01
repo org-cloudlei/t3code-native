@@ -5,6 +5,7 @@
 use super::archive::{Archive, Entry};
 use super::pages::{Document, PagesView, parse as parse_html};
 use super::xml::{XmlNode, decode, escape, find, parse, text};
+use crate::i18n::t_with;
 use crate::ui::widgets::Typography;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
@@ -342,6 +343,7 @@ impl Book {
 /// the chapter at the reading size.
 pub struct EpubView {
     book: Arc<Book>,
+    size: u64,
     index: usize,
     pages: Entity<PagesView>,
     loading: bool,
@@ -352,10 +354,10 @@ pub struct EpubView {
 impl EpubView {
     pub fn new(book: Book, size: u64, cx: &mut Context<Self>) -> Self {
         let first = book.first;
-        let details = format!("{} · {}", plural(book.chapters.len()), crate::model::file_preview::format_size(size));
-        let pages = cx.new(|_| PagesView::new(Arc::new(Document::default()), details));
+        let pages = cx.new(|_| PagesView::new(Arc::new(Document::default()), Box::new(String::new)));
         let mut this = Self {
             book: Arc::new(book),
+            size,
             index: first,
             pages,
             loading: true,
@@ -371,11 +373,27 @@ impl EpubView {
             .chapters
             .get(index)
             .and_then(|c| c.title.clone())
-            .unwrap_or_else(|| format!("Chapter {}", index + 1))
+            .unwrap_or_else(|| t_with("Chapter {number}", &[("number", &(index + 1).to_string())]))
     }
 
     fn show(&mut self, index: usize, cx: &mut Context<Self>) {
         self.index = index;
+        let (count, size) = (self.book.chapters.len(), self.size);
+        self.pages.update(cx, |pages, cx| {
+            pages.set_details(
+                Box::new(move || {
+                    let args = [("page", (index + 1).to_string()), ("count", count.to_string())];
+                    let args = args.each_ref().map(|(name, value)| (*name, value.as_str()));
+                    let size = if size > 0 {
+                        format!(" · {}", crate::model::file_preview::format_size(size))
+                    } else {
+                        String::new()
+                    };
+                    format!("{}{size}", t_with("Chapter {page} of {count}", &args))
+                }),
+                cx,
+            )
+        });
         self.loading = true;
         self.error = None;
         let book = self.book.clone();
@@ -398,10 +416,6 @@ impl EpubView {
         }));
         cx.notify();
     }
-}
-
-fn plural(count: usize) -> String {
-    if count == 1 { "1 chapter".into() } else { format!("{count} chapters") }
 }
 
 impl Render for EpubView {

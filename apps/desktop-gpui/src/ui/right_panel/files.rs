@@ -9,8 +9,10 @@
 mod comments;
 
 use super::editor::{self, Next, Save};
+use crate::i18n::t_jsx;
 use super::preview::mode::{self as modes, Rendered};
 use super::preview::{self, Target};
+use crate::i18n::{t, t_ctx, t_with};
 use crate::model::file_preview::{self as kinds, Kind};
 use crate::model::right_panel::Surface;
 use crate::state::Stores;
@@ -345,7 +347,7 @@ impl FilesView {
         cx: &mut Context<Self>,
     ) -> Self {
         let stores = Stores::get(cx);
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search files"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("Search files")));
         let subscriptions = vec![
             cx.observe(&stores.layout, |this, _, cx| this.sync(cx)),
             cx.observe(&stores.nav, |this, _, cx| this.sync(cx)),
@@ -1142,8 +1144,8 @@ impl FilesView {
         };
         let Some(text) = self.current_text(&path, cx) else {
             // `LargeFileActions`: the whole file is still on its way.
-            let toast = crate::state::Toast::error("Could not read file")
-                .description("The file is still loading. Try again in a moment.");
+            let toast = crate::state::Toast::error(t("Could not read file"))
+                .description(t("The file is still loading. Try again in a moment."));
             self.stores.show_toast(toast, cx);
             return;
         };
@@ -1284,9 +1286,9 @@ impl FilesView {
             .child(
                 ghost_icon("refresh-files", Lucide::RefreshCw, cx)
                     .tooltip(tip(if refreshing {
-                        "Refreshing…"
+                        t("Refreshing…")
                     } else {
-                        "Refresh files"
+                        t("Refresh files")
                     }))
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             )
@@ -1328,9 +1330,9 @@ impl FilesView {
             )
             .when(has_folders, |d| {
                 let label = if all_open {
-                    "Collapse all folders"
+                    t("Collapse all folders")
                 } else {
-                    "Expand all folders"
+                    t("Expand all folders")
                 };
                 d.child(
                     ghost_icon(
@@ -1397,15 +1399,15 @@ impl FilesView {
                         .tw(12., 19.5)
                         .text_color(theme.danger)
                         .cursor_pointer()
-                        .child(format!("{error} Click to retry."))
+                        .child(t_with("{error} Click to retry.", &[("error", &error)]))
                         .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                 )
             })
             .when(truncated && !search_pending, |d| {
-                d.child(status("More matches available. Refine your search.".into()))
+                d.child(status(t_jsx("More matches available. Refine your search.")))
             })
             .when(loading && (self.rows.is_empty() || no_matches), |d| {
-                d.child(status("Loading files…".into()))
+                d.child(status(t_jsx("Loading files…")))
             })
             .map(|d| {
                 if no_matches {
@@ -1415,7 +1417,7 @@ impl FilesView {
                             .py_4()
                             .tw_xs()
                             .text_color(theme.muted_foreground)
-                            .child("No matching files."),
+                            .child(t_jsx("No matching files.")),
                     )
                 } else {
                     d.child(tree)
@@ -1512,9 +1514,9 @@ impl FilesView {
             .justify_center()
             .when_some(preferred, |d, editor| {
                 d.cursor_pointer()
-                    .tooltip(tip(format!(
-                        "Open in {}",
-                        crate::ui::details::editor_label(editor)
+                    .tooltip(tip(t_with(
+                        "Open in {editor}",
+                        &[("editor", crate::ui::details::editor_label(editor))],
                     )))
                     .on_click(cx.listener(move |this, _, _, cx| this.open_in_editor(editor, cx)))
             });
@@ -1530,7 +1532,7 @@ impl FilesView {
             .cursor_pointer()
             .when(open, |d| d.bg(accent))
             .hover(move |d| d.bg(accent))
-            .when(!open, |d| d.tooltip(tip("Choose editor")))
+            .when(!open, |d| d.tooltip(tip(t_jsx("Choose editor"))))
             .child(
                 lucide(Lucide::ChevronDown)
                     .size(px(16.))
@@ -1547,7 +1549,7 @@ impl FilesView {
                 menu = menu.child(
                     crate::ui::popup::item("no-editors", cx)
                         .opacity(0.64)
-                        .child("No installed editors found"),
+                        .child(t_jsx("No installed editors found")),
                 );
             }
             for editor in options {
@@ -1622,9 +1624,9 @@ impl FilesView {
                 cx,
             )
             .tooltip(tip(if self.copied.is_some() {
-                "Copied"
+                t("Copied")
             } else {
-                "Copy contents"
+                t("Copy contents")
             }))
             .on_click(cx.listener(|this, _, _, cx| this.copy(cx)))
         };
@@ -1640,7 +1642,7 @@ impl FilesView {
                 let toggled = path.to_owned();
                 d.child(
                     action("file-rendered", mode.toggle_icon(shown), Some(shown), cx)
-                        .tooltip(tip(mode.toggle_label(shown)))
+                        .tooltip(tip(t(mode.toggle_label(shown))))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.toggle_rendered(&toggled, cx);
                         })),
@@ -1650,9 +1652,9 @@ impl FilesView {
                 d.child(
                     action("file-wrap", Lucide::TextWrap, Some(self.wrap), cx)
                         .tooltip(tip(if self.wrap {
-                            "Disable word wrap"
+                            t("Disable word wrap")
                         } else {
-                            "Enable word wrap"
+                            t("Enable word wrap")
                         }))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.wrap = !this.wrap;
@@ -1670,7 +1672,7 @@ impl FilesView {
             .when(!own_save, |d| {
                 d.child(
                     action("file-save", Lucide::Download, None, cx)
-                        .tooltip(tip("Save file"))
+                        .tooltip(tip(t("Save file")))
                         .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                 )
             })
@@ -1683,9 +1685,9 @@ impl FilesView {
                         cx,
                     )
                     .tooltip(tip(if self.explorer_open {
-                        "Hide file explorer"
+                        t("Hide file explorer")
                     } else {
-                        "Show file explorer"
+                        t("Show file explorer")
                     }))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.explorer_open = !this.explorer_open;
@@ -1805,12 +1807,19 @@ impl FilesView {
                     .items_center()
                     .text_center()
                     .tw(12., 19.5)
-                    .child(div().text_color(theme.danger).child(failure.message.clone()))
+                    .child(div().text_color(theme.danger).child(t(&failure.message)))
                     .when_some(failure.attempted.clone(), |d, attempted| {
+                        let label: String = crate::i18n::t_parts("Attempted path<code>{2}</code>")
+                            .into_iter()
+                            .filter_map(|part| match part {
+                                crate::i18n::Rich::Text(text) => Some(text),
+                                _ => None,
+                            })
+                            .collect();
                         d.child(
                             v_flex()
                                 .text_color(theme.muted_foreground)
-                                .child("Attempted path")
+                                .child(label.trim().to_owned())
                                 .child(
                                     div()
                                         .font_family(mono.clone())
@@ -1823,9 +1832,10 @@ impl FilesView {
                         d.child(
                             div()
                                 .text_color(theme.muted_foreground)
-                                .child(format!(
-                                    "Workspace folder: {}. Check the link's path or locate the file in Files.",
-                                    self.cwd
+                                .child(crate::i18n::t_text(
+                                    "Workspace folder: <code>{2}</code>. Check the link's path or locate the file in Files.",
+                                    &["", &self.cwd],
+                                    None,
                                 )),
                         )
                     }),
@@ -1857,7 +1867,7 @@ impl FilesView {
                 crate::ui::dialog::button(
                     "file-media-open",
                     Some(Lucide::ExternalLink),
-                    "Open",
+                    t_ctx("Open", "verb, opens a file"),
                     crate::ui::dialog::Variant::Outline,
                     cx,
                 )
@@ -1933,9 +1943,12 @@ impl FilesView {
                     .size_full()
                     .when(file.truncated, |d| {
                         d.child(preview::notice(
-                            format!(
-                                "Preview limited to the first 1 MB of a {} byte file.",
-                                kinds::group_digits(file.byte_length)
+                            t_with(
+                                "{count, plural, one {Preview limited to the first 1 MB of a {formatted} byte file.} other {Preview limited to the first 1 MB of a {formatted} byte file.}}",
+                                &[
+                                    ("count", &file.byte_length.to_string()),
+                                    ("formatted", &kinds::group_digits(file.byte_length)),
+                                ],
                             ),
                             cx,
                         ))
@@ -2222,6 +2235,7 @@ fn action(id: &'static str, icon: Lucide, pressed: Option<bool>, cx: &App) -> St
 impl Render for FilesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::debug::render("files");
+        crate::ui::widgets::sync_placeholder(&self.search, t("Search files"), window, cx);
         // Opening the explorer tab puts the keyboard in its search (`data-workspace-focus-default`).
         if std::mem::take(&mut self.focus_search) {
             let search = self.search.focus_handle(cx);

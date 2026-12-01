@@ -3,7 +3,10 @@
 //! (`resolveThreadPullRequestChains`, `pullRequestListLines`).
 
 use crate::model::ThreadShell;
-use crate::model::shell::relative_time;
+use crate::i18n::{t_jsx, t_jsx_ctx};
+use super::l10n::relative_label as ago;
+use crate::i18n::{t, t_ctx, t_text, t_with};
+use crate::i18n::number as localized;
 use crate::state::Stores;
 use crate::ui::widgets::{Typography, lucide, tip};
 use gpui_kit::assets::IconName as Lucide;
@@ -205,13 +208,13 @@ pub fn lines(links: &[Value]) -> Vec<Line> {
 }
 
 /// `SOURCE_LABELS`.
-fn source_label(source: Option<&str>) -> &'static str {
+fn source_label(source: Option<&str>) -> String {
     match source {
-        Some("created") => "Created from this thread",
-        Some("agent") => "Linked by the agent",
-        Some("stack") => "Found in the stack",
-        Some("stack-dismissed") => "Dismissed",
-        _ => "Linked by you",
+        Some("created") => t("Created from this thread"),
+        Some("agent") => t("Linked by the agent"),
+        Some("stack") => t("Found in the stack"),
+        Some("stack-dismissed") => t_ctx("Dismissed", "pull request link source"),
+        _ => t("Linked by you"),
     }
 }
 
@@ -226,28 +229,39 @@ fn tone(light: u32, dark: u32, opacity: f32, cx: &App) -> Hsla {
 }
 
 /// `PULL_REQUEST_STATE_PRESENTATION`: the glyph, its tone and its name.
-fn state_glyph(state: &str, draft: bool, cx: &App) -> (Icon, Hsla, &'static str) {
+fn state_glyph(state: &str, draft: bool, cx: &App) -> (Icon, Hsla, String) {
     match (state, draft) {
         ("open", true) => (
             Icon::empty().path("icons/git-pull-request-draft.svg"),
             tone(0x71717b, 0x9f9fa9, 0.8, cx),
-            "Draft",
+            t_ctx("Draft", "pull request state"),
         ),
         ("closed", _) => (
             Icon::empty().path("icons/git-pull-request-closed.svg"),
             tone(0xe7000b, 0xffa2a2, 0.9, cx),
-            "Closed",
+            t_ctx("Closed", "pull request state"),
         ),
         ("merged", _) => (
             lucide(Lucide::GitMerge),
             tone(0x7f22fe, 0xc4b4ff, 0.9, cx),
-            "Merged",
+            t_ctx("Merged", "pull request state"),
         ),
         _ => (
             lucide(Lucide::GitPullRequestArrow),
             tone(0x009966, 0x5ee9b5, 0.9, cx),
-            "Open",
+            t_ctx("Open", "pull request state"),
         ),
+    }
+}
+
+/// `hostLabelForChangeRequestUrl`, by the hosts' public domains.
+fn host_label(host: &str) -> &str {
+    match host.trim_start_matches("www.") {
+        "github.com" => "GitHub",
+        "gitlab.com" => "GitLab",
+        "bitbucket.org" => "Bitbucket",
+        "dev.azure.com" => "Azure DevOps",
+        other => other,
     }
 }
 
@@ -321,7 +335,7 @@ impl LinkedItemsView {
             None => (
                 lucide(Lucide::GitPullRequestArrow),
                 theme.muted_foreground,
-                "Waiting for host state",
+                t("Waiting for host state"),
             ),
             Some(_) => state_glyph(state, draft, cx),
         };
@@ -344,25 +358,20 @@ impl LinkedItemsView {
             .tooltip(tip(glyph_label))
             .child(glyph.size(px(16.)).text_color(glyph_color))
             .children(conflict);
-        let linked_at = text(link, "linkedAt")
-            .map(|at| relative_time(at, now))
-            .unwrap_or_default();
+        let linked_at = text(link, "linkedAt").map(|at| ago(at, now)).unwrap_or_default();
         let number_label = div()
             .id(SharedString::from(format!("pr-number-{number}")))
             .flex_none()
             .tw_xs()
             .font_family(theme.mono_font_family.clone())
             .text_color(theme.muted_foreground)
-            .tooltip(tip(format!(
-                "{} · {linked_at}",
-                source_label(text(link, "source"))
-            )))
+            .tooltip(tip(format!("{} · {linked_at}", source_label(text(link, "source")))))
             .child(format!("#{number}"));
         let title = snap_text("title")
             .or(text(link, "repository"))
             .unwrap_or("")
             .to_owned();
-        let signal = |icon: Icon, color: Hsla, label: &'static str, id: String| {
+        let signal = |icon: Icon, color: Hsla, label: String, id: String| {
             div()
                 .id(SharedString::from(id))
                 .flex_none()
@@ -377,7 +386,7 @@ impl LinkedItemsView {
                 signals.push(signal(
                     lucide(Lucide::Eye),
                     theme.muted_foreground,
-                    "Watching: the agent wakes when checks finish, someone comments, or the branch conflicts",
+                    t_jsx("Watching: the agent wakes when checks finish, someone comments, or the branch conflicts"),
                     format!("pr-watch-{number}"),
                 ));
             }
@@ -385,19 +394,19 @@ impl LinkedItemsView {
                 Some("passing") => signals.push(signal(
                     Icon::empty().path("icons/circle-check.svg"),
                     emerald,
-                    "All checks have passed",
+                    t("All checks have passed"),
                     format!("pr-checks-{number}"),
                 )),
                 Some("failing") => signals.push(signal(
                     Icon::empty().path("icons/circle-x.svg"),
                     theme.danger,
-                    "Some checks were not successful",
+                    t("Some checks were not successful"),
                     format!("pr-checks-{number}"),
                 )),
                 Some("pending") => signals.push(signal(
                     Icon::empty().path("icons/circle-dot.svg"),
                     amber,
-                    "Some checks haven't completed yet",
+                    t("Some checks haven't completed yet"),
                     format!("pr-checks-{number}"),
                 )),
                 _ => {}
@@ -406,19 +415,19 @@ impl LinkedItemsView {
                 Some("approved") => signals.push(signal(
                     Icon::empty().path("icons/user-check.svg"),
                     emerald,
-                    "Approved",
+                    t_ctx("Approved", "review decision"),
                     format!("pr-review-{number}"),
                 )),
                 Some("changes-requested") => signals.push(signal(
                     Icon::empty().path("icons/user-round-x.svg"),
                     amber,
-                    "Changes requested",
+                    t("Changes requested"),
                     format!("pr-review-{number}"),
                 )),
                 Some("review-required") => signals.push(signal(
                     Icon::empty().path("icons/user-round.svg"),
                     theme.muted_foreground.opacity(0.6),
-                    "Awaiting review",
+                    t("Awaiting review"),
                     format!("pr-review-{number}"),
                 )),
                 _ => {}
@@ -446,6 +455,7 @@ impl LinkedItemsView {
         });
         let mono = theme.mono_font_family.clone();
         let repository = text(link, "repository").unwrap_or("").to_owned();
+        let host = text(link, "host").unwrap_or("").to_lowercase();
         let meta = h_flex()
             .min_w_0()
             .gap(px(6.))
@@ -460,9 +470,18 @@ impl LinkedItemsView {
                         .gap(px(2.))
                         .text_color(theme.foreground.opacity(0.7))
                         .tooltip(tip(if native {
-                            format!("Stack of {size}: merging a layer lands the ones below it.")
+                            t_with(
+                                "{host} stack of {size}: merging a layer lands the ones below it.",
+                                &[("host", host_label(&host)), ("size", &localized(size))],
+                            )
                         } else {
-                            format!("{size} pull requests chained by base branch.")
+                            t_with(
+                                "{size} {terms, select, mr {merge requests} cr {change requests} other {pull requests}} chained by base branch.",
+                                &[
+                                    ("size", &localized(size)),
+                                    ("terms", if host.contains("gitlab") { "mr" } else { "pr" }),
+                                ],
+                            )
                         }))
                         .child(Icon::empty().path("icons/layers.svg").size(px(12.)))
                         .child(size.to_string()),
@@ -516,7 +535,7 @@ impl LinkedItemsView {
                 ))),
             })
             .when_some(snap_text("updatedAt"), |m, at| {
-                m.child(div().ml_auto().flex_none().child(relative_time(at, now)))
+                m.child(div().ml_auto().flex_none().child(ago(at, now)))
             });
         let lines = v_flex()
             .flex_1()
@@ -622,7 +641,7 @@ impl LinkedItemsView {
                 .rounded(px(4.))
                 .cursor_pointer()
                 .hover(move |s| s.bg(accent))
-                .tooltip(tip(format!("Actions for #{number}")))
+                .tooltip(tip(t_with("Actions for #{number}", &[("number", &number.to_string())])))
                 .child(
                     lucide(Lucide::Ellipsis)
                         .size(px(14.))
@@ -656,7 +675,7 @@ impl LinkedItemsView {
                 };
                 let mut menu = crate::ui::popup::menu(cx)
                     .child(
-                        item("pr-copy-link", lucide(Lucide::Link), "Copy link".into()).on_click({
+                        item("pr-copy-link", lucide(Lucide::Link), t_jsx("Copy link")).on_click({
                             let dismiss = dismiss.clone();
                             move |_, window, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(copy_url.clone()));
@@ -668,7 +687,7 @@ impl LinkedItemsView {
                         item(
                             "pr-open",
                             Icon::empty().path("icons/arrow-up-right.svg"),
-                            "Open".into(),
+                            t_jsx_ctx("Open", "verb, open a link"),
                         )
                         .on_click({
                             let dismiss = dismiss.clone();
@@ -690,11 +709,10 @@ impl LinkedItemsView {
                                 lucide(Lucide::Eye)
                             },
                             if watching {
-                                "Stop watching"
+                                t("Stop watching")
                             } else {
-                                "Watch for changes"
-                            }
-                            .into(),
+                                t("Watch for changes")
+                            },
                         )
                         .on_click(move |_, window, cx| {
                             view.run("thread.pull-request.watch", json!({"watching": !watching}));
@@ -703,15 +721,15 @@ impl LinkedItemsView {
                     );
                 }
                 let unlink = if source.as_deref() == Some("stack") {
-                    "Dismiss from thread"
+                    t("Dismiss from thread")
                 } else {
-                    "Unlink from thread"
+                    t("Unlink from thread")
                 };
                 menu.child(
                     item(
                         "pr-unlink",
                         Icon::empty().path("icons/unlink-2.svg"),
-                        unlink.into(),
+                        unlink,
                     )
                     .on_click(move |_, window, cx| {
                         view.run("thread.pull-request.unlink", json!({}));
@@ -806,7 +824,7 @@ impl LinkedItemsView {
                                     .child(text(issue, "scope").unwrap_or("").to_owned()),
                             )
                             .when_some(text(issue, "linkedAt"), |m, at| {
-                                m.child(div().ml_auto().flex_none().child(relative_time(at, now)))
+                                m.child(div().ml_auto().flex_none().child(ago(at, now)))
                             }),
                     ),
             )
@@ -898,13 +916,13 @@ impl Render for LinkedItemsView {
                 .p_6()
                 .text_center()
                 .child(lucide(Lucide::Link2).size(px(24.)).text_color(theme.muted_foreground.opacity(0.6)))
-                .child(div().tw_sm().font_weight(FontWeight::MEDIUM).child("No linked pull requests"))
+                .child(div().tw_sm().font_weight(FontWeight::MEDIUM).child(t_jsx("No linked pull requests")))
                 .child(
                     div()
                         .max_w(px(240.))
                         .tw_xs()
                         .text_color(theme.muted_foreground)
-                        .child("Pull requests the agent opens from this thread land here. Link one yourself from a URL or a number."),
+                        .child(t_jsx("Pull requests the agent opens from this thread land here. Link one yourself from a URL or a number.")),
                 )
                 .into_any_element();
         }
@@ -939,7 +957,7 @@ impl Render for LinkedItemsView {
                     .tw_xs()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.muted_foreground)
-                    .child("Issues")
+                    .child(t_jsx("Issues"))
                     .into_any_element(),
             ];
             header.extend(issues.iter().map(|issue| self.render_issue(issue, now, cx)));
@@ -955,7 +973,7 @@ impl Render for LinkedItemsView {
                         .tw_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.muted_foreground)
-                        .child("Pull requests")
+                        .child(t_jsx("Pull requests"))
                         .into_any_element(),
                 );
             }
@@ -967,18 +985,14 @@ impl Render for LinkedItemsView {
             .collect();
         let mut summary = String::new();
         if !links.is_empty() {
-            summary = format!("{open_count} open · {} linked", links.len());
+            summary = t_with(
+                "{openCount, plural, one {{openCount} open} other {{openCount} open}} · {linkCount, plural, one {{linkCount} linked} other {{linkCount} linked}}",
+                &[("openCount", &localized(open_count)), ("linkCount", &localized(links.len()))],
+            );
         }
         if let Some(synced) = latest_synced(&links) {
-            let ago = relative_time(&synced, now);
-            summary.push_str(&format!(
-                " · synced {}",
-                if ago == "now" {
-                    "just now".into()
-                } else {
-                    format!("{ago} ago")
-                }
-            ));
+            summary.push_str(" · ");
+            summary.push_str(&t_text("synced {1}", &[&ago(&synced, now)], None));
         }
         v_flex()
             .size_full()

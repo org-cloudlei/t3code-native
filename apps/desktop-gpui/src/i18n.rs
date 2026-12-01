@@ -236,45 +236,124 @@ fn unescape(message: &str) -> String {
 }
 
 fn format_icu(message: &str, args: &[(&str, &str)], locale: &str) -> String {
-    format_with(message, args, locale, None)
+    // An argument a plural or ordinal selects on is a JS number in the web, which
+    // intl-messageformat writes with the locale's grouping wherever it appears.
+    let numeric: Vec<&str> = args
+        .iter()
+        .map(|(name, _)| *name)
+        .filter(|name| {
+            let compact: String = message.chars().filter(|c| !c.is_whitespace()).collect();
+            compact.contains(&format!("{{{name},plural,")) || compact.contains(&format!("{{{name},selectordinal,"))
+        })
+        .collect();
+    let icu = Icu { args, locale, numeric };
+    icu.format(message, None)
 }
 
-/// `hash`: the number a `#` inside a plural branch stands for.
-fn format_with(message: &str, args: &[(&str, &str)], locale: &str, hash: Option<&str>) -> String {
-    let chars: Vec<char> = message.chars().collect();
-    let mut out = String::new();
-    let mut i = 0;
-    while i < chars.len() {
-        match chars[i] {
-            '\'' if chars.get(i + 1) == Some(&'\'') => {
-                out.push('\'');
-                i += 2;
-            }
-            '\'' if matches!(chars.get(i + 1), Some('{' | '}' | '#')) => {
-                let end = chars[i + 1..].iter().position(|c| *c == '\'').map_or(chars.len(), |p| i + 1 + p);
-                out.extend(&chars[i + 1..end]);
-                i = end + 1;
-            }
-            '#' if hash.is_some() => {
-                out.push_str(&number_text(hash.unwrap_or_default(), locale));
-                i += 1;
-            }
-            '{' => {
-                let Some(end) = matching_brace(&chars, i) else {
-                    out.extend(&chars[i..]);
-                    break;
-                };
-                let inner: String = chars[i + 1..end].iter().collect();
-                out.push_str(&argument(&inner, args, locale, hash));
-                i = end + 1;
-            }
-            c => {
-                out.push(c);
-                i += 1;
+struct Icu<'a> {
+    args: &'a [(&'a str, &'a str)],
+    locale: &'a str,
+    numeric: Vec<&'a str>,
+}
+
+impl Icu<'_> {
+    /// `hash`: the number a `#` inside a plural branch stands for.
+    fn format(&self, message: &str, hash: Option<&str>) -> String {
+        let chars: Vec<char> = message.chars().collect();
+        let mut out = String::new();
+        let mut i = 0;
+        while i < chars.len() {
+            match chars[i] {
+                '\'' if chars.get(i + 1) == Some(&'\'') => {
+                    out.push('\'');
+                    i += 2;
+                }
+                '\'' if matches!(chars.get(i + 1), Some('{' | '}' | '#')) => {
+                    let end = chars[i + 1..].iter().position(|c| *c == '\'').map_or(chars.len(), |p| i + 1 + p);
+                    out.extend(&chars[i + 1..end]);
+                    i = end + 1;
+                }
+                '#' if hash.is_some() => {
+                    out.push_str(&number_text(hash.unwrap_or_default(), self.locale));
+                    i += 1;
+                }
+                '{' => {
+                    let Some(end) = matching_brace(&chars, i) else {
+                        out.extend(&chars[i..]);
+                        break;
+                    };
+                    let inner: String = chars[i + 1..end].iter().collect();
+                    out.push_str(&self.argument(&inner, hash));
+                    i = end + 1;
+                }
+                c => {
+                    out.push(c);
+                    i += 1;
+                }
             }
         }
+        out
     }
-    out
+
+    fn argument(&self, inner: &str, hash: Option<&str>) -> String {
+        let mut parts = inner.splitn(3, ',').map(str::trim);
+        let name = parts.next().unwrap_or("");
+        let value = self.args.iter().find(|(key, _)| *key == name).map(|(_, v)| *v);
+        let kind = parts.next();
+        let Some(cases) = parts.next() else {
+            return match (kind, value) {
+                (Some("number"), Some(value)) => number_text(&canonical(value, self.locale), self.locale),
+                (_, Some(value)) if self.numeric.contains(&name) => {
+                    number_text(&canonical(value, self.locale), self.locale)
+                }
+                (_, Some(value)) => value.to_owned(),
+                _ => format!("{{{inner}}}"),
+            };
+        };
+        let value = value.unwrap_or("");
+        let pick = |key: &str| case(cases, key);
+        let chosen = match kind {
+            Some("plural" | "selectordinal") => {
+                let number = canonical(value, self.locale);
+                let category = if kind == Some("plural") {
+                    plural(self.locale, &number)
+                } else {
+                    ordinal(self.locale, &number)
+                };
+                let chosen = pick(&format!("={number}")).or_else(|| pick(category)).or_else(|| pick("other"));
+                return chosen.map_or_else(String::new, |c| self.format(&c, Some(&number)));
+            }
+            Some("select") => pick(value).or_else(|| pick("other")),
+            _ => None,
+        };
+        chosen.map_or_else(String::new, |c| self.format(&c, hash))
+    }
+}
+
+/// A number as a call site passed it, raw (`1234`) or already in the locale's format (`1.234` in
+/// German, from [`number`]), as a plain decimal.
+fn canonical(value: &str, locale: &str) -> String {
+    let value = value.trim();
+    let (group, decimal) = separators(locale);
+    let grouped = value.contains(group) || (group == "\u{202f}" && value.contains('\u{a0}'));
+    if !grouped && value.parse::<f64>().is_ok() {
+        return value.to_owned();
+    }
+    let plain: String = value
+        .replace(group, "")
+        .replace('\u{a0}', "")
+        .replace('\u{2212}', "-")
+        .replace(decimal, ".");
+    if plain.parse::<f64>().is_ok() { plain } else { value.to_owned() }
+}
+
+fn separators(locale: &str) -> (&'static str, &'static str) {
+    match locale {
+        "de" | "pt-BR" | "es" => (".", ","),
+        "fr" => ("\u{202f}", ","),
+        "pl" | "ru" | "sv" => ("\u{a0}", ","),
+        _ => (",", "."),
+    }
 }
 
 fn matching_brace(chars: &[char], open: usize) -> Option<usize> {
@@ -292,37 +371,6 @@ fn matching_brace(chars: &[char], open: usize) -> Option<usize> {
         }
     }
     None
-}
-
-fn argument(inner: &str, args: &[(&str, &str)], locale: &str, hash: Option<&str>) -> String {
-    let mut parts = inner.splitn(3, ',').map(str::trim);
-    let name = parts.next().unwrap_or("");
-    let value = args.iter().find(|(key, _)| *key == name).map(|(_, v)| *v);
-    let kind = parts.next();
-    let cases = parts.next();
-    let Some(cases) = cases else {
-        return match (kind, value) {
-            (Some("number"), Some(value)) => number_text(value, locale),
-            (_, Some(value)) => value.to_owned(),
-            _ => format!("{{{inner}}}"),
-        };
-    };
-    let value = value.unwrap_or("");
-    let pick = |key: &str| case(cases, key);
-    let chosen = match kind {
-        Some("plural" | "selectordinal") => {
-            let category = if kind == Some("plural") {
-                plural(locale, value)
-            } else {
-                ordinal(locale, value)
-            };
-            let chosen = pick(&format!("={}", value.trim())).or_else(|| pick(category)).or_else(|| pick("other"));
-            return chosen.map_or_else(String::new, |c| format_with(&c, args, locale, Some(value)));
-        }
-        Some("select") => pick(value).or_else(|| pick("other")),
-        _ => None,
-    };
-    chosen.map_or_else(String::new, |c| format_with(&c, args, locale, hash))
 }
 
 fn case(cases: &str, key: &str) -> Option<String> {
@@ -400,14 +448,8 @@ fn number_text(value: &str, locale: &str) -> String {
     if int.is_empty() || !int.bytes().all(|b| b.is_ascii_digit()) || !fraction.bytes().all(|b| b.is_ascii_digit()) {
         return value.to_owned();
     }
-    let (group, decimal, min_grouping) = match locale {
-        "de" | "pt-BR" => (".", ",", 1),
-        "es" => (".", ",", 2),
-        "fr" => ("\u{202f}", ",", 1),
-        "pl" => ("\u{a0}", ",", 2),
-        "ru" | "sv" => ("\u{a0}", ",", 1),
-        _ => (",", ".", 1),
-    };
+    let (group, decimal) = separators(locale);
+    let min_grouping = if matches!(locale, "es" | "pl") { 2 } else { 1 };
     let grouped = if int.len() > 3 && int.len() >= 3 + min_grouping {
         let mut out = String::new();
         for (index, c) in int.chars().enumerate() {
