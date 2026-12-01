@@ -1694,9 +1694,21 @@ impl Render for TaskEditor {
         );
         let projects = self.projects(cx);
         let selected_project = self.selected_project(cx).map(|p| (p.id.clone(), p.title.clone()));
-        let project_items: Vec<(SharedString, SharedString)> = projects
+        // A project that shares its name with another, here or on another environment, shows
+        // its path under it.
+        let all = &self.stores.shell.read(cx).shell.projects;
+        let project_items: Vec<(SharedString, SharedString, Option<SharedString>)> = projects
             .iter()
-            .map(|p| (SharedString::from(p.id.clone()), SharedString::from(p.title.clone())))
+            .map(|p| {
+                let shared = all
+                    .iter()
+                    .any(|o| o.title == p.title && (o.environment_id != p.environment_id || o.id != p.id));
+                (
+                    SharedString::from(p.id.clone()),
+                    SharedString::from(p.title.clone()),
+                    shared.then(|| SharedString::from(p.workspace_root.clone())),
+                )
+            })
             .collect();
         let project_select = {
             let view = view.clone();
@@ -1704,7 +1716,7 @@ impl Render for TaskEditor {
                 .as_ref()
                 .map(|(_, title)| div().child(title.clone()))
                 .unwrap_or_else(|| div().text_color(theme.muted_foreground).child(t("Select a project")));
-            form::select_with(
+            form::select_described(
                 "scheduled-task-project",
                 shown,
                 project_items,

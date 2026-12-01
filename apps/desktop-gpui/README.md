@@ -111,15 +111,13 @@ manifest) and an empty `stitched_shaders.metal` in gpui-pre-apple's `OUT_DIR`.
 
 ## Not yet ported
 
-- **Input:** dragging microphones to reorder them.
 - **Environments:** T3 Connect account pages, linking several environments at once or through
   another one, the map's link edges and drag-to-link, pull request routing, and SSH's
   ControlMaster fallback.
 - **Browser and devices:** the key and mouse press overlays of recordings, the device panel's 3D
   phone view, device tools and host settings, its "Float device over chat" item, and WebRTC-only
   device streams (Expo simulators).
-- **Settings:** adding or editing Expo and Simlock device sources, and secret-reference API keys;
-  switching the update track only saves it (the native app has no updater yet).
+- **Settings:** switching the update track only saves it (the native app has no updater yet).
 - **Files:** links and text selection in Word documents (the native BetterOffice engine exposes no
   layout), resizing Excel rows and columns and frozen panes, video inside EPUB books, and EPUB
   floats and positioned boxes.

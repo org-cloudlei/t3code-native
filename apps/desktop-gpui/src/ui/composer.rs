@@ -3,6 +3,7 @@
 
 mod attachments;
 pub(crate) mod chip;
+mod chip_tips;
 mod history;
 mod machines;
 mod menu;
@@ -43,7 +44,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 /// The shell sequence, thread count and composer thread that `@` thread candidates were built for.
-type MentionKey = (u64, usize, Option<String>);
+type MentionKey = (u64, usize, Option<String>, Vec<(String, String)>);
 
 /// Per-draft choices that only reach the server with the next send.
 #[derive(Clone, Default)]
@@ -2163,7 +2164,7 @@ impl Render for ComposerView {
         // The editor takes no text while a choice-only question or an answer owns it.
         let editor_locked = project_required || choice_only || (has_question && self.sending);
         let draft = matches!(self.route(cx), Route::Draft { .. });
-        let menu = self.render_menu(cx).or_else(|| self.render_stash_menu(cx));
+        let menu = self.render_menu(window, cx).or_else(|| self.render_stash_menu(cx));
         let stash_badge = self.render_stash_badge(cx);
         let placeholder = self.render_placeholder(cx);
         let aria_label: SharedString = match self.route(cx) {
@@ -2227,6 +2228,7 @@ impl Render for ComposerView {
         let model_picker = self.render_model_picker(open_picker, cx);
         let view = cx.entity().downgrade();
         let chip_view = cx.entity().downgrade();
+        let chip_tips = std::rc::Rc::new(self.chip_tips(cx));
         self.sync_voice(dictation_disabled, cx);
         let voice_frozen = self.voice.read(cx).blocks_submission(cx);
         let voice_preview = self.voice.read(cx).preview(cx).map(|preview| {
@@ -2323,24 +2325,19 @@ impl Render for ComposerView {
                             .text_size(px(prompt_font.prompt_size()))
                             .line_height(relative(1.625))
                             .max_h(px(208.))
-                            .token(|token, _, cx| {
+                            .token(move |token, _, cx| {
                                 let icon = chip::token_icon(token.token().id());
                                 let element = chip::render(
                                     &icon,
                                     token.token().label().clone(),
                                     token.is_selected(),
                                     cx,
-                                );
+                                )
+                                .id(SharedString::from(format!("chip-{}", token.range().start)));
                                 // `WorkspaceEntryTooltip`: a file chip names its path.
                                 match icon {
-                                    chip::ChipIcon::File(path) => element
-                                        .id(SharedString::from(format!(
-                                            "chip-{}",
-                                            token.range().start
-                                        )))
-                                        .tooltip(tip(path))
-                                        .into_any_element(),
-                                    _ => element.into_any_element(),
+                                    chip::ChipIcon::File(path) => element.tooltip(tip(path)).into_any_element(),
+                                    _ => chip_tips::with_tip(element, chip_tips.get(token.token().id())),
                                 }
                             })
                             .on_token_click(move |event, window, cx| {

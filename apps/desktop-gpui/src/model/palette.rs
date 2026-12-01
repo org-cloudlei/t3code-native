@@ -568,20 +568,34 @@ fn activity_at(thread: &ThreadShell) -> Option<f64> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct MentionThread {
     pub id: String,
+    /// The server's id for the environment that holds it.
+    pub environment_id: String,
     pub title: String,
-    pub description: &'static str,
+    pub description: String,
+}
+
+/// Where a candidate thread is, as the composer sees it: its environment's server id, and the
+/// linked machine's name when it is not the composer's own environment.
+pub struct MentionPlace {
+    pub environment_id: String,
+    pub machine: Option<String>,
 }
 
 /// The threads the `@` menu can offer, with their search subjects folded once
 /// (`threadSearchSubject`'s cache), so a keystroke only scores them.
 pub struct MentionCandidates(Vec<(MentionThread, Subject)>);
 
-/// `matchComposerThreadItems`' candidates for this client's one environment: neither the
-/// composer's own thread, subagents, workflow steps nor other threads' side chats.
-pub fn mention_candidates(shell: &Shell, current: Option<&str>) -> MentionCandidates {
+/// `matchComposerThreadItems`' candidates: threads on the composer's environment and on the
+/// machines it links to (`place` says which, `None` for neither), without the composer's own
+/// thread, subagents, workflow steps or other threads' side chats.
+pub fn mention_candidates(
+    shell: &Shell,
+    current: Option<&str>,
+    place: impl Fn(&ThreadShell) -> Option<MentionPlace>,
+) -> MentionCandidates {
     // Closing an unused side chat deletes it, so only one with a message is offered.
-    let own_side_chat = |thread: &ThreadShell| {
-        thread.lineage.side_chat == Some(true)
+    let own_side_chat = |thread: &ThreadShell, here: bool| {
+        here && thread.lineage.side_chat == Some(true)
             && current.is_some()
             && thread.lineage.parent_thread_id.as_deref() == current
             && thread.latest_user_message_at.is_some()
@@ -591,8 +605,12 @@ pub fn mention_candidates(shell: &Shell, current: Option<&str>) -> MentionCandid
         shell
             .threads
             .iter()
-            .filter(|t| Some(t.id.as_str()) != current && (listed(t) || own_side_chat(t)))
-            .map(|thread| {
+            .filter_map(|thread| Some((thread, place(thread)?)))
+            .filter(|(t, place)| {
+                let here = place.machine.is_none();
+                !(here && Some(t.id.as_str()) == current) && (listed(t) || own_side_chat(t, here))
+            })
+            .map(|(thread, place)| {
                 let mut subject = Subject::new(
                     &thread.id,
                     &thread.title,
@@ -609,11 +627,12 @@ pub fn mention_candidates(shell: &Shell, current: Option<&str>) -> MentionCandid
                 let item = MentionThread {
                     id: thread.id.clone(),
                     title: thread.title.clone(),
-                    description: if own_side_chat(thread) {
-                        "Side chat"
-                    } else {
-                        "Thread"
+                    description: match &place.machine {
+                        _ if own_side_chat(thread, place.machine.is_none()) => t("Side chat"),
+                        None => t_ctx("Thread", "noun, search result type"),
+                        Some(machine) => t_with("Thread on {machine}", &[("machine", machine)]),
                     },
+                    environment_id: place.environment_id,
                 };
                 (item, subject)
             })
@@ -2006,6 +2025,47 @@ pub fn pick_query(query: &str) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn mentions_offer_threads_on_linked_machines_naming_the_machine_but_no_other_machines() {
+        use crate::environment::EnvId;
+        let mut shell = Shell::default();
+        shell.apply(&json!({"kind": "snapshot", "snapshot": {
+            "projects": [{"id": "p1", "title": "app", "workspaceRoot": "/w"}],
+            "threads": [
+                {"id": "here", "projectId": "p1", "title": "Deploy script", "status": "idle", "createdAt": "2026-10-01T00:00:00Z", "updatedAt": "2026-10-01T00:00:00Z"},
+                {"id": "there", "projectId": "p1", "title": "Deploy script", "status": "idle", "createdAt": "2026-10-01T00:00:00Z", "updatedAt": "2026-10-01T00:00:00Z"},
+                {"id": "unlinked", "projectId": "p1", "title": "Deploy notes", "status": "idle", "createdAt": "2026-10-01T00:00:00Z", "updatedAt": "2026-10-01T00:00:00Z"},
+                {"id": "same", "projectId": "p1", "title": "Deploy script", "status": "idle", "createdAt": "2026-10-01T00:00:00Z", "updatedAt": "2026-10-01T00:00:00Z"},
+            ],
+        }}));
+        for thread in &mut shell.threads {
+            thread.environment_id = match thread.id.as_str() {
+                "there" | "same" => EnvId::new("vps"),
+                "unlinked" => EnvId::new("elsewhere"),
+                _ => EnvId::primary(),
+            };
+        }
+        let place = |thread: &ThreadShell| match thread.environment_id.as_str() {
+            "vps" => Some(MentionPlace { environment_id: "env-vps".into(), machine: Some("Hetzner VPS".into()) }),
+            "elsewhere" => None,
+            _ => Some(MentionPlace { environment_id: "env-here".into(), machine: None }),
+        };
+        let now = 1_792_713_600_000.;
+        let found: Vec<(String, String, String)> = mention_candidates(&shell, Some("same"), place)
+            .rank("deploy", now)
+            .into_iter()
+            .map(|item| (item.environment_id, item.id, item.description))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("env-here".to_owned(), "here".to_owned(), "Thread".to_owned()),
+                ("env-vps".to_owned(), "there".to_owned(), "Thread on Hetzner VPS".to_owned()),
+                ("env-vps".to_owned(), "same".to_owned(), "Thread on Hetzner VPS".to_owned()),
+            ]
+        );
+    }
 
     fn shell() -> Shell {
         let mut shell = Shell::default();

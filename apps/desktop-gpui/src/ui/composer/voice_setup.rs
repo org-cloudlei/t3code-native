@@ -2,7 +2,7 @@
 //! `useEnvironmentSpeechInput`): download a speech model on the transcription environment, then
 //! pick a microphone and start dictating.
 
-use super::voice::{OpenVoiceSettings, VoiceField};
+use super::voice::VoiceField;
 use crate::environment::EnvId;
 use crate::i18n::{t, t_with};
 use crate::i18n::t_jsx;
@@ -249,9 +249,9 @@ impl VoiceField {
         cx.notify();
     }
 
-    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_settings(&mut self, target: Option<&'static str>, window: &mut Window, cx: &mut Context<Self>) {
         self.close_setup(cx);
-        window.dispatch_action(Box::new(OpenVoiceSettings), cx);
+        crate::ui::settings::voice::open_at(target, window, cx);
     }
 
     pub fn render_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -329,7 +329,7 @@ impl VoiceField {
                 .py_4()
                 .child(
                     dialog::button("voice-setup-models", None, if model { t("Other models") } else { t("Choose a model") }, Variant::Ghost, cx)
-                        .on_click(on(|this, window, cx| this.open_settings(window, cx))),
+                        .on_click(on(|this, window, cx| this.open_settings(Some("speech-models"), window, cx))),
                 )
                 .child(actions)
         } else {
@@ -338,7 +338,7 @@ impl VoiceField {
                 .gap_2()
                 .px_6()
                 .py_4()
-                .child(dialog::button("voice-setup-settings", None, t_jsx("Voice settings"), Variant::Ghost, cx).on_click(on(|this, window, cx| this.open_settings(window, cx))))
+                .child(dialog::button("voice-setup-settings", None, t_jsx("Voice settings"), Variant::Ghost, cx).on_click(on(|this, window, cx| this.open_settings(None, window, cx))))
                 .child(
                     dialog::button("voice-setup-start", Some(Lucide::Mic), t_jsx("Start dictating"), Variant::Primary, cx).on_click(on(|this, window, cx| {
                         this.setup.open = false;

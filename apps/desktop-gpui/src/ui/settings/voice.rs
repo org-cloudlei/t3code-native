@@ -5,6 +5,7 @@ mod cloud;
 mod dictionary;
 mod microphone;
 mod models;
+mod watch;
 
 use crate::i18n::{t, t_ctx, t_with};
 use crate::ui::settings::kit::jsx;
@@ -58,6 +59,9 @@ pub struct VoicePane {
     cue: Entity<InputState>,
     instructions: Entity<TextareaState>,
     mic_test: Entity<microphone::MicrophoneTest>,
+    mic_drag: microphone::DragState,
+    /// Lists the microphones again when the system's devices change, while the page shows.
+    _device_watch: Option<Task<()>>,
     /// The page was shown since Settings opened, so the microphones were listed.
     fresh: bool,
     /// The locale the inputs' placeholders are in.
@@ -68,6 +72,53 @@ pub struct VoicePane {
 struct Slot(Entity<VoicePane>);
 
 impl Global for Slot {}
+
+/// The row a link to the Voice page scrolls to (its `#hash` on the web), until it is laid out.
+struct Target(Option<&'static str>);
+
+impl Global for Target {}
+
+/// Opens Voice settings at `target`, a row id such as `voice-transcription-destination`.
+pub fn open_at(target: Option<&'static str>, window: &mut Window, cx: &mut App) {
+    cx.set_global(Target(target));
+    window.dispatch_action(Box::new(crate::ui::composer::voice::OpenVoiceSettings), cx);
+}
+
+/// `row`, which centers itself in the page once laid out when it is the pending target
+/// (`scrollIntoView({ block: "center" })`).
+fn reveal(id: &'static str, target: Option<&'static str>, scroll: &ScrollHandle, row: AnyElement) -> AnyElement {
+    if target != Some(id) {
+        return row;
+    }
+    let scroll = scroll.clone();
+    div()
+        .relative()
+        .child(row)
+        .child(
+            canvas(
+                move |bounds, window, cx| {
+                    if cx.try_global::<Target>().and_then(|t| t.0) != Some(id) {
+                        return;
+                    }
+                    cx.set_global(Target(None));
+                    let viewport = scroll.bounds();
+                    let offset = scroll.offset();
+                    let top = bounds.top() - viewport.top() - offset.y;
+                    let y = ((viewport.size.height - bounds.size.height) / 2. - top)
+                        .min(px(0.))
+                        .max(-scroll.max_offset().y);
+                    scroll.set_offset(point(offset.x, y));
+                    window.refresh();
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
+        .into_any_element()
+}
 
 fn words_setting(stores: &Stores, cx: &App) -> Vec<Word> {
     speech::words_from(&crate::voice::client(stores, "speechCustomWords", cx))
@@ -214,6 +265,21 @@ impl VoicePane {
             cue,
             instructions,
             mic_test,
+            mic_drag: microphone::DragState::default(),
+            _device_watch: watch::watch().map(|changes| {
+                cx.spawn(async move |this, cx| {
+                    while changes.recv().await.is_ok() {
+                        let shown = this.update(cx, |this, cx| {
+                            if this.fresh {
+                                this.refresh_devices(cx);
+                            }
+                        });
+                        if shown.is_err() {
+                            break;
+                        }
+                    }
+                })
+            }),
             fresh: false,
             locale: "en",
             _subscriptions: subscriptions,
@@ -356,7 +422,7 @@ impl SettingsView {
         let microphone_row = kit::row("voice-microphone", t("Microphone"))
             .desc(t("Voice input uses the first connected microphone in this list."))
             .control(refresh)
-            .child(div().mt_3().pb_2().child(microphone::order_list(&devices, cx)));
+            .child(div().mt_3().pb_2().child(microphone::order_list(&devices, &pane, cx)));
         let order = microphones::order(
             &crate::voice::client(&stores, "voiceMicrophones", cx),
             crate::voice::client(&stores, "voiceMicrophone", cx).as_str().unwrap_or_default(),
@@ -386,7 +452,23 @@ impl SettingsView {
         );
 
         // Transcription.
-        let destination_row = self.voice_destination_row(&pane, &destination, cx);
+        let models_shown = granted.as_ref().is_some_and(|g| g.ready && g.cloud.is_none());
+        // Without a ready environment the models row is not there, so its link lands on the
+        // destination (`searchTargetFallbacks`).
+        let target = cx.try_global::<Target>().and_then(|t| t.0).map(|target| match target {
+            "speech-models" if !models_shown => "voice-transcription-destination",
+            target => target,
+        });
+        if target.is_some() {
+            cx.set_global(Target(target));
+        }
+        let scroll = self.body_scroll.clone();
+        let destination_row = reveal(
+            "voice-transcription-destination",
+            target,
+            &scroll,
+            self.voice_destination_row(&pane, &destination, cx),
+        );
         let catalog_loading = pane.read(cx).catalog.loading();
         let model = pane.read(cx).catalog.status.clone().and_then(|status| match status {
             SpeechStatus::Supported(supported) => Some(supported),
@@ -474,7 +556,7 @@ impl SettingsView {
                 let entity = cx.entity();
                 pane_state.render_models(&entity, window, cx)
             });
-            transcription = transcription.children(models);
+            transcription = transcription.children(models.map(|row| reveal("speech-models", target, &scroll, row)));
             let rows = pane.read(cx).advanced_rows(&pane, cx);
             if !rows.is_empty() {
                 transcription = transcription.child(self.fold("voice-advanced", rows, cx));

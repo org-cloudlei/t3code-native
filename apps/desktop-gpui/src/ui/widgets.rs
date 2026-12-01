@@ -69,29 +69,7 @@ pub fn tip(label: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> 
 
 /// `packages/shared/src/projectMonogram.ts`.
 pub fn monogram(name: &str) -> String {
-    let words: Vec<Vec<char>> = name
-        .trim()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(|w| w.chars().collect())
-        .collect();
-    let Some(first_word) = words.first() else {
-        return "PR".into();
-    };
-    let first = first_word[0];
-    let second = first_word[1..]
-        .iter()
-        .copied()
-        .find(|c| c.is_numeric())
-        .or_else(|| {
-            if words.len() > 1 {
-                words.last().and_then(|w| w.first().copied())
-            } else {
-                first_word.last().copied()
-            }
-        })
-        .unwrap_or(first);
-    first.to_uppercase().chain(second.to_uppercase()).collect()
+    super::text::project_monogram(name)
 }
 
 /// Tailwind `-600` (light) and `-400` (dark) for `PROJECT_ICON_COLORS`, in order.
@@ -118,7 +96,7 @@ const PROJECT_COLORS: [(u32, u32); 18] = [
 
 /// `projectColor` in `apps/web/src/projectIdentity.ts`.
 pub fn project_color(name: &str, dark: bool) -> Hsla {
-    let seed = name.trim().to_lowercase();
+    let seed = super::text::nfkc(name).trim().to_lowercase();
     let seed = if seed.is_empty() {
         "project".to_owned()
     } else {

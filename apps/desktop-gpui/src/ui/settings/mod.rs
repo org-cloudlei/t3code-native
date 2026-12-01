@@ -31,7 +31,7 @@ pub mod theme_editor;
 mod threads;
 mod typography;
 mod update_track;
-mod voice;
+pub(crate) mod voice;
 mod writing;
 
 use crate::i18n::{t, t_ctx};

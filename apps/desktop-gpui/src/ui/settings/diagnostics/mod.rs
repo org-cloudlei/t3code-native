@@ -307,18 +307,61 @@ pub(super) fn violet() -> Hsla {
     rgb(0x8e51ff).into()
 }
 
-/// Caps that wrap between words, as table headers without `whitespace-nowrap` do.
-fn wrapping_caps(label: &str, size: f32, color: Hsla, right: bool) -> Div {
+/// A caps word's width at `size` with its `tracking-widest` spacing, from the font's advances.
+fn caps_width(word: &str, size: f32, cx: &App) -> f32 {
+    let system = cx.text_system();
+    let font = Font { weight: FontWeight::SEMIBOLD, ..font(cx.theme().font_family.clone()) };
+    let id = system.resolve_font(&font);
+    word.chars()
+        .map(|c| system.advance(id, px(size), c).map_or(0., |a| f32::from(a.width)) + 0.1 * size)
+        .sum()
+}
+
+/// `text-right` lines: each line that fits ends at the cell's edge, and one word too long for
+/// the cell starts at its other edge and runs past it, as a block's overflowing line does.
+fn right_lines(widths: &[f32], space: f32, available: f32) -> Vec<(std::ops::Range<usize>, bool)> {
+    let mut lines = Vec::new();
+    let (mut start, mut width) = (0, 0.);
+    for (index, word) in widths.iter().enumerate() {
+        let with = if index == start { *word } else { width + space + word };
+        if index > start && with > available {
+            lines.push((start..index, width <= available));
+            start = index;
+            width = *word;
+        } else {
+            width = with;
+        }
+    }
+    if start < widths.len() {
+        lines.push((start..widths.len(), width <= available));
+    }
+    lines
+}
+
+/// Caps that wrap between words, as table headers without `whitespace-nowrap` do. A
+/// right-aligned header in a cell of known width breaks its own lines, since a flex line that
+/// overflows would run past its start edge instead of its end.
+fn wrapping_caps(label: &str, size: f32, color: Hsla, right: bool, available: Option<f32>, cx: &App) -> Div {
     let leading = if size <= 10. { 14. } else { 16. };
     let words: Vec<String> = label.split(' ').map(str::to_uppercase).collect();
     let last = words.len().saturating_sub(1);
-    h_flex()
+    let frame = || h_flex().min_w_0().tw(size, leading).font_weight(FontWeight::SEMIBOLD).text_color(color);
+    if let Some(available) = available.filter(|_| right) {
+        let widths: Vec<f32> = words.iter().map(|w| caps_width(w, size, cx)).collect();
+        let space = caps_width(" ", size, cx);
+        return v_flex().min_w_0().children(right_lines(&widths, space, available).into_iter().map(|(range, fits)| {
+            let end = range.end;
+            frame()
+                .when(fits, |d| d.justify_end())
+                .children(words[range.clone()].iter().enumerate().map(|(offset, word)| {
+                    let index = range.start + offset;
+                    tracked(if index + 1 < end && index < last { format!("{word} ") } else { word.clone() }, 0.1)
+                }))
+        }));
+    }
+    frame()
         .flex_wrap()
-        .min_w_0()
         .when(right, |d| d.justify_end())
-        .tw(size, leading)
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(color)
         .children(words.into_iter().enumerate().map(move |(index, word)| {
             tracked(if index < last { format!("{word} ") } else { word }, 0.1)
         }))
@@ -820,6 +863,8 @@ pub(super) fn table(
                         header_size,
                         theme.muted_foreground.opacity(header_alpha),
                         column.right,
+                        column.width.map(|width| width - column.pl - column.pr),
+                        cx,
                     )
                 })
         }));
@@ -2311,6 +2356,15 @@ fn history_chart(buckets: &[Value], cx: &App) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_right_aligned_header_overflows_past_its_end_like_a_block() {
+        use super::right_lines;
+        assert_eq!(right_lines(&[30., 20.], 4., 60.), vec![(0..2, true)]);
+        assert_eq!(right_lines(&[30., 40.], 4., 60.), vec![(0..1, true), (1..2, true)]);
+        assert_eq!(right_lines(&[90.], 4., 60.), vec![(0..1, false)]);
+        assert_eq!(right_lines(&[20., 90., 10.], 4., 60.), vec![(0..1, true), (1..2, false), (2..3, true)]);
+    }
     use super::{count, cpu_time, duration, process_name, short_process_name, visible_process_tree};
     use serde_json::json;
     use std::collections::HashSet;

@@ -45,9 +45,10 @@ impl ComposerView {
         cx: &App,
     ) -> Option<(ChipIcon, String)> {
         match kind {
+            // Mentioned macOS paths can be NFD; the chip composes its name.
             TokenKind::Mention { path } => Some((
                 ChipIcon::File(path.clone()),
-                path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned(),
+                crate::ui::text::nfc(path.rsplit(['/', '\\']).next().unwrap_or(path)).into_owned(),
             )),
             TokenKind::Skill { name } => skills
                 .iter()

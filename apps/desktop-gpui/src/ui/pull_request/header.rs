@@ -418,7 +418,13 @@ impl PullRequestDetailView {
             parts::xs_button(
                 "pr-checkout-trigger",
                 Some(Lucide::GitBranch),
-                if checking { t("Checking out...") } else { t("Check out") },
+                if self.header_narrower(35.) {
+                    String::new()
+                } else if checking {
+                    t("Checking out...")
+                } else {
+                    t("Check out")
+                },
                 Variant::Outline,
                 !busy,
                 cx,

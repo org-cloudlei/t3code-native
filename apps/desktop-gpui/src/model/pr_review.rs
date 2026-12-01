@@ -151,14 +151,12 @@ pub fn completions(
     references: &[ReferenceCandidate],
     limit: usize,
 ) -> Vec<Completion> {
-    let needle = trigger.query.to_lowercase();
+    let fold = crate::ui::text::fold_completion_search;
+    let needle = fold(&trigger.query);
     if trigger.mention {
         return authors
             .iter()
-            .filter(|a| {
-                a.login.to_lowercase().contains(&needle)
-                    || a.name.as_deref().is_some_and(|n| n.to_lowercase().contains(&needle))
-            })
+            .filter(|a| fold(&a.login).contains(&needle) || a.name.as_deref().is_some_and(|n| fold(n).contains(&needle)))
             .take(limit)
             .map(|actor| Completion::Mention {
                 token: format!("@{}", actor.login),
@@ -170,7 +168,7 @@ pub fn completions(
         .iter()
         .filter(|c| {
             c.reference.starts_with(trigger.sigil)
-                && (c.number.to_string().starts_with(&needle) || c.title.to_lowercase().contains(&needle))
+                && (c.number.to_string().starts_with(&needle) || fold(&c.title).contains(&needle))
         })
         .take(limit)
         .map(|candidate| Completion::Reference {
@@ -180,10 +178,25 @@ pub fn completions(
         .collect()
 }
 
-/// `pullRequestCompletionKey`: the sigil and the search a debounce delays.
+/// `pullRequestCompletionKey`: the sigil and the search a debounce delays, at most 100 UTF-16
+/// units without splitting a pair. Only an oversized query is composed: some hosts route on a
+/// short query's length.
 pub fn completion_key(trigger: &Trigger) -> String {
-    let query: String = trigger.query.chars().take(100).collect();
-    format!("{}{query}", trigger.sigil)
+    const MAX_UNITS: usize = 100;
+    let query = if trigger.query.encode_utf16().count() > MAX_UNITS {
+        crate::ui::text::nfc(&trigger.query).into_owned()
+    } else {
+        trigger.query.clone()
+    };
+    let mut units = 0;
+    let kept: String = query
+        .chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= MAX_UNITS
+        })
+        .collect();
+    format!("{}{kept}", trigger.sigil)
 }
 
 // Reactions.
@@ -1374,6 +1387,137 @@ pub fn guide_stop_handoff(subject: &Subject, index: usize, stop: &GuideStop, que
     ask
 }
 
+/// One line of a file's diff in diff order (`DiffReviewLine`), and the Code tab row and half it
+/// shows on.
+struct ReviewLine<'a> {
+    kind: LineKind,
+    old: Option<u64>,
+    new: Option<u64>,
+    content: &'a str,
+    at: Vec<RowPoint>,
+}
+
+/// The file's lines in diff order, each change's removals before its additions, as the unified
+/// diff reads.
+fn review_lines(rows: &[CodeRow], row: usize) -> Vec<ReviewLine<'_>> {
+    let first = rows.get(..=row).and_then(|before| before.iter().rposition(|r| matches!(r.line, DiffLine::File { .. })));
+    let first = first.map_or(0, |at| at + 1);
+    let last = rows[first..].iter().position(|r| matches!(r.line, DiffLine::File { .. })).map_or(rows.len(), |n| first + n);
+    let mut lines: Vec<ReviewLine> = Vec::new();
+    let mut removed: Vec<ReviewLine> = Vec::new();
+    let mut added: Vec<ReviewLine> = Vec::new();
+    fn flush<'a>(lines: &mut Vec<ReviewLine<'a>>, removed: &mut Vec<ReviewLine<'a>>, added: &mut Vec<ReviewLine<'a>>) {
+        lines.append(removed);
+        lines.append(added);
+    }
+    for (index, code) in rows.iter().enumerate().take(last).skip(first) {
+        let (old_text, new_text) = match &code.line {
+            DiffLine::Added(text) => (None, Some(text.as_str())),
+            DiffLine::Removed(text) => (Some(text.as_str()), None),
+            DiffLine::Context(text) => (Some(text.as_str()), Some(text.as_str())),
+            DiffLine::Pair { old, new, .. } => (old.as_deref(), new.as_deref()),
+            _ => (None, None),
+        };
+        let context = code.left.as_ref().or(code.right.as_ref()).filter(|m| m.kind == LineKind::Context);
+        if let Some(meta) = context {
+            flush(&mut lines, &mut removed, &mut added);
+            lines.push(ReviewLine {
+                kind: LineKind::Context,
+                old: meta.old,
+                new: meta.new,
+                content: new_text.or(old_text).unwrap_or_default(),
+                at: vec![(index, RowSide::Left), (index, RowSide::Right)],
+            });
+            continue;
+        }
+        for (meta, side, text) in [(&code.left, RowSide::Left, old_text), (&code.right, RowSide::Right, new_text)] {
+            let Some(meta) = meta else { continue };
+            let line = ReviewLine { kind: meta.kind, old: meta.old, new: meta.new, content: text.unwrap_or_default(), at: vec![(index, side)] };
+            match meta.kind {
+                LineKind::Deleted => removed.push(line),
+                _ => added.push(line),
+            }
+        }
+        // A unified row has one half; the other half's press answers on it too.
+        if code.left.is_none() != code.right.is_none() {
+            let other = if code.left.is_some() { RowSide::Right } else { RowSide::Left };
+            if let Some(line) = removed.last_mut().filter(|l| l.at[0].0 == index).or_else(|| added.last_mut().filter(|l| l.at[0].0 == index)) {
+                line.at.push((index, other));
+            }
+        }
+    }
+    flush(&mut lines, &mut removed, &mut added);
+    lines
+}
+
+fn change_marker(kind: LineKind) -> &'static str {
+    match kind {
+        LineKind::Added => "+",
+        LineKind::Deleted => "-",
+        LineKind::Context => " ",
+    }
+}
+
+/// `formatDiffReviewRangeLabel`.
+fn review_range_label(lines: &[&ReviewLine]) -> String {
+    let (Some(first), Some(last)) = (lines.first(), lines.last()) else { return "line".into() };
+    match (first.new.or(first.old), last.new.or(last.old)) {
+        (Some(a), Some(b)) if a <= b => {
+            let marker = change_marker(first.kind).trim();
+            let marker = if !marker.is_empty() && lines.iter().all(|l| l.kind == first.kind) { marker } else { "" };
+            if a == b { format!("{marker}{a}") } else { format!("{marker}{a} to {marker}{b}") }
+        }
+        _ if lines.len() == 1 => "line".into(),
+        _ => format!("{} lines", lines.len()),
+    }
+}
+
+/// `buildDiffReviewComment` for the Code tab's selection from `start` to `end`, with the
+/// request it carries (`finishSelection`).
+pub fn selection_comment(rows: &[CodeRow], start: RowPoint, end: RowPoint, number: u64, text: &str) -> Option<ReviewContext> {
+    let lines = review_lines(rows, start.0);
+    let index = |point: RowPoint| lines.iter().position(|l| l.at.contains(&point));
+    let (a, b) = (index(start)?, index(end)?);
+    let (low, high) = (a.min(b), a.max(b));
+    let selected: Vec<&ReviewLine> = lines[low..=high].iter().collect();
+    let path = rows.get(start.0)?.meta_on(start.1)?.path.clone();
+    let range = |numbers: Vec<u64>| (numbers.first().copied().unwrap_or(0), numbers.len());
+    let (old_start, old_count) = range(selected.iter().filter_map(|l| l.old).collect());
+    let (new_start, new_count) = range(selected.iter().filter_map(|l| l.new).collect());
+    let point = |line: &ReviewLine| match line.kind {
+        LineKind::Deleted => ("deletions", line.old.unwrap_or(0)),
+        _ => ("additions", line.new.or(line.old).unwrap_or(0)),
+    };
+    let ((side, first), (end_side, last)) = (point(&lines[a]), point(&lines[b]));
+    let mut diff = vec![format!("@@ -{old_start},{old_count} +{new_start},{new_count} @@")];
+    diff.extend(selected.iter().map(|l| format!("{}{}", change_marker(l.kind), l.content)));
+    Some(ReviewContext {
+        id: format!("pull-request-selection:{path}:{side}:{first}:{end_side}:{last}"),
+        section_id: format!("pull-request:{number}"),
+        section_title: format!("PR #{number} review"),
+        file_path: path,
+        start_index: low as u64,
+        end_index: high as u64,
+        range_label: review_range_label(&selected),
+        text: text.trim().to_owned(),
+        diff: diff.join("\n"),
+        fence_language: Some("diff".into()),
+        pull_request: None,
+    })
+}
+
+/// `buildAddSelectionToAgentHandoff`: the request, with the pull request and the selected lines
+/// beside it.
+pub fn selection_handoff(subject: &Subject, comment: ReviewContext, request: &str) -> Handoff {
+    let selection = ReviewContext {
+        id: format!("pull-request-selection:{}:{}", subject.url, comment.id),
+        section_title: format!("{} ({})", comment.section_title, bounded_field(&subject.url)),
+        text: String::new(),
+        ..comment
+    };
+    Handoff { prompt: bounded(request), contexts: vec![context_comment(subject, &[]), selection] }
+}
+
 /// `appendHandoff`: a task joins what the draft holds, once.
 pub fn append_prompt(existing: &str, added: &str) -> String {
     let added = added.trim();
@@ -1702,6 +1846,48 @@ mod tests {
         assert_eq!(review_placeholder(Some("request-changes"), 0, true), "Summarize your review (required to request changes)");
         assert_eq!(review_placeholder(Some("comment"), 0, false), "Summarize your review or add line comments");
         assert_eq!(review_placeholder(Some("approve"), 0, false), "Summarize your review (optional)");
+    }
+
+    #[test]
+    fn a_selection_travels_as_its_lines_with_the_request_beside_the_pull_request() {
+        let lines = vec![
+            DiffLine::File { index: 0, expanded: true },
+            DiffLine::Hunk("@@ -10,3 +10,3 @@ fn".into()),
+            DiffLine::Context("a".into()),
+            DiffLine::Removed("b".into()),
+            DiffLine::Added("c".into()),
+            DiffLine::Added("d".into()),
+        ];
+        let paths = ["src/x.rs".to_owned()];
+        for split in [false, true] {
+            let rows = code_rows(&lines, &paths, split);
+            let (first, last) = if split { ((2, RowSide::Right), (4, RowSide::Right)) } else { ((2, RowSide::Right), (5, RowSide::Right)) };
+            let comment = selection_comment(&rows, first, last, 7, " why? ").unwrap();
+            assert_eq!(comment.diff, "@@ -10,2 +10,3 @@\n a\n-b\n+c\n+d");
+            assert_eq!((comment.range_label.as_str(), comment.start_index, comment.end_index), ("10 to 12", 0, 3));
+            assert_eq!(comment.id, "pull-request-selection:src/x.rs:additions:10:additions:12");
+            assert_eq!((comment.section_id.as_str(), comment.section_title.as_str(), comment.text.as_str()), ("pull-request:7", "PR #7 review", "why?"));
+        }
+        let rows = code_rows(&lines, &paths, false);
+        assert_eq!(selection_comment(&rows, (4, RowSide::Right), (5, RowSide::Right), 7, "").unwrap().range_label, "+11 to +12");
+        let subject = Subject {
+            number: 7,
+            title: "Fix".into(),
+            url: "https://github.com/o/r/pull/7".into(),
+            head_branch: "fix".into(),
+            base_branch: "main".into(),
+            state: "open".into(),
+            is_draft: false,
+            provider: "github".into(),
+        };
+        let comment = selection_comment(&rows, (3, RowSide::Left), (3, RowSide::Left), 7, "why").unwrap();
+        let handoff = selection_handoff(&subject, comment, "  Why remove b?  ");
+        assert_eq!(handoff.prompt, "Why remove b?");
+        assert_eq!(handoff.contexts[0].id, "pull-request-context:https://github.com/o/r/pull/7");
+        let selection = &handoff.contexts[1];
+        assert_eq!(selection.id, "pull-request-selection:https://github.com/o/r/pull/7:pull-request-selection:src/x.rs:deletions:11:deletions:11");
+        assert_eq!(selection.section_title, "PR #7 review (https://github.com/o/r/pull/7)");
+        assert_eq!((selection.text.as_str(), selection.range_label.as_str(), selection.diff.as_str()), ("", "-11", "@@ -11,1 +0,0 @@\n-b"));
     }
 
     #[test]

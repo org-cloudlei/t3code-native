@@ -89,6 +89,27 @@ pub(super) struct LinkedNames {
     tasks: HashMap<EnvId, Task<()>>,
 }
 
+/// Where `@` thread candidates may come from: the composer's environment, and the machines it
+/// links to by this client's names for them.
+pub(super) struct MentionPlaces {
+    here: EnvId,
+    here_id: String,
+    pub(super) linked: Vec<(String, String)>,
+    servers: HashMap<EnvId, String>,
+}
+
+impl MentionPlaces {
+    pub(super) fn place(&self, thread: &crate::model::shell::ThreadShell) -> Option<crate::model::palette::MentionPlace> {
+        use crate::model::palette::MentionPlace;
+        if thread.environment_id == self.here {
+            return Some(MentionPlace { environment_id: self.here_id.clone(), machine: None });
+        }
+        let id = self.servers.get(&thread.environment_id)?;
+        let (_, name) = self.linked.iter().find(|(linked, _)| linked == id)?;
+        Some(MentionPlace { environment_id: id.clone(), machine: Some(name.clone()) })
+    }
+}
+
 /// The server's own id for an environment of this client.
 fn server_id(view: &crate::environment::store::EnvironmentView) -> String {
     view.environment
@@ -113,7 +134,7 @@ impl ComposerView {
     }
 
     /// The composer environment's server id, which its records and links name.
-    fn composer_environment_id(&self, cx: &App) -> String {
+    pub(super) fn composer_environment_id(&self, cx: &App) -> String {
         self.stores
             .view_config(cx)
             .read(cx)
@@ -130,6 +151,29 @@ impl ComposerView {
         let config = &self.stores.view_config(cx).read(cx).config;
         config.capability("peerLinks")
             && config.settings.get("linkedEnvironmentsEnabled").and_then(Value::as_bool) == Some(true)
+    }
+
+    /// The machines the composer's environment links to, as last asked (`useLinkedEnvironments`).
+    pub(super) fn linked_machines(&self, cx: &App) -> Vec<(String, String)> {
+        if !self.offers_machines(cx) {
+            return Vec::new();
+        }
+        let environments = self.known_machines(cx);
+        self.linked_names
+            .names
+            .get(&self.stores.view_env(cx))
+            .and_then(|(_, value)| value.as_ref())
+            .map(|value| linked_names(value, &environments))
+            .unwrap_or_default()
+    }
+
+    pub(super) fn mention_places(&self, cx: &App) -> MentionPlaces {
+        MentionPlaces {
+            here: self.stores.view_env(cx),
+            here_id: self.composer_environment_id(cx),
+            linked: self.linked_machines(cx),
+            servers: self.stores.environment_views(cx).iter().map(|view| (view.id.clone(), server_id(view))).collect(),
+        }
     }
 
     /// `@` machine items; an answer to an agent's question carries thread links, not machines.

@@ -104,6 +104,8 @@ pub struct PullRequestDetailView {
     menus: Menus,
     /// `useInlineActionConfirm`: the action waiting for its confirming press.
     armed: Option<&'static str>,
+    /// The header row's width as last laid out (`@container/pr-header`).
+    header_width: std::rc::Rc<std::cell::Cell<Option<Pixels>>>,
     _disarm: Option<Task<()>>,
     copied: Option<(&'static str, Instant)>,
     _copied: Option<Task<()>>,
@@ -234,6 +236,7 @@ impl PullRequestDetailView {
             tab,
             menus: Menus::default(),
             armed: None,
+            header_width: Default::default(),
             _disarm: None,
             copied: None,
             _copied: None,
@@ -753,8 +756,15 @@ impl PullRequestDetailView {
             .into_any_element()
     }
 
+    /// `@max-[30rem]/pr-header:hidden` (`rem` 30) and `@max-[35rem]` (35): the header is
+    /// narrower than that, so its buttons drop their labels.
+    pub(super) fn header_narrower(&self, rem: f32) -> bool {
+        self.header_width.get().is_some_and(|width| width < px(rem * 16.))
+    }
+
     fn render_primary(&self, detail: &Detail, checks: Option<&str>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
+        let narrow = self.header_narrower(30.);
         let pending = self.slot(cx).and_then(|s| s.action.clone());
         let busy = pending.is_some();
         let method = self.merge_method(detail, cx);
@@ -783,7 +793,7 @@ impl PullRequestDetailView {
                     &[("label", &armed_label)],
                 )))
                 .child(lucide(Lucide::GitMerge).size(px(14.)))
-                .child(armed_label.clone())
+                .when(!narrow, |d| d.child(armed_label.clone()))
                 .into_any_element()
         };
         let mut out = Vec::new();
@@ -795,8 +805,9 @@ impl PullRequestDetailView {
                 let preparing = self.handoff.as_deref() == Some("conflicts");
                 let label = if preparing { t("Preparing...") } else { t("Resolve conflicts") };
                 let enabled = self.handoff.is_none() && self.can_fix(cx);
+                let shown = if narrow { String::new() } else { label.clone() };
                 out.push(
-                    parts::xs_button("pr-resolve-conflicts", Some(Lucide::TriangleAlert), label.clone(), Variant::DestructiveOutline, enabled, cx)
+                    parts::xs_button("pr-resolve-conflicts", Some(Lucide::TriangleAlert), shown, Variant::DestructiveOutline, enabled, cx)
                         .tooltip(tip(label))
                         .when(enabled, |b| b.on_click(cx.listener(|this, _, window, cx| this.resolve_conflicts(window, cx))))
                         .into_any_element(),
@@ -806,7 +817,7 @@ impl PullRequestDetailView {
                 parts::xs_button(
                     "pr-ready",
                     Some(Lucide::GitPullRequestArrow),
-                    t_jsx("Ready for review"),
+                    if narrow { String::new() } else { t_jsx("Ready for review") },
                     Variant::Primary,
                     !busy,
                     cx,
@@ -836,7 +847,7 @@ impl PullRequestDetailView {
                     parts::xs_button(
                         SharedString::from(format!("pr-primary-{key}")),
                         Some(if armed { Lucide::Check } else { Lucide::GitMerge }),
-                        label.clone(),
+                        if narrow { String::new() } else { label.clone() },
                         Variant::Primary,
                         !busy,
                         cx,
@@ -1879,6 +1890,7 @@ impl Render for PullRequestDetailView {
             .children(self.render_primary(&detail, state, cx))
             .children(self.render_checkout_trigger(&detail, cx))
             .child(self.render_menu_trigger(&detail, cx));
+        let recorder = self.header_width.clone();
         let header = v_flex()
             .w_full()
             .flex_none()
@@ -1886,9 +1898,23 @@ impl Render for PullRequestDetailView {
             .border_color(theme.border.opacity(0.6))
             .child(
                 h_flex()
+                    .relative()
                     .w_full()
                     .items_start()
                     .gap_2()
+                    .child(
+                        canvas(
+                            move |bounds, window, _| {
+                                if recorder.get() != Some(bounds.size.width) {
+                                    recorder.set(Some(bounds.size.width));
+                                    window.refresh();
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
                     .child(self.render_crumbs(&detail, condensed, cx))
                     .child(controls),
             )

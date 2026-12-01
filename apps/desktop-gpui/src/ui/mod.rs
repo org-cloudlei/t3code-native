@@ -30,6 +30,7 @@ pub mod snooze_dialog;
 pub mod ssh_prompt;
 pub mod stage;
 pub mod terminal;
+pub mod text;
 pub mod theme_swatch;
 pub mod thread_find;
 pub mod thread_menu;

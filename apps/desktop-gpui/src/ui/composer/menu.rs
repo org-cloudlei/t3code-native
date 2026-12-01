@@ -22,6 +22,8 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use std::cell::Cell;
+use std::rc::Rc;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
@@ -65,7 +67,7 @@ impl MenuItem {
                 SlashCommand::Skill(skill) => format!("skill:{}", skill.name),
             },
             MenuItem::Skill(skill) => format!("skill:{}", skill.name),
-            MenuItem::Thread(thread) => format!("thread:{}", thread.id),
+            MenuItem::Thread(thread) => format!("thread:{}:{}", thread.environment_id, thread.id),
             MenuItem::Model(model) => format!("model:{}:{}", model.instance, model.slug),
             MenuItem::PullRequest { candidate, .. } => {
                 format!("pull-request:{}:{}", candidate.project_id, candidate.key())
@@ -78,17 +80,20 @@ impl MenuItem {
         match self {
             MenuItem::Path { path, .. } => path
                 .rfind('/')
-                .map(|slash| path[..slash].to_owned())
+                .map(|slash| crate::ui::text::nfc(&path[..slash]).into_owned())
                 .unwrap_or_default(),
             MenuItem::Slash(item) => item.description.clone(),
             MenuItem::Skill(skill) => skill.menu_description(&t("Run provider skill")),
-            MenuItem::Thread(thread) => thread.description.to_owned(),
+            MenuItem::Thread(thread) => thread.description.clone(),
             MenuItem::Model(model) => model.description.clone(),
             MenuItem::PullRequest { description, .. } => description.clone(),
             MenuItem::Machine(_) => t_ctx("Machine", "noun, search result type"),
         }
     }
 }
+
+/// A row's description: the row, where it was laid out, and how wide its text is.
+type Described = (usize, Bounds<Pixels>, Pixels);
 
 /// The open menu: its trigger, ranked items and the row the keyboard or pointer last chose.
 pub(super) struct Menu {
@@ -99,6 +104,10 @@ pub(super) struct Menu {
     loading: bool,
     /// What an empty `#` list says (`emptyState`).
     empty: Option<String>,
+    /// The highlighted row's description as last laid out: its row, bounds and text width.
+    description: Rc<Cell<Option<Described>>>,
+    /// The highlighted item whose description tooltip a scroll closed.
+    dismissed: Option<String>,
 }
 
 /// `@` search results, the target they answer (`ComposerPathSearchTarget`) and the one in flight.
@@ -380,10 +389,11 @@ impl ComposerView {
                     Route::Thread(id) => Some(id),
                     _ => None,
                 };
+                let places = self.mention_places(cx);
                 let shell = &self.stores.shell.read(cx).shell;
-                let key = (shell.sequence, shell.threads.len(), current_thread.clone());
+                let key = (shell.sequence, shell.threads.len(), current_thread.clone(), places.linked.clone());
                 if self.mention_threads.as_ref().is_none_or(|(k, _)| *k != key) {
-                    let candidates = mention_candidates(shell, current_thread.as_deref());
+                    let candidates = mention_candidates(shell, current_thread.as_deref(), |thread| places.place(thread));
                     self.mention_threads = Some((key, candidates));
                 }
                 let mut items: Vec<MenuItem> = self
@@ -517,6 +527,8 @@ impl ComposerView {
                     highlighted: None,
                     loading: false,
                     empty: None,
+                    description: Rc::default(),
+                    dismissed: None,
                 })
             }
         }
@@ -689,8 +701,7 @@ impl ComposerView {
                 else {
                     return;
                 };
-                let environment = self.environment_id(cx);
-                let record = prompt::thread_record(&environment, &thread.id, &title);
+                let record = prompt::thread_record(&thread.environment_id, &thread.id, &title);
                 let Some((context_id, kind, label)) = prompt::record_reference(&record) else {
                     return;
                 };
@@ -758,7 +769,7 @@ impl ComposerView {
 
     /// The menu above the composer: `ComposerBanner.Surface` inset 22px a side with its bottom
     /// under the composer, the list capped at 288px.
-    pub(super) fn render_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.menu.as_ref()?;
         let theme = cx.theme().clone();
         let extra = theme::extra(cx);
@@ -797,12 +808,24 @@ impl ComposerView {
                 .max_h(px(LIST_MAX_HEIGHT))
                 .overflow_y_scroll()
                 .track_scroll(&self.menu_scroll)
+                // Scrolling closes the highlighted row's description tooltip.
+                .on_scroll(cx.listener(|this, _, _, cx| {
+                    let active = this.active_index();
+                    if let Some(menu) = this.menu.as_mut() {
+                        let id = active.and_then(|index| menu.items.get(index)).map(MenuItem::id);
+                        if id.is_some() && menu.dismissed != id {
+                            menu.dismissed = id;
+                            cx.notify();
+                        }
+                    }
+                }))
                 .px(px(7.))
                 .pt(px(7.))
                 .pb(px(8.))
                 .children(rows)
                 .into_any_element()
         };
+        let description_tip = self.description_tip(active, window, cx);
         let surface = v_flex()
             .id("composer-menu")
             .occlude()
@@ -823,7 +846,33 @@ impl ComposerView {
                 .right_0()
                 .bottom_full()
                 .child(surface)
+                .children(description_tip)
                 .into_any_element(),
+        )
+    }
+
+    /// The highlighted row's description in a tooltip while it is cut off
+    /// (`descriptionTruncated && !descriptionDismissed`): `TooltipPopup` above it, centered.
+    fn description_tip(&self, active: Option<usize>, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        let menu = self.menu.as_ref()?;
+        let index = active?;
+        let (at, bounds, width) = menu.description.get()?;
+        let item = menu.items.get(index)?;
+        if at != index || width <= bounds.size.width + px(0.5) || menu.dismissed.as_ref() == Some(&item.id()) {
+            return None;
+        }
+        let tooltip = gpui_kit::component::tooltip::Tooltip::new(item.description()).build(window, cx);
+        let estimate = (width + px(18.)).min(px(320.));
+        Some(
+            deferred(
+                anchored()
+                    .position(point(bounds.center().x - estimate / 2., bounds.top() - px(4.)))
+                    .anchor(Anchor::BottomLeft)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(div().max_w(px(320.)).child(tooltip)),
+            )
+            .with_priority(3)
+            .into_any_element(),
         )
     }
 
@@ -838,7 +887,7 @@ impl ComposerView {
         let theme = cx.theme().clone();
         let extra = theme::extra(cx);
         let label = match item {
-            MenuItem::Path { path, .. } => path.rsplit('/').next().unwrap_or(path).to_owned(),
+            MenuItem::Path { path, .. } => crate::ui::text::nfc(path.rsplit('/').next().unwrap_or(path)).into_owned(),
             MenuItem::Slash(SlashItem { command, .. }) => match command {
                 SlashCommand::Builtin(builtin) => format!("/{}", builtin.name()),
                 SlashCommand::Provider(name) => format!("/{name}"),
@@ -936,15 +985,43 @@ impl ComposerView {
                                 label.into_any_element()
                             }),
                     )
-                    .child(
+                    .child({
+                        let description = item.description();
+                        let measure = active.then(|| {
+                            let cell = self.menu.as_ref().map(|m| m.description.clone()).unwrap_or_default();
+                            let (text, family) = (SharedString::from(description.clone()), theme.font_family.clone());
+                            canvas(
+                                move |bounds, window, _| {
+                                    let run = TextRun {
+                                        len: text.len(),
+                                        font: font(family.clone()),
+                                        color: black(),
+                                        background_color: None,
+                                        underline: None,
+                                        strikethrough: None,
+                                    };
+                                    let width = window.text_system().shape_line(text.clone(), px(12.), &[run], None).width;
+                                    let next = Some((index, bounds, width));
+                                    if cell.get() != next {
+                                        cell.set(next);
+                                        window.refresh();
+                                    }
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0()
+                        });
                         div()
+                            .relative()
                             .flex_1()
                             .min_w_0()
                             .truncate()
                             .tw_xs()
                             .text_color(extra.secondary_label)
-                            .child(item.description()),
-                    )
+                            .child(description)
+                            .children(measure)
+                    })
                     .when_some(source, |row, (short, _)| {
                         row.child(skill_badge(item_source_icon(short), source_label(short, kind == TriggerKind::Skill), cx))
                     }),

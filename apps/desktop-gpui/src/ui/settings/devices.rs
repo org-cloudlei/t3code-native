@@ -1,6 +1,12 @@
 //! Device sources (`DeviceSourcesSettings.tsx`): every source the environment can open devices
 //! from, with how it stands and which platforms it offers, and `DeviceHostEditor` for a machine
-//! over SSH (`deviceHostsSettings.logic.ts`, `deviceHostConnectionChecks.ts`).
+//! over SSH (`deviceHostsSettings.logic.ts`, `deviceHostConnectionChecks.ts`). The Expo and
+//! Simlock editors are in [`eas`] and [`simlock`].
+
+mod eas;
+mod fields;
+mod simlock;
+pub(crate) mod token;
 
 use crate::i18n::{t, t_ctx, t_with};
 use crate::ui::settings::kit::jsx;
@@ -181,10 +187,48 @@ fn host_platforms(state: Option<&Value>, host_id: &str) -> Option<Vec<Value>> {
         .cloned()
 }
 
+/// What a row's Edit or More menu item does.
+type RowAction = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// The open host editor.
+enum Editor {
+    Ssh(Entity<HostEditor>),
+    Eas(Entity<eas::EasEditor>),
+    Simlock(Entity<simlock::SimlockEditor>),
+}
+
+impl Editor {
+    fn element(&self) -> AnyElement {
+        match self {
+            Editor::Ssh(editor) => editor.clone().into_any_element(),
+            Editor::Eas(editor) => editor.clone().into_any_element(),
+            Editor::Simlock(editor) => editor.clone().into_any_element(),
+        }
+    }
+
+    /// A refused save leaves the editor open to try again.
+    fn unbusy(&self, cx: &mut App) {
+        match self {
+            Editor::Ssh(editor) => editor.update(cx, |editor, cx| {
+                editor.busy = false;
+                cx.notify();
+            }),
+            Editor::Eas(editor) => editor.update(cx, |editor, cx| {
+                editor.busy = false;
+                cx.notify();
+            }),
+            Editor::Simlock(editor) => editor.update(cx, |editor, cx| {
+                editor.busy = false;
+                cx.notify();
+            }),
+        }
+    }
+}
+
 /// What the page keeps: the open editor and the hosts being tested.
 #[derive(Default)]
 pub(super) struct DevicesState {
-    editor: Option<(Entity<HostEditor>, Subscription)>,
+    editor: Option<(Editor, Subscription)>,
     testing: HashSet<String>,
     busy: bool,
 }
@@ -215,10 +259,7 @@ impl SettingsView {
                     Ok(_) => {}
                     Err(error) => {
                         if let Some((editor, _)) = &this.devices.editor {
-                            editor.update(cx, |editor, cx| {
-                                editor.busy = false;
-                                cx.notify();
-                            });
+                            editor.unbusy(cx);
                         }
                         let label = this.environment_label(cx);
                         this.stores.show_toast(
@@ -282,13 +323,70 @@ impl SettingsView {
         });
         let focus = editor.read(cx).focus.clone();
         focus.focus(window, cx);
-        self.devices.editor = Some((editor, subscription));
+        self.devices.editor = Some((Editor::Ssh(editor), subscription));
+        cx.notify();
+    }
+
+    fn listed_hosts(&self, key: &str, cx: &App) -> Vec<Value> {
+        self.settings(cx).get(key).and_then(Value::as_array).cloned().unwrap_or_default()
+    }
+
+    /// `saveEas`.
+    fn save_eas_host(&mut self, host: Value, keep_token: bool, cx: &mut Context<Self>) {
+        let hosts = eas::update_eas_hosts(&self.listed_hosts("easDeviceHosts", cx), &host, false, keep_token);
+        self.write_device_settings(json!({"easDeviceHosts": hosts}), "Expo host not saved everywhere", true, cx);
+    }
+
+    /// `saveSimlock`: this environment's host list, with its own token.
+    fn save_simlock_host(&mut self, host: Value, token: token::Entry, cx: &mut Context<Self>) {
+        let hosts = self.listed_hosts("simlockDeviceHosts", cx);
+        let environments = [simlock::HostEnvironment { environment_id: "", hosts: &hosts }];
+        if let Ok(mut plan) = simlock::plan_simlock_save(&environments, &host, &[("", token)])
+            && let Some((_, hosts)) = plan.pop()
+        {
+            self.write_device_settings(json!({"simlockDeviceHosts": hosts}), "Simlock host not saved everywhere", true, cx);
+        }
+    }
+
+    fn open_eas_editor(&mut self, host: Option<Value>, window: &mut Window, cx: &mut Context<Self>) {
+        let is_new = host.is_none();
+        let host = host.unwrap_or_else(|| eas::new_eas_host(&uuid::Uuid::new_v4().to_string()));
+        let sources = super::providers::form::secret_sources(&self.stores, cx);
+        let editor = cx.new(|cx| eas::EasEditor::new(host, is_new, sources, window, cx));
+        let subscription = cx.subscribe_in(&editor, window, |this, _, event, window, cx| {
+            match event {
+                eas::EasEvent::Close => this.devices.editor = None,
+                eas::EasEvent::Save { host, keep_token } => this.save_eas_host(host.clone(), *keep_token, cx),
+            }
+            this.focus.focus(window, cx);
+            cx.notify();
+        });
+        editor.read(cx).focus.clone().focus(window, cx);
+        self.devices.editor = Some((Editor::Eas(editor), subscription));
+        cx.notify();
+    }
+
+    fn open_simlock_editor(&mut self, host: Option<Value>, window: &mut Window, cx: &mut Context<Self>) {
+        let is_new = host.is_none();
+        let host = host.unwrap_or_else(|| simlock::new_simlock_host(&uuid::Uuid::new_v4().to_string()));
+        let sources = super::providers::form::secret_sources(&self.stores, cx);
+        let editor = cx.new(|cx| simlock::SimlockEditor::new(host, is_new, sources, window, cx));
+        let subscription = cx.subscribe_in(&editor, window, |this, _, event, window, cx| {
+            match event {
+                simlock::SimlockEvent::Close => this.devices.editor = None,
+                simlock::SimlockEvent::Save { host, token } => this.save_simlock_host(host.clone(), token.clone(), cx),
+            }
+            this.focus.focus(window, cx);
+            cx.notify();
+        });
+        editor.read(cx).focus.clone().focus(window, cx);
+        self.devices.editor = Some((Editor::Simlock(editor), subscription));
         cx.notify();
     }
 
     pub(super) fn render_device_editor(&self) -> Option<AnyElement> {
         let (editor, _) = self.devices.editor.as_ref()?;
-        Some(editor.clone().into_any_element())
+        Some(editor.element())
     }
 
     /// `testSsh`: checks the host from this environment and says how it went.
@@ -408,12 +506,16 @@ impl SettingsView {
                 cx,
             ));
         }
-        let unported = "Editing this source is not available in the native desktop client yet.";
         if supports_eas {
             for host in hosts("easDeviceHosts") {
                 let id = str_field(&host, "id").unwrap_or_default().to_owned();
-                let number = |key: &str| host.get(key).and_then(Value::as_u64).unwrap_or(0);
-                let sessions = number("maxConcurrentSessions");
+                let edit: RowAction = {
+                    let (view, host) = (view.clone(), host.clone());
+                    Rc::new(move |window, cx| {
+                        let host = host.clone();
+                        let _ = view.update(cx, |this, cx| this.open_eas_editor(Some(host), window, cx));
+                    })
+                };
                 let remove = {
                     let (view, id) = (view.clone(), id.clone());
                     Rc::new(move |_: &mut Window, cx: &mut App| {
@@ -423,19 +525,12 @@ impl SettingsView {
                         });
                     })
                 };
-                let actions = self.row_actions(&format!("eas-{id}"), disabled, None, None, remove, cx);
+                let actions = self.row_actions(&format!("eas-{id}"), disabled, Some(edit), None, remove, cx);
                 rows.push(self.source_row(
                     &format!("eas-{id}"),
                     str_field(&host, "label").unwrap_or_default(),
                     Some("Expo"),
-                    t_with(
-                        "Up to {sessions, plural, one {{sessions} session} other {{sessions} sessions}} at once, each stopped after {maxMinutes} min or {idleMinutes} idle min",
-                        &[
-                            ("sessions", &sessions.to_string()),
-                            ("maxMinutes", &number("maxSessionMinutes").to_string()),
-                            ("idleMinutes", &number("idleMinutes").to_string()),
-                        ],
-                    ),
+                    eas::session_limits(&host),
                     active.then(|| host_status(state.as_ref(), &id)).flatten(),
                     active.then(|| host_platforms(state.as_ref(), &id)).flatten(),
                     Some(actions),
@@ -451,8 +546,13 @@ impl SettingsView {
                     .strip_prefix("https://")
                     .or_else(|| gateway.strip_prefix("http://"))
                     .unwrap_or(gateway);
-                let count = host.get("maxLeases").and_then(Value::as_u64).unwrap_or(0);
-                let minutes = host.get("maxLeaseMinutes").and_then(Value::as_u64).unwrap_or(0);
+                let edit: RowAction = {
+                    let (view, host) = (view.clone(), host.clone());
+                    Rc::new(move |window, cx| {
+                        let host = host.clone();
+                        let _ = view.update(cx, |this, cx| this.open_simlock_editor(Some(host), window, cx));
+                    })
+                };
                 let remove = {
                     let (view, id) = (view.clone(), id.clone());
                     Rc::new(move |_: &mut Window, cx: &mut App| {
@@ -462,15 +562,12 @@ impl SettingsView {
                         });
                     })
                 };
-                let actions = self.row_actions(&format!("simlock-{id}"), disabled, None, None, remove, cx);
+                let actions = self.row_actions(&format!("simlock-{id}"), disabled, Some(edit), None, remove, cx);
                 rows.push(self.source_row(
                     &format!("simlock-{id}"),
                     str_field(&host, "label").unwrap_or_default(),
                     Some("Simlock"),
-                    format!(
-                        "{gateway} · Up to {count} {} at once, each released after {minutes} min",
-                        if count == 1 { "device" } else { "devices" }
-                    ),
+                    format!("{gateway} · {}", simlock::lease_limits(&host)),
                     active.then(|| host_status(state.as_ref(), &id)).flatten(),
                     active.then(|| host_platforms(state.as_ref(), &id)).flatten(),
                     Some(actions),
@@ -489,31 +586,21 @@ impl SettingsView {
                 .trigger(popup::trigger(add_trigger))
                 .content(move |_, _, cx| {
                     let popover = cx.entity();
-                    let muted = cx.theme().muted_foreground;
-                    let (view, ssh_popover) = (view.clone(), popover.clone());
-                    popup::menu(cx)
-                        .child(popup::item("add-ssh-host", cx).child(jsx("Machine over SSH")).on_click(
-                            move |_, window, cx| {
-                                ssh_popover.update(cx, |state, cx| state.dismiss(window, cx));
-                                let _ = view.update(cx, |this, cx| this.open_host_editor(None, window, cx));
-                            },
-                        ))
-                        .when(supports_eas, |menu| {
-                            menu.child(
-                                popup::item("add-eas-host", cx)
-                                    .text_color(muted)
-                                    .child(t("Expo Simulators"))
-                                    .tooltip(tip(unported)),
-                            )
+                    let item = |id: &'static str, label: String, open: fn(&mut SettingsView, &mut Window, &mut Context<SettingsView>), cx: &App| {
+                        let (view, popover) = (view.clone(), popover.clone());
+                        popup::item(id, cx).child(label).on_click(move |_, window, cx| {
+                            popover.update(cx, |state, cx| state.dismiss(window, cx));
+                            let _ = view.update(cx, |this, cx| open(this, window, cx));
                         })
-                        .when(supports_simlock && simlock_enabled, |menu| {
-                            menu.child(
-                                popup::item("add-simlock-host", cx)
-                                    .text_color(muted)
-                                    .child(jsx("Simlock pool (alpha)"))
-                                    .tooltip(tip(unported)),
-                            )
-                        })
+                    };
+                    let ssh = item("add-ssh-host", jsx("Machine over SSH"), |this, window, cx| this.open_host_editor(None, window, cx), cx);
+                    let eas = supports_eas.then(|| {
+                        item("add-eas-host", jsx("Expo Simulators"), |this, window, cx| this.open_eas_editor(None, window, cx), cx)
+                    });
+                    let simlock = (supports_simlock && simlock_enabled).then(|| {
+                        item("add-simlock-host", jsx("Simlock pool (alpha)"), |this, window, cx| this.open_simlock_editor(None, window, cx), cx)
+                    });
+                    popup::menu(cx).child(ssh).children(eas).children(simlock)
                 })
                 .into_any_element()
         } else {
@@ -530,23 +617,18 @@ impl SettingsView {
     }
 
     /// Edit, and a More menu with `extra` and Remove.
-    #[allow(clippy::type_complexity)]
     fn row_actions(
         &self,
         key: &str,
         disabled: bool,
-        edit: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
-        extra: Option<(&'static str, Rc<dyn Fn(&mut Window, &mut App)>)>,
-        remove: Rc<dyn Fn(&mut Window, &mut App)>,
+        edit: Option<RowAction>,
+        extra: Option<(&'static str, RowAction)>,
+        remove: RowAction,
         cx: &App,
     ) -> Div {
         let theme = cx.theme().clone();
         let edit_enabled = !disabled && edit.is_some();
-        let unported = edit.is_none();
         let edit_button = kit::outline_button(SharedString::from(format!("{key}-edit")), None, jsx("Edit"), edit_enabled, cx)
-            .when(unported, |b| {
-                b.tooltip(tip("Editing this source is not available in the native desktop client yet."))
-            })
             .when_some(edit.filter(|_| edit_enabled), |b, edit| {
                 b.on_click(move |_, window, cx| edit(window, cx))
             });

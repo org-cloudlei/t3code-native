@@ -388,11 +388,10 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
-        let Some(last_layout) = &self.last_layout else {
+        if self.last_layout.is_none() {
             return;
-        };
-
-        let display_lines = (self.input_bounds.size.height / last_layout.line_height) as isize;
+        }
+        let display_lines = self.page_rows(false);
         self.move_vertical(-display_lines, false, window, cx);
     }
 
@@ -406,12 +405,48 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
-        let Some(last_layout) = &self.last_layout else {
+        if self.last_layout.is_none() {
             return;
-        };
-
-        let display_lines = (self.input_bounds.size.height / last_layout.line_height) as isize;
+        }
+        let display_lines = self.page_rows(true);
         self.move_vertical(display_lines, false, window, cx);
+    }
+
+    /// How many display rows one screen holds from the caret toward `down`. Block gaps take
+    /// room on screen, so where they are in view a page counts them and moves fewer rows.
+    pub(super) fn page_rows(&self, down: bool) -> isize {
+        let Some(last_layout) = &self.last_layout else {
+            return 0;
+        };
+        let height = self.input_bounds.size.height;
+        let line_height = last_layout.line_height;
+        let whole = (height / line_height) as isize;
+        let gaps = &last_layout.gaps;
+        if gaps.is_empty() {
+            return whole;
+        }
+        let point = self
+            .display_map
+            .offset_to_wrap_display_point_with_affinity(self.cursor(), false);
+        let row = self
+            .display_map
+            .wrap_row_to_display_row(point.row)
+            .unwrap_or_else(|| self.display_map.nearest_visible_display_row(point.row));
+        let max = self.display_map.display_row_count().saturating_sub(1);
+        let span = |top: usize, bottom: usize| {
+            line_height * (bottom - top) as f32 + gaps.above(bottom) - gaps.above(top)
+        };
+        let mut rows = 0;
+        if down {
+            while row + rows < max && span(row, row + rows + 1) <= height {
+                rows += 1;
+            }
+        } else {
+            while rows < row && span(row - rows - 1, row) <= height {
+                rows += 1;
+            }
+        }
+        rows.max(1) as isize
     }
 
     pub(super) fn home(&mut self, _: &MoveHome, window: &mut Window, cx: &mut Context<Self>) {

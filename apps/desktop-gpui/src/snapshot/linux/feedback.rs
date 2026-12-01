@@ -239,6 +239,18 @@ mod tests {
         (dir, path)
     }
 
+    /// `start` on a script this test just wrote. Another test's fork can hold the new file open
+    /// for a moment, and exec then fails with ETXTBSY, so a refused spawn is retried briefly.
+    fn start_script(helper: PathBuf, directory: PathBuf) -> Option<std::sync::Arc<super::Overlay>> {
+        for _ in 0..50 {
+            if let Some(overlay) = block_on(start(helper.clone(), directory.clone(), options())) {
+                return Some(overlay);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        None
+    }
+
     fn options() -> Options {
         Options {
             bounds: BoundsJson {
@@ -263,7 +275,7 @@ echo '{"event":"landed"}'
 read -r close
 echo "$close" >> "$2/commands""#,
         );
-        let started = block_on(start(helper, dir.path.clone(), options())).unwrap();
+        let started = start_script(helper, dir.path.clone()).unwrap();
         assert!(started.animation_started());
         let frame = Frame {
             x: 0.1,
@@ -296,7 +308,7 @@ read -r animate
 echo '{"event":"done"}'
 read close"#,
         );
-        let started = block_on(start(helper, dir.path.clone(), options())).unwrap();
+        let started = start_script(helper, dir.path.clone()).unwrap();
         block_on(started.animate_to("Draft".into(), Frame { x: 0., y: 0., width: 1., height: 1. }));
         block_on(started.complete());
         assert!(started.closed().get().is_some());

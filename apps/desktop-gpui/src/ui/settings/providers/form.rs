@@ -115,7 +115,11 @@ pub struct SecretSource {
 
 /// `useSecretSources`: empty unless the server reads secret references.
 pub fn secret_sources(stores: &Stores, cx: &App) -> Vec<SecretSource> {
-    let config = &stores.config.read(cx).config;
+    secret_sources_in(&stores.config.read(cx).config)
+}
+
+/// [`secret_sources`] for one environment's config.
+pub fn secret_sources_in(config: &crate::model::config::ServerConfig) -> Vec<SecretSource> {
     let supported = config
         .raw
         .pointer("/featureFlags/secretProviders")

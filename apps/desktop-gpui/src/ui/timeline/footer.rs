@@ -35,6 +35,8 @@ pub struct FooterState {
     pub stopping_background: Option<(Vec<String>, Option<i64>)>,
     pub unsnoozing: bool,
     pub unsettling: bool,
+    /// The queued automations shown in full.
+    pub expanded: std::collections::BTreeSet<String>,
 }
 
 /// What the composer lends the queue: the run being edited, and starting or ending an edit.
@@ -190,6 +192,7 @@ pub fn key(ctx: &Ctx, detail: &ThreadDetail, edit: &QueueEdit, cx: &App) -> Opti
     (state.show_all, &state.busy_run, state.force_stopping, state.unsnoozing, state.unsettling)
         .hash(&mut hasher);
     state.stopping_background.is_some().hash(&mut hasher);
+    state.expanded.hash(&mut hasher);
     unmatched_approvals(detail).len().hash(&mut hasher);
     Some(hasher.finish())
 }
@@ -721,16 +724,43 @@ fn queue(ctx: &Ctx, detail: &ThreadDetail, edit: &QueueEdit, cx: &App) -> Option
             None => t("Send into the current turn"),
         };
         let group: SharedString = format!("queued-{}", run.id).into();
+        let automation = message.and_then(|m| crate::ui::chat::automation::presentation(&m.raw));
         let mut controls = h_flex().gap_0p5().pr_1().tw_xs().text_color(theme.muted_foreground);
         if let Some(message) = message {
+            let open_task = automation.as_ref().and_then(|a| a.task_id.clone()).map(|task| {
+                let stores = ctx.stores.clone();
+                inline_button(SharedString::from(format!("queued-open-automation-{}", run.id)), t_jsx("Open automation"), Tone::Muted, true, cx)
+                    .on_click(move |_, _, cx| crate::ui::settings::scheduled::open_task_link(&stores, task.clone(), cx))
+            });
             controls = controls.child(
-                super::row_timestamp(SharedString::from(format!("queued-time-{}", run.id)), message.started_ms(), cx)
+                h_flex()
                     .mr_1()
                     .px_1()
+                    .gap_2()
                     .invisible()
-                    .group_hover(group.clone(), |d| d.visible()),
+                    .group_hover(group.clone(), |d| d.visible())
+                    .children(open_task)
+                    .child(super::row_timestamp(SharedString::from(format!("queued-time-{}", run.id)), message.started_ms(), cx)),
             );
         }
+        // `FoldedMessageHeader`: a queued automation folds behind its task's title.
+        let fold = automation.as_ref().map(|automation| {
+            let expanded = state.expanded.contains(&run.id);
+            let summary = crate::ui::chat::automation::summary(&ctx.stores, automation, cx);
+            let (cards, run_id) = (ctx.cards.clone(), run.id.clone());
+            let header = crate::ui::chat::automation::folded_header(SharedString::from(format!("queued-fold-{}", run.id)), summary, expanded, cx)
+                .on_click(move |_, _, cx| {
+                    cards.update(cx, |cards, cx| {
+                        if !cards.footer.expanded.remove(&run_id) {
+                            cards.footer.expanded.insert(run_id.clone());
+                        }
+                        cx.notify();
+                    })
+                });
+            (header, expanded)
+        });
+        let folded = fold.as_ref().is_some_and(|(_, expanded)| !expanded);
+        let expanded_fold = fold.as_ref().is_some_and(|(_, expanded)| *expanded);
         if can_send && !editing {
             let (ctx2, run_id) = (ctx.clone(), run.id.clone());
             let target = detail.active_run().map(|r| r.id.clone());
@@ -806,11 +836,11 @@ fn queue(ctx: &Ctx, detail: &ThreadDetail, edit: &QueueEdit, cx: &App) -> Option
                     )
                 })
                 .child(
-                    div()
+                    v_flex()
                         .min_w_0()
                         .max_w(relative(0.8))
-                        .px_3()
-                        .py_2()
+                        .when(fold.is_none(), |d| d.px_3().py_2())
+                        .when(expanded_fold, |d| d.w(relative(0.8)))
                         .rounded(px(16.))
                         .border_1()
                         .border_dashed()
@@ -821,7 +851,16 @@ fn queue(ctx: &Ctx, detail: &ThreadDetail, edit: &QueueEdit, cx: &App) -> Option
                         })
                         .tw_sm()
                         .text_color(if editing { theme.foreground } else { theme.muted_foreground })
-                        .when(!preview.is_empty(), |d| d.child(div().whitespace_normal().child(preview))),
+                        .children(fold.map(|(header, _)| header))
+                        .when(!preview.is_empty() && !folded, |d| {
+                            d.child(
+                                div()
+                                    .id(SharedString::from(format!("queued-body-{}", run.id)))
+                                    .when(expanded_fold, |d| d.max_h(px(384.)).overflow_y_scroll().px_3().pb_2())
+                                    .whitespace_normal()
+                                    .child(preview),
+                            )
+                        }),
                 )
                 .child(controls),
         );

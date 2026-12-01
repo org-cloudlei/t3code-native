@@ -86,7 +86,8 @@ fn annotation_fills(cx: &App) -> (Hsla, Hsla) {
 
 /// The editor with an annotation row in a block gap under each of its lines. Each frame the
 /// rows are measured, their heights reserved, the editor laid out around them, and the rows
-/// placed where it put the gaps, so they move with the code instead of trailing it.
+/// placed where it put the gaps, so they move with the code instead of trailing it. The
+/// selected lines' tint and the gutter's "+" are placed from that same layout.
 struct Annotated {
     editor: Entity<EditorState>,
     child: AnyElement,
@@ -96,6 +97,15 @@ struct Annotated {
     fills: (Hsla, Hsla),
     /// The rows in view: each one's index, its whole width, and its gutter cell.
     placed: Vec<(usize, Bounds<Pixels>, Bounds<Pixels>)>,
+    /// The selected one-based lines, with the code's and the number column's tint.
+    selection: Option<((u32, u32), (Hsla, Hsla))>,
+    /// Each selected line's whole width and its number cell, as laid out this frame.
+    tints: Vec<(Bounds<Pixels>, Bounds<Pixels>)>,
+    /// The number column's press target, over the editor and under the utility.
+    strip: AnyElement,
+    /// The gutter utility on the hovered one-based line.
+    utility: Option<(u32, AnyElement)>,
+    utility_placed: bool,
 }
 
 impl Annotated {
@@ -136,6 +146,17 @@ impl Element for Annotated {
         let state = self.editor.read(cx);
         let (left, _) = Self::column(state);
         let gaps = state.block_gap_bounds().to_vec();
+        let gutter = state.text_origin_offset().unwrap_or(px(0.));
+        if let Some(((start, end), _)) = self.selection {
+            for line in start..=end {
+                let Some((top, bottom)) = line_span(state, line) else { continue };
+                let row = Bounds::from_corners(point(bounds.left(), top), point(bounds.right(), bottom));
+                let number = Bounds::from_corners(row.origin, point(bounds.left() + gutter, bottom));
+                self.tints.push((row, number));
+            }
+        }
+        let utility_top = self.utility.as_ref().and_then(|(line, _)| line_span(state, *line)).map(|(top, _)| top);
+        self.strip.prepaint_as_root(bounds.origin, size(px(f32::from(gutter)), bounds.size.height).map(AvailableSpace::Definite), window, cx);
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             for (line, gap) in gaps {
                 let Some(ix) = self.rows.iter().position(|(row_line, _)| *row_line == line) else { continue };
@@ -144,13 +165,24 @@ impl Element for Annotated {
                 let gutter = Bounds::from_corners(row.origin, point(left, gap.bottom()));
                 self.placed.push((ix, row, gutter));
             }
+            if let (Some((_, utility)), Some(top)) = (self.utility.as_mut(), utility_top) {
+                let x = bounds.left() + (gutter - px(UTILITY - 4.)).max(px(0.));
+                utility.prepaint_as_root(point(x, top), size(px(UTILITY), px(UTILITY)).map(AvailableSpace::Definite), window, cx);
+                self.utility_placed = true;
+            }
         });
     }
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
         let (fill_color, gutter_color) = self.fills;
+        let tint = self.selection.map(|(_, tint)| tint);
         // Under the editor, so its scrollbar stays over the row's right edge.
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            if let Some((code, _)) = tint {
+                for (row, _) in &self.tints {
+                    window.paint_quad(fill(*row, code));
+                }
+            }
             for (_, row, _) in &self.placed {
                 window.paint_quad(fill(*row, fill_color));
             }
@@ -160,6 +192,17 @@ impl Element for Annotated {
             for (ix, _, gutter) in &self.placed {
                 window.paint_quad(fill(*gutter, gutter_color));
                 self.rows[*ix].1.paint(window, cx);
+            }
+            if let Some((_, number)) = tint {
+                for (_, cell) in &self.tints {
+                    window.paint_quad(fill(*cell, number));
+                }
+            }
+        });
+        self.strip.paint(window, cx);
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            if let Some((_, utility)) = self.utility.as_mut().filter(|_| self.utility_placed) {
+                utility.paint(window, cx);
             }
         });
     }
@@ -311,40 +354,14 @@ impl FilesView {
         };
         let in_prompt = self.prompt_ids(&comments, cx);
         let shown: Vec<FileComment> = logic::prompt_entries(&comments, &in_prompt).into_iter().cloned().collect();
-        // Where the lines this frame needs sit, from the editor's last layout.
-        let (gutter, spans) = {
-            let state = editor.read(cx);
-            let origin = state.input_bounds().origin;
-            let mut lines: Vec<u32> = hovered.into_iter().collect();
-            if let Some((start, end)) = selection {
-                lines.extend(start..=end);
-            }
-            let spans: std::collections::HashMap<u32, (Pixels, Pixels)> = lines
-                .into_iter()
-                .filter_map(|line| line_span(state, line).map(|(top, bottom)| (line, (top - origin.y, bottom - origin.y))))
-                .collect();
-            (state.text_origin_offset().unwrap_or(px(0.)), spans)
-        };
-        let span = |line: u32| spans.get(&line).copied();
-        let mut under = Vec::new();
-        let mut over = Vec::new();
-        if let Some((start, end)) = selection {
-            for line in start..=end {
-                let Some((top, bottom)) = span(line) else { continue };
-                under.push(div().absolute().left_0().right_0().top(top).h(bottom - top).bg(selection_fill(dark, false, cx)));
-                over.push(div().absolute().left_0().w(gutter).top(top).h(bottom - top).bg(selection_fill(dark, true, cx)));
-            }
-        }
-        let utility = hovered.filter(|_| !blocked).and_then(|line| {
-            let (top, _) = span(line)?;
+        let selection = selection.map(|range| (range, (selection_fill(dark, false, cx), selection_fill(dark, true, cx))));
+        let utility = hovered.filter(|_| !blocked).map(|line| {
             let view = cx.entity().downgrade();
             let owner = path.to_owned();
-            Some(
+            (
+                line,
                 div()
                     .id("file-line-comment")
-                    .absolute()
-                    .top(top)
-                    .left((gutter - px(UTILITY - 4.)).max(px(0.)))
                     .size(px(UTILITY))
                     .flex()
                     .items_center()
@@ -361,7 +378,8 @@ impl FilesView {
                             state.selection.press_utility(line);
                             cx.notify();
                         });
-                    }),
+                    })
+                    .into_any_element(),
             )
         });
         let mut by_line: Vec<(u32, Vec<&FileComment>)> = Vec::new();
@@ -391,7 +409,7 @@ impl FilesView {
             let view = cx.entity().downgrade();
             let editor = editor.downgrade();
             let owner = path.to_owned();
-            div().absolute().top_0().bottom_0().left_0().w(gutter).on_mouse_down(MouseButton::Left, move |event, _, cx| {
+            div().size_full().on_mouse_down(MouseButton::Left, move |event, _, cx| {
                 let (Some(view), Some(editor)) = (view.upgrade(), editor.upgrade()) else { return };
                 let Some(line) = line_at(editor.read(cx), event.position.y) else { return };
                 let blocked = view.read(cx).comments.get(&owner).is_some_and(Comments::has_draft);
@@ -472,11 +490,18 @@ impl FilesView {
                 cx.listener(move |this, _, window, cx| (released.as_ref())(this, window, cx))
             })
             .on_mouse_up_out(MouseButton::Left, cx.listener(move |this, _, window, cx| (released.as_ref())(this, window, cx)))
-            .children(under)
-            .child(Annotated { editor: editor.clone(), child: super::editor::render(editor, cx), rows, fills, placed: Vec::new() })
-            .children(over)
-            .child(strip)
-            .children(utility)
+            .child(Annotated {
+                editor: editor.clone(),
+                child: super::editor::render(editor, cx),
+                rows,
+                fills,
+                placed: Vec::new(),
+                selection,
+                tints: Vec::new(),
+                strip: strip.into_any_element(),
+                utility,
+                utility_placed: false,
+            })
             .into_any_element()
     }
 

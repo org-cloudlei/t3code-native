@@ -345,7 +345,7 @@ impl IconPicker {
     }
 
     fn monogram(&self, cx: &App) -> String {
-        self.letters.read(cx).value().trim().to_uppercase()
+        crate::ui::text::nfkc(&self.letters.read(cx).value()).trim().to_uppercase()
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {

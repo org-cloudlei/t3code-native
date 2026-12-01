@@ -184,7 +184,8 @@ impl PullRequestDetailView {
             cx,
             |this: &mut Self, event, window, cx| match event {
                 TextareaEvent::Change => cx.notify(),
-                TextareaEvent::Submit => this.add_draft_to_review(window, cx),
+                TextareaEvent::Submit if this.draft_reviews(cx) => this.add_draft_to_review(window, cx),
+                TextareaEvent::Submit => this.add_draft_to_agent(window, cx),
                 TextareaEvent::Cancel => this.cancel_draft(cx),
             },
         );
@@ -229,6 +230,34 @@ impl PullRequestDetailView {
         self.begin_comment(anchor.meta, Place::Code, window, cx);
         if let Some(draft) = self.draft.as_mut() {
             draft.start_position = anchor.start_position;
+        }
+    }
+
+    /// `canCommentOnLines`: the draft joins the review; else it goes to the agent.
+    fn draft_reviews(&self, cx: &App) -> bool {
+        let code = self.draft.as_ref().is_none_or(|d| d.place == Place::Code);
+        !code || (self.commit_scope.is_none() && self.detail(cx).is_some_and(|d| d.capabilities.review.inline_comment))
+    }
+
+    /// `onAddToAgentSelection`: the selected lines and the request go to the agent
+    /// (`addSelectionToAgent`), and the draft closes.
+    pub(super) fn add_draft_to_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = self.draft.as_ref().filter(|d| d.place == Place::Code) else { return };
+        let Some(detail) = self.detail(cx) else { return };
+        let request = draft.field.read(cx).value(cx).trim().to_owned();
+        if request.is_empty() {
+            return;
+        }
+        let comment = self
+            .line_selection
+            .range
+            .and_then(|(start, end)| logic::selection_comment(&self.code_rows, start, end, detail.number, &request));
+        self.draft = None;
+        self.line_selection.clear();
+        self.rebuild(cx);
+        if let Some(comment) = comment {
+            let handoff = logic::selection_handoff(&logic::Subject::of(&detail), comment, &request);
+            self.start_ask(handoff, window, cx);
         }
     }
 
@@ -337,7 +366,9 @@ impl PullRequestDetailView {
         };
         let stats: Rc<Vec<FileStat>> = Rc::new(diff.files.clone());
         let split_view = split(&self.stores, cx);
-        let can_comment = detail.capabilities.review.inline_comment && self.commit_scope.is_none() && self.draft.is_none();
+        // `canSelectLines`: a selection can always go to the agent, so only a commit's diff and an
+        // open draft hold it.
+        let can_comment = self.commit_scope.is_none() && self.draft.is_none();
         let viewed_enabled = detail.capabilities.viewed_files.is_some();
         let detail = Rc::new(detail.clone());
         let body = list(self.code_list.clone(), move |index, window, cx| {
@@ -832,11 +863,14 @@ impl PullRequestDetailView {
             .into_any_element()
     }
 
-    /// `DiffCommentAnnotation kind="draft"`: the field, its hint, Cancel and Add to review.
+    /// `DiffCommentAnnotation kind="draft"`: the field, its hint, Cancel, and Add to review with
+    /// Add to agent beside it, or Add to agent alone where lines take no comments.
     pub(super) fn render_draft(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(draft) = self.draft.as_ref() else { return div().into_any_element() };
         let theme = cx.theme().clone();
         let empty = draft.field.read(cx).value(cx).trim().is_empty();
+        let reviews = self.draft_reviews(cx);
+        let code = draft.place == Place::Code;
         v_flex()
             .px_3()
             .py_2()
@@ -851,9 +885,23 @@ impl PullRequestDetailView {
                         parts::xs_button("pr-draft-cancel", None, t_jsx("Cancel"), Variant::GhostMuted, true, cx)
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_draft(cx))),
                     )
+                    .when(code && reviews, |row| {
+                        row.child(
+                            parts::xs_button("pr-draft-agent", None, t("Add to agent"), Variant::Outline, !empty, cx)
+                                .when(!empty, |b| b.on_click(cx.listener(|this, _, window, cx| this.add_draft_to_agent(window, cx)))),
+                        )
+                    })
                     .child(
-                        parts::xs_button("pr-draft-add", None, t("Add to review"), Variant::Primary, !empty, cx)
-                            .when(!empty, |b| b.on_click(cx.listener(|this, _, window, cx| this.add_draft_to_review(window, cx)))),
+                        parts::xs_button("pr-draft-add", None, t(if reviews { "Add to review" } else { "Add to agent" }), Variant::Primary, !empty, cx)
+                            .when(!empty, |b| {
+                                b.on_click(cx.listener(move |this, _, window, cx| {
+                                    if reviews {
+                                        this.add_draft_to_review(window, cx)
+                                    } else {
+                                        this.add_draft_to_agent(window, cx)
+                                    }
+                                }))
+                            }),
                     ),
             )
             .into_any_element()

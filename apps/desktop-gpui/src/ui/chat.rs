@@ -1,6 +1,7 @@
 //! The thread view: `apps/web/src/components/ChatView.tsx`, `chat/ChatHeader.tsx` and
 //! `chat/MessagesTimeline.tsx` with its row components.
 
+pub(crate) mod automation;
 mod embeds;
 mod history;
 mod workflow;
@@ -142,6 +143,10 @@ pub struct ChatView {
     /// The parent a workflow coordinator's thread reads its plan from.
     opening_parent: Option<workflow::OpeningParent>,
     expanded_entries: HashSet<usize>,
+    /// The automation messages shown in full (`AutomationMessageRow`'s `expanded`).
+    expanded_automations: HashSet<String>,
+    /// Whether the timeline holds the scheduled tasks stream for its automations' titles.
+    automations_stream: bool,
     composer: Entity<ComposerView>,
     details: Option<Entity<DetailsView>>,
     terminal: Option<Entity<TerminalView>>,
@@ -321,6 +326,8 @@ impl ChatView {
             paging: Default::default(),
             opening_parent: None,
             expanded_entries: HashSet::new(),
+            expanded_automations: HashSet::new(),
+            automations_stream: false,
             composer,
             details,
             terminal,
@@ -515,6 +522,7 @@ impl ChatView {
         }
         self.rows = rows;
         self.row_ids = ids;
+        self.sync_automations_stream(cx);
         self.load_deferred_work(cx);
         // Streamed text changes none of what rewinding reads, so a token skips this.
         let detail = &self.thread.read(cx).detail;
@@ -991,6 +999,40 @@ impl ChatView {
             .map(|key| Row::Footer { key })
     }
 
+    /// `useScheduledTaskTitle`: the tasks stream while a shown automation names its task.
+    fn sync_automations_stream(&mut self, cx: &mut Context<Self>) {
+        let detail = &self.thread.read(cx).detail;
+        let wanted = self.rows.iter().any(|row| match row {
+            Row::User { item, .. } => detail
+                .items
+                .get(*item)
+                .and_then(|turn| automation::presentation(&turn.raw))
+                .is_some_and(|a| a.task_id.is_some()),
+            _ => false,
+        });
+        if wanted != self.automations_stream {
+            if wanted {
+                self.stores.client.subscribe(automation::STREAM, crate::ui::settings::scheduled::STREAM_TAG, json!({}));
+            } else {
+                self.stores.client.unsubscribe(automation::STREAM);
+            }
+            self.automations_stream = wanted;
+        }
+    }
+
+    fn toggle_automation(&mut self, item_id: &str, cx: &mut Context<Self>) {
+        if !self.expanded_automations.remove(item_id) {
+            self.expanded_automations.insert(item_id.to_owned());
+        }
+        let detail = &self.thread.read(cx).detail;
+        if let Some(index) = self.rows.iter().position(|row| {
+            matches!(row, Row::User { item, .. } if detail.items.get(*item).is_some_and(|t| t.id == item_id))
+        }) {
+            self.list.splice(index..index + 1, 1);
+        }
+        cx.notify();
+    }
+
     fn toggle_entry(&mut self, item: usize, cx: &mut Context<Self>) {
         if !self.expanded_entries.remove(&item) {
             self.expanded_entries.insert(item);
@@ -1197,6 +1239,9 @@ impl ChatView {
                     let find = self.find_marks(turn, cx);
                     let block = tl::workflow::opening_block(&self.timeline_ctx(cx), &opening, find, cx);
                     return Self::lane(v_flex().children(preamble).child(block), 16.);
+                }
+                if let Some(automation) = automation::presentation(&turn.raw) {
+                    return self.render_automation(turn, automation, cx);
                 }
                 let text = turn.text().to_owned();
                 if agent {
@@ -1610,10 +1655,79 @@ impl ChatView {
     /// The sent message's hover row (`TimelineUserMessageRow`'s `messageActions`): its time, then
     /// "Edit from here" where the thread can rewind to before it, "Copy message" and "Copy prompt
     /// link".
+    /// `AutomationMessageRow`: automation prompts are long, repeated runbooks, so a folded
+    /// bubble keeps them out of the way.
+    fn render_automation(
+        &self,
+        turn: &crate::model::thread::TurnItem,
+        automation: automation::Automation,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let extra = theme::extra(cx);
+        // Find's active match inside the fold opens it (`beforematch`).
+        let revealed = self
+            .find
+            .view
+            .as_ref()
+            .and_then(|view| view.active.as_ref())
+            .is_some_and(|active| active.entry_id == entry_id(turn));
+        let expanded = self.expanded_automations.contains(&turn.id) || revealed;
+        let summary = automation::summary(&self.stores, &automation, cx);
+        let item_id = turn.id.clone();
+        let header = automation::folded_header(SharedString::from(format!("automation-{}", turn.id)), summary, expanded, cx)
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_automation(&item_id, cx)));
+        let body = expanded.then(|| {
+            div()
+                .id(SharedString::from(format!("automation-body-{}", turn.id)))
+                .px_3()
+                .pb_3()
+                .when(self.find.view.is_none(), |d| d.max_h(px(384.)).overflow_y_scroll())
+                .tw_sm()
+                .line_height(relative(1.625))
+                .child(
+                    super::markdown::user_markdown(
+                        format!("msg-{}", turn.id),
+                        &automation.text,
+                        &self.user_chips(turn, &automation.text, cx),
+                    )
+                    .find(self.find_marks(turn, cx))
+                    .place(self.place(cx)),
+                )
+        });
+        let bubble = v_flex()
+            .min_w_0()
+            .max_w(relative(0.8))
+            .when(expanded, |d| d.w(relative(0.8)))
+            .rounded(px(16.))
+            .bg(extra.message_surface)
+            .text_color(extra.message_foreground)
+            .child(header)
+            .children(body);
+        let actions = expanded.then(|| self.render_user_actions_with(turn, &automation.text, automation.task_id.clone(), cx));
+        let preamble = tl::lifecycle::user_preamble(turn, cx);
+        Self::lane(
+            v_flex()
+                .children(preamble)
+                .child(v_flex().items_end().gap_1().group("user-message").child(bubble).children(actions)),
+            16.,
+        )
+    }
+
     fn render_user_actions(
         &self,
         turn: &crate::model::thread::TurnItem,
         text: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        self.render_user_actions_with(turn, text, None, cx)
+    }
+
+    /// The message's hover actions, led by "Open automation" for a scheduled task's.
+    fn render_user_actions_with(
+        &self,
+        turn: &crate::model::thread::TurnItem,
+        text: &str,
+        task: Option<String>,
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = cx.theme().clone();
@@ -1663,6 +1777,16 @@ impl ChatView {
             .group_hover("user-message", |d| d.visible())
             .tw_xs()
             .text_color(theme.muted_foreground)
+            .children(task.map(|task| {
+                let stores = self.stores.clone();
+                div()
+                    .id(SharedString::from(format!("open-automation-{}", turn.id)))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .hover(|s| s.underline())
+                    .child(crate::i18n::t_jsx("Open automation"))
+                    .on_click(move |_, _, cx| crate::ui::settings::scheduled::open_task_link(&stores, task.clone(), cx))
+            }))
             .child(time)
             .child(
                 h_flex()

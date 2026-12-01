@@ -18,7 +18,7 @@ pub(crate) mod form;
 pub(crate) mod jsx;
 pub(crate) mod layout;
 pub(crate) mod models;
-mod secret_fields;
+pub(crate) mod secret_fields;
 pub(crate) mod secrets;
 pub(crate) mod text_generators;
 pub(crate) mod usage;

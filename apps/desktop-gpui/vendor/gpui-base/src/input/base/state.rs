@@ -3955,6 +3955,8 @@ impl<M: InputModeKind> InputBaseState<M> {
         // Position relative to the last line walked, kept for a pointer that ends up
         // below every line.
         let mut last_line_pos = None;
+        // A pointer in a block gap belongs to the line the gap is under.
+        let in_gap = last_layout.gap_at(inner_position.y).is_some();
 
         // Traverse visible buffer lines (compact, no hidden entries)
         for (vi, (line_layout, _buffer_line)) in last_layout
@@ -3991,6 +3993,23 @@ impl<M: InputModeKind> InputBaseState<M> {
                     line_layout.columns_past_line_end(pos, last_layout),
                 );
             } else if pos.y < px(0.) {
+                if in_gap && vi > 0 {
+                    let above = &last_layout.lines[vi - 1];
+                    let above_start = last_layout.visible_line_byte_offsets[vi - 1];
+                    let above_pos = last_line_pos.unwrap_or(pos);
+                    let last_row_top =
+                        (above.size(line_height).height - line_height).max(px(0.));
+                    let pos = point(above_pos.x, last_row_top);
+                    if let Some((local_index, line_end_affinity)) =
+                        above.closest_index_for_position(pos, last_layout)
+                    {
+                        return (
+                            self.resolve_index(above_start + local_index),
+                            line_end_affinity,
+                            above.columns_past_line_end(pos, last_layout),
+                        );
+                    }
+                }
                 // Mouse is above this line, return start of this line
                 return (self.resolve_index(line_start_offset), false, 0);
             }

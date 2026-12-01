@@ -335,7 +335,7 @@ pub fn key_field(
 }
 
 /// `SecretSourceSelect`: Value, or one of the configured secret providers.
-fn source_select(
+pub fn source_select(
     id: SharedString,
     value: Option<String>,
     sources: &[SecretSource],

@@ -11,8 +11,11 @@ use crate::ui::widgets::Typography;
 use crate::voice::consent::Destination;
 use crate::voice::speech::{CloudProvider, is_cloud_api_key, is_cloud_model_id};
 use crate::voice::{VoiceSession, wire};
+use crate::model::str_field;
+use crate::ui::settings::providers::form::{SecretSource, is_one_password_reference, secret_sources_in};
+use crate::ui::settings::providers::secret_fields::source_select;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme, v_flex};
+use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use serde_json::{Value, json};
@@ -36,6 +39,15 @@ pub struct CloudDialog {
     model: String,
     current_model: Option<String>,
     key: Entity<InputState>,
+    /// The key's reference in `source`, unmasked like the web's reference `Input`.
+    reference: Entity<InputState>,
+    /// The secret provider the key is read from, or `None` for a typed key.
+    source: Option<String>,
+    sources: Vec<SecretSource>,
+    /// The saved key's reference, when it names one of `sources`.
+    saved_reference: Option<Value>,
+    clear_fields: bool,
+    key_placeholder: SharedString,
     search: Entity<InputState>,
     listing: bool,
     focus: FocusHandle,
@@ -46,6 +58,29 @@ pub struct CloudDialog {
 impl CloudDialog {
     pub fn new(provider: CloudProvider, env: EnvId, active: bool, on_close: Rc<dyn Fn(&mut App)>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let key = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(t("Enter API key")));
+        let stores = Stores::get(cx);
+        let config_store = stores.config_for(&env, cx);
+        let config = &config_store.read(cx).config;
+        let sources = secret_sources_in(config);
+        let saved_reference = config
+            .settings
+            .pointer(&format!("/cloudSpeechCredentials/{}", provider.id()))
+            .filter(|existing| {
+                existing.is_object()
+                    && str_field(existing, "reference").is_some()
+                    && str_field(existing, "provider").is_some_and(|id| sources.iter().any(|s| s.id == id))
+            })
+            .cloned();
+        let initial_reference = saved_reference
+            .as_ref()
+            .and_then(|r| str_field(r, "reference"))
+            .unwrap_or_default()
+            .to_owned();
+        let reference = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("op://vault/item/field")
+                .default_value(initial_reference)
+        });
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("Search transcription models")));
         let session = VoiceSession::global(cx);
         let current_model = session
@@ -60,6 +95,14 @@ impl CloudDialog {
             });
         let subscriptions = vec![
             cx.subscribe(&key, |this, _, event: &InputEvent, cx| match event {
+                InputEvent::Change => {
+                    this.error = None;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => this.submit(cx),
+                _ => {}
+            }),
+            cx.subscribe(&reference, |this, _, event: &InputEvent, cx| match event {
                 InputEvent::Change => {
                     this.error = None;
                     cx.notify();
@@ -87,6 +130,12 @@ impl CloudDialog {
             model: current_model.clone().unwrap_or_default(),
             current_model,
             key,
+            source: saved_reference.as_ref().and_then(|r| str_field(r, "provider")).map(str::to_owned),
+            reference,
+            sources,
+            saved_reference,
+            clear_fields: false,
+            key_placeholder: t("Enter API key").into(),
             search,
             listing: false,
             focus: cx.focus_handle(),
@@ -160,12 +209,49 @@ impl CloudDialog {
     }
 
     fn draft(&self, cx: &App) -> String {
-        self.key.read(cx).value().trim().to_owned()
+        let field = if self.source.is_some() { &self.reference } else { &self.key };
+        field.read(cx).value().trim().to_owned()
     }
 
-    fn credential(&self, cx: &App) -> Option<String> {
+    /// A typed key, or a reference the picked source accepts (`secretRequestReference`).
+    fn credential(&self, cx: &App) -> Option<Value> {
         let draft = self.draft(cx);
-        is_cloud_api_key(&draft).then_some(draft)
+        match &self.source {
+            Some(source) => (self.sources.iter().any(|s| s.id == *source) && is_one_password_reference(&draft))
+                .then(|| json!({"provider": source, "reference": draft})),
+            None => is_cloud_api_key(&draft).then(|| json!(draft)),
+        }
+    }
+
+    /// A credential other than the saved reference.
+    fn key_changed(&self, cx: &App) -> bool {
+        self.credential(cx).is_some_and(|credential| Some(&credential) != self.saved_reference.as_ref())
+    }
+
+    fn pick_source(&mut self, source: Option<String>, cx: &mut Context<Self>) {
+        self.source = source;
+        self.error = None;
+        self.clear_fields = true;
+        cx.notify();
+    }
+
+    /// Clears the fields after a source pick, and names a saved key in the typed field's
+    /// placeholder (`SecretInput configured`).
+    fn sync_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.clear_fields) {
+            for field in [&self.key, &self.reference] {
+                field.update(cx, |state, cx| state.set_value("", window, cx));
+            }
+        }
+        let placeholder: SharedString = if self.saved() == Some(true) {
+            t("Stored secret, enter a new value to replace").into()
+        } else {
+            t("Enter API key").into()
+        };
+        if placeholder != self.key_placeholder {
+            self.key_placeholder = placeholder.clone();
+            self.key.update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
+        }
     }
 
     fn editing_key(&self) -> bool {
@@ -191,7 +277,7 @@ impl CloudDialog {
         let credential = self.credential(cx).is_some();
         if self.routed() {
             let key_ready = if self.draft(cx).is_empty() { self.saved() == Some(true) } else { credential };
-            self.model_chosen() && key_ready && (!self.active || self.model_changed() || credential)
+            self.model_chosen() && key_ready && (!self.active || self.model_changed() || self.key_changed(cx))
         } else {
             credential
         }
@@ -252,8 +338,8 @@ impl CloudDialog {
             return;
         }
         let grant_changes = !self.active || self.model_changed();
-        if let Some(credential) = self.credential(cx) {
-            return self.save_key(json!(credential), grant_changes, cx);
+        if let Some(credential) = self.credential(cx).filter(|_| !self.routed() || self.key_changed(cx)) {
+            return self.save_key(credential, grant_changes, cx);
         }
         if grant_changes {
             self.enable(cx);
@@ -261,13 +347,17 @@ impl CloudDialog {
         self.close(cx);
     }
 
-    fn render_key_field(&self, env_label: &str, cx: &App) -> AnyElement {
-        let theme = cx.theme();
+    fn render_key_field(&self, env_label: &str, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
         let draft = self.draft(cx);
         let credential = self.credential(cx);
         let saved = self.saved();
         let hint = if !draft.is_empty() && credential.is_none() {
-            t("Enter an API key, not a URL or secret reference.")
+            if self.source.is_some() {
+                t_with("Use a 1Password reference like {example}.", &[("example", "op://vault/item/field")])
+            } else {
+                t("Enter an API key, not a URL or secret reference.")
+            }
         } else if self.active && !self.routed() {
             t("Updating the key keeps dictation enabled.")
         } else if self.routed() && saved == Some(true) {
@@ -283,7 +373,31 @@ impl CloudDialog {
                     .font_weight(FontWeight::MEDIUM)
                     .child(t(if self.routed() && saved == Some(true) { "Replace API key" } else { "API key" })),
             )
-            .child(kit::input_field(&self.key, 396., false, cx).w_full())
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_start()
+                    .gap_2()
+                    .when(!self.sources.is_empty(), |row| {
+                        let view = cx.entity().downgrade();
+                        row.child(source_select(
+                            "voice-cloud-key-source".into(),
+                            self.source.clone(),
+                            &self.sources,
+                            Rc::new(move |source, cx| {
+                                let _ = view.update(cx, |this, cx| this.pick_source(source, cx));
+                            }),
+                            cx,
+                        ))
+                    })
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            kit::input_field(if self.source.is_some() { &self.reference } else { &self.key }, 396., false, cx)
+                                .w_full(),
+                        ),
+                    ),
+            )
             .child(div().tw_sm().text_color(theme.muted_foreground).child(hint))
             .into_any_element()
     }
@@ -361,6 +475,7 @@ impl CloudDialog {
 
 impl Render for CloudDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_fields(window, cx);
         let theme = cx.theme().clone();
         let stores = Stores::get(cx);
         let env_label = VoiceSession::env_label(&stores, &self.env, cx).unwrap_or_default();

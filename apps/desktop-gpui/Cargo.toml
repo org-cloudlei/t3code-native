@@ -90,6 +90,11 @@ sha1 = "0.10"
 # read-only.
 rusqlite = { version = "0.43", default-features = false, features = ["bundled", "serialize"] }
 unicode-linebreak = "0.1.5"
+# `String.prototype.normalize` (monograms, pull request matching): ICU's normalizer, which `idna`
+# already builds, with its compiled data.
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
+# `\p{scx=Han}` and its kin in project monograms; the version rustybuzz already builds.
+unicode-script = "0.5"
 unicode-segmentation = "1.13"
 # Tool call diffs from recorded before and after text; gpui-component already builds it.
 similar = "2.7"
@@ -155,12 +160,13 @@ wry = { version = "0.58", default-features = false, features = ["devtools"] }
 # The Browser surface's page captures through WebView2's CapturePreview (wry's versions).
 webview2-com = "0.39"
 # The unread badge's taskbar overlay icon, page captures, the host locale, Media Foundation for
-# video (`src/media/mf.rs`) and SnapShots' hotkeys and capture; the version GPUI's Windows backend
-# and webview2-com build.
+# video (`src/media/mf.rs`), SnapShots' hotkeys and capture, and microphone changes; the version
+# GPUI's Windows backend and webview2-com build.
 windows = { version = "0.62", features = [
   "Win32_Foundation",
   "Win32_Globalization",
   "Win32_Graphics_Gdi",
+  "Win32_Media_Audio",
   "Win32_Media_MediaFoundation",
   "Win32_Storage_FileSystem",
   "Win32_System_Com",
@@ -173,6 +179,8 @@ windows = { version = "0.62", features = [
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }
+# The microphone list's device-change callback (`#[implement]` names `windows_core`).
+windows-core = "0.62"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

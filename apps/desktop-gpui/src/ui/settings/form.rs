@@ -120,6 +120,20 @@ pub fn select_with(
     on_pick: Pick,
     cx: &App,
 ) -> AnyElement {
+    let items = items.into_iter().map(|(value, label)| (value, label, None)).collect();
+    select_described(id, shown, items, current, enabled, on_pick, cx)
+}
+
+/// `select_with` whose items may carry a muted second line (`text-xs`, at most 288px).
+pub fn select_described(
+    id: impl Into<SharedString>,
+    shown: impl IntoElement,
+    items: Vec<(SharedString, SharedString, Option<SharedString>)>,
+    current: &str,
+    enabled: bool,
+    on_pick: Pick,
+    cx: &App,
+) -> AnyElement {
     let id: SharedString = id.into();
     let theme = cx.theme().clone();
     let accent = theme.accent;
@@ -167,11 +181,23 @@ pub fn select_with(
                 .max_h(px(320.))
                 .overflow_y_scroll()
                 .p_1()
-                .children(items.iter().enumerate().map(|(index, (value, label))| {
+                .children(items.iter().enumerate().map(|(index, (value, label, description))| {
                     let (value, on_pick, popover) = (value.clone(), on_pick.clone(), popover.clone());
                     popup::item(SharedString::from(format!("item-{index}")), cx)
                         .when(value == current, |d| d.bg(theme.foreground.opacity(0.08)))
-                        .child(div().truncate().child(label.clone()))
+                        .child(
+                            v_flex()
+                                .min_w_0()
+                                .child(div().truncate().child(label.clone()))
+                                .children(description.clone().map(|description| {
+                                    div()
+                                        .max_w(px(288.))
+                                        .truncate()
+                                        .tw_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(description)
+                                })),
+                        )
                         .on_click(move |_, window, cx| {
                             popover.update(cx, |state, cx| state.dismiss(window, cx));
                             on_pick(value.clone(), window, cx);

@@ -71,6 +71,7 @@ only float its element over the following lines, a frame behind while scrolling.
 | `gpui-base` | `EditorState::set_block_gaps` reserves a height after buffer lines, and `block_gap_bounds` reports where the latest prepaint put each gap in view (`editor/mod.rs`). Prepaint places the gaps after their lines' last display rows (`GapRows` in `base/layout.rs`, skipping folded lines), and `LastLayout::local_row_y`/`display_row_y` add the gaps above a row, so text, line numbers, carets, selections, decorations and hit-testing follow. The visible range, the scroll height and both reveals count them (`base/element.rs`, `base/state.rs`). Range paths split at a gap, and a press in one is ignored. |
 
 Gaps live in display-row space: Up and Down move by display rows, so they step over a gap without
-any change. An editor without gaps holds no rows and maps every row as before. The application
+any change. Page Up and Down count the gaps in view, so a page is a screen high, and a drag into a
+gap ends on the gap's line. An editor without gaps holds no rows and maps every row as before. The application
 prepaints the editor itself and then its own rows at `block_gap_bounds`, so they move with the code
 in the same frame.

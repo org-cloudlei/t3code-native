@@ -406,6 +406,8 @@ impl SidebarView {
             let snooze_button = (loaded && thread.can_snooze(now.timestamp_millis()))
                 .then(|| snooze_trigger(&thread.id, self.stores.clone(), cx));
             let controls = (loaded && !settled).then(|| self.action_button(thread, Action::Settle, true, cx));
+            // Settle's `-mr-1` gives the row back 4px, so the project name keeps them.
+            let settle_margin = px(if controls.is_some() { -4. } else { 0. });
             Some(
                 div()
                     .flex_none()
@@ -425,9 +427,9 @@ impl SidebarView {
                             .id(SharedString::from(format!("row-controls-{}", thread.id)))
                             .absolute()
                             .top(px(-2.))
-                            .right(px(-4.))
+                            .right(settle_margin)
                             .invisible()
-                            .group_hover(group.clone(), |d| d.visible().relative())
+                            .group_hover(group.clone(), move |d| d.visible().relative().right(px(0.)).mr(settle_margin))
                             .children(snooze_button)
                             .children(controls),
                     )

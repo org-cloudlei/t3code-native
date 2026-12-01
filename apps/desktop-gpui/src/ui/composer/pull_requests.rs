@@ -219,14 +219,14 @@ pub fn linked_first(
     limit: usize,
 ) -> Vec<Candidate> {
     let by_key: HashMap<String, &Candidate> = matches.iter().map(|c| (c.key(), c)).collect();
-    let words: Vec<String> = query.to_lowercase().split_whitespace().map(str::to_owned).collect();
+    let words: Vec<String> = crate::ui::text::nfc(query).to_lowercase().split_whitespace().map(str::to_owned).collect();
     let first: Vec<Candidate> = linked
         .iter()
         .filter_map(|c| {
             if let Some(found) = by_key.get(&c.key()) {
                 return Some((*found).clone());
             }
-            let text = format!("#{} {} {} {}", c.number, c.title, c.repository, c.head_branch)
+            let text = crate::ui::text::nfc(&format!("#{} {} {} {}", c.number, c.title, c.repository, c.head_branch))
                 .to_lowercase();
             words.iter().all(|w| text.contains(w)).then(|| c.clone())
         })

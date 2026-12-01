@@ -251,7 +251,7 @@ fn error_pill(props: &PillProps, cx: &App) -> AnyElement {
                                 b.on_click(move |_, window, cx| {
                                     if settings {
                                         cancel(window, cx);
-                                        window.dispatch_action(Box::new(OpenVoiceSettings), cx);
+                                        crate::ui::settings::voice::open_at(None, window, cx);
                                     } else {
                                         retry(window, cx);
                                     }
@@ -827,7 +827,7 @@ impl VoiceField {
         let granted = match destination {
             Resolved::Unset => {
                 if self.offer_setup {
-                    window.dispatch_action(Box::new(OpenVoiceSettings), cx);
+                    crate::ui::settings::voice::open_at(Some("voice-transcription-destination"), window, cx);
                 }
                 return;
             }
