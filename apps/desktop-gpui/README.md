@@ -125,18 +125,19 @@ manifest) and an empty `stitched_shaders.metal` in gpui-pre-apple's `OUT_DIR`.
 
 Same machine, same Replay thread, both rendered in software (lavapipe for GPUI, Chromium's
 software path for the Electron dev build), so read these as relative numbers. The server is
-the same Node process for both and is excluded. Measured with every port in this tree merged.
-The Electron dev build keeps a detached DevTools window open, which its totals include; its app
-renderer alone is in parentheses.
+the same Node process for both and is excluded. Measured with every port in this tree merged
+(video, SnapShots, Office previews and the 11 languages included). The Electron dev build keeps
+a detached DevTools window open, which its totals include.
 
 |                                          | Native (release)    | Electron (7 UI processes) |
 | ---------------------------------------- | ------------------- | ------------------------- |
-| Proportional memory (PSS)                | 175 MB              | 1.33 GB (renderer 323 MB) |
-| Anonymous memory                         | 53 MB               | 1.23 GB (renderer 309 MB) |
-| CPU for one streamed Replay turn         | 1.5 s               | 7.2 s                     |
-| Idle CPU (30 s, window open on a thread) | 0.07%               | 1.80%                     |
-| Window open after launch                 | 0.2 s (0.7 s cold)  | —                         |
-| Quit (window gone / process exited)      | ~0.1–0.3 s / ~0.3 s | waits for the server      |
+| Proportional memory (PSS)                | 196 MB              | 1.43 GB                   |
+| Anonymous memory                         | 55 MB               | 1.19 GB                   |
+| CPU for one streamed Replay turn         | 2.0–2.5 s           | 5.2–5.7 s                 |
+| Idle CPU (30 s, window open on a thread) | 0.00–0.03%          | 1.67%                     |
+| Window open after launch                 | 0.08 s              | —                         |
+| Quit (window gone / process exited)      | ~0.1–0.2 s / ~0.2 s | waits for the server      |
+| Release binary (stripped)                | 205 MB              | —                         |
 
 A long thread opens on the bounded window the web asks for, so neither the wire nor the client
 holds its whole history. For a 200-turn thread (2,800 timeline rows, built by the server's own
