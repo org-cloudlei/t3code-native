@@ -7,7 +7,10 @@ use super::{
     mono, muted_fill, num, process_name, rate, segmented, signal_actions, some, success, table,
     table_max_height, text, violet,
 };
+use crate::i18n::{Rich, t, t_ctx, t_parts, t_with};
 use crate::model::toast::Toast;
+use crate::i18n::t_jsx;
+use crate::ui::settings::providers::jsx::rich_runs;
 use crate::ui::settings::{SettingsView, kit};
 use crate::ui::tracked::tracked;
 use crate::ui::widgets::{Typography, lucide, tip};
@@ -34,18 +37,18 @@ enum Tone {
     Danger,
 }
 
-fn category_label(category: &str) -> &'static str {
+fn category_label(category: &str) -> String {
     match category {
-        "server" => "Server",
-        "server-child" => "Backend child",
-        "provider-root" => "Provider",
-        "terminal-root" => "Terminal",
-        "electron-main" => "Electron main",
-        "electron-renderer" => "Renderer",
-        "electron-gpu" => "GPU",
-        "electron-utility" => "Electron utility",
-        "resource-monitor" => "Monitor",
-        _ => "T3 process",
+        "server" => t("Server"),
+        "server-child" => t("Backend child"),
+        "provider-root" => t("Provider"),
+        "terminal-root" => t("Terminal"),
+        "electron-main" => t("Electron main"),
+        "electron-renderer" => t("Renderer"),
+        "electron-gpu" => "GPU".into(),
+        "electron-utility" => t("Electron utility"),
+        "resource-monitor" => t("Monitor"),
+        _ => t("T3 process"),
     }
 }
 
@@ -61,20 +64,20 @@ fn category_dot(category: &str, cx: &App) -> Hsla {
     }
 }
 
-fn io_semantics(semantics: &str) -> &'static str {
+fn io_semantics(semantics: &str) -> String {
     match semantics {
-        "storage" => "Storage bytes",
-        "logical" => "Logical bytes",
-        "all-io" => "All I/O bytes",
-        _ => "Unavailable",
+        "storage" => t("Storage bytes"),
+        "logical" => t("Logical bytes"),
+        "all-io" => t("All I/O bytes"),
+        _ => t("Unavailable"),
     }
 }
 
-fn state_label(value: &str, yes: &'static str, no: &'static str) -> &'static str {
+fn state_label(value: &str, yes: String, no: String) -> String {
     match value {
         "true" => yes,
         "false" => no,
-        _ => "Unknown",
+        _ => t("Unknown"),
     }
 }
 
@@ -101,21 +104,20 @@ fn pid_of(process: &Value) -> u64 {
 /// `formatSamplingStatus`.
 fn sampling_status(interval_ms: f64) -> String {
     if interval_ms <= 0. {
-        return "Sampling on demand".into();
+        return t("Sampling on demand");
     }
     if interval_ms < 1_000. {
-        return format!("Sampling every {} ms", interval_ms.round());
+        return t_with("Sampling every {ms} ms", &[("ms", &crate::i18n::number(interval_ms.round()))]);
     }
     let seconds = interval_ms / 1_000.;
     let shown = {
         let text = format!("{:.1}", seconds);
         text.strip_suffix(".0").map(str::to_owned).unwrap_or(text)
     };
-    if seconds == 1. {
-        format!("Sampling every {shown} second")
-    } else {
-        format!("Sampling every {shown} seconds")
-    }
+    t_with(
+        "{count, plural, one {Sampling every {seconds} second} other {Sampling every {seconds} seconds}}",
+        &[("count", &shown), ("seconds", &crate::i18n::number(&shown))],
+    )
 }
 
 /// `formatDurationMicros`.
@@ -339,11 +341,10 @@ fn aggregate_card(index: usize, label: &str, accent: Hsla, aggregate: &Value, cx
                         .font_family(theme.mono_font_family.clone())
                         .tw(10., 14.)
                         .text_color(theme.muted_foreground.opacity(0.7))
-                        .child(if processes == 1 {
-                            "1 process".to_owned()
-                        } else {
-                            format!("{processes} processes")
-                        }),
+                        .child(t_with(
+                            "{count, plural, one {{count} process} other {{count} processes}}",
+                            &[("count", &crate::i18n::number(processes))],
+                        )),
                 ),
         )
         .child(
@@ -354,12 +355,12 @@ fn aggregate_card(index: usize, label: &str, accent: Hsla, aggregate: &Value, cx
                     h_flex()
                         .gap_4()
                         .child(metric_pair(
-                            "CPU",
+                            &t("CPU"),
                             format!("{:.1}%", num(aggregate, "currentCpuPercent")),
                             cx,
                         ))
                         .child(metric_pair(
-                            "Memory",
+                            &t("Memory"),
                             bytes(num(aggregate, "currentRssBytes")),
                             cx,
                         )),
@@ -368,12 +369,12 @@ fn aggregate_card(index: usize, label: &str, accent: Hsla, aggregate: &Value, cx
                     h_flex()
                         .gap_4()
                         .child(metric_pair(
-                            "Read",
+                            &t("Read"),
                             rate(num(aggregate, "ioReadBytesPerSecond")),
                             cx,
                         ))
                         .child(metric_pair(
-                            "Write",
+                            &t("Write"),
                             rate(num(aggregate, "ioWriteBytesPerSecond")),
                             cx,
                         )),
@@ -435,16 +436,16 @@ fn health_source(first: bool, label: &str, health: &Value, cx: &App) -> Div {
                         .tw(11., 17.875)
                         .text_color(theme.muted_foreground.opacity(0.65))
                         .child(if browser_only {
-                            "Available when this page runs inside the desktop app.".to_owned()
+                            t("Available when this page runs inside the desktop app.")
                         } else {
-                            error.unwrap_or("No reported errors").to_owned()
+                            error.map_or_else(|| t("No reported errors"), str::to_owned)
                         }),
                 ),
         )
         .child(status_badge(
             "",
             status,
-            browser_only.then_some("Desktop only"),
+            browser_only.then(|| t("Desktop only")).as_deref(),
             cx,
         ))
 }
@@ -498,7 +499,7 @@ fn timeline_chart(buckets: &[Value], cx: &App) -> Div {
         info().opacity(0.7),
         extra.warning.opacity(0.8),
     );
-    let swatch = |color: Hsla, label: &'static str| {
+    let swatch = |color: Hsla, label: String| {
         h_flex()
             .gap(px(6.))
             .child(div().h(px(6.)).w_3().rounded_full().bg(color))
@@ -517,9 +518,9 @@ fn timeline_chart(buckets: &[Value], cx: &App) -> Div {
                 .gap_y_1()
                 .tw(10., 14.)
                 .text_color(theme.muted_foreground.opacity(0.65))
-                .child(swatch(theme.foreground.opacity(0.7), "CPU average"))
-                .child(swatch(info().opacity(0.7), "I/O reads"))
-                .child(swatch(extra.warning.opacity(0.8), "I/O writes")),
+                .child(swatch(theme.foreground.opacity(0.7), t_jsx("CPU average")))
+                .child(swatch(info().opacity(0.7), t_jsx("I/O reads")))
+                .child(swatch(extra.warning.opacity(0.8), t_jsx("I/O writes"))),
         )
         .child(
             h_flex()
@@ -535,13 +536,13 @@ fn timeline_chart(buckets: &[Value], cx: &App) -> Div {
                 .pt_3()
                 .pb_2()
                 .children(buckets.iter().enumerate().map(|(index, bucket)| {
-                    let label = format!(
-                        "CPU avg {:.1}%\nCPU peak {:.1}%\nRead {}\nWrite {}",
-                        num(bucket, "avgCpuPercent"),
-                        num(bucket, "maxCpuPercent"),
-                        bytes(num(bucket, "ioReadBytes")),
-                        bytes(num(bucket, "ioWriteBytes")),
-                    );
+                    let label = [
+                        t_with("CPU avg {percent}%", &[("percent", &format!("{:.1}", num(bucket, "avgCpuPercent")))]),
+                        t_with("CPU peak {percent}%", &[("percent", &format!("{:.1}", num(bucket, "maxCpuPercent")))]),
+                        t_with("Read {bytes}", &[("bytes", &bytes(num(bucket, "ioReadBytes")))]),
+                        t_with("Write {bytes}", &[("bytes", &bytes(num(bucket, "ioWriteBytes")))]),
+                    ]
+                    .join("\n");
                     let column = |height: Pixels, color: Hsla| {
                         div()
                             .flex_1()
@@ -600,7 +601,7 @@ impl SettingsView {
             let result = reply
                 .recv()
                 .await
-                .unwrap_or_else(|_| Err("Not connected".into()));
+                .unwrap_or_else(|_| Err(t("Not connected")));
             let _ = this.update(cx, |this, cx| {
                 this.panes.diagnostics.retrying = false;
                 match result {
@@ -615,9 +616,9 @@ impl SettingsView {
                     }
                     Err(error) => {
                         this.stores.show_toast(
-                        Toast::error("Could not restart resource monitor").error_description(
+                        Toast::error(t("Could not restart resource monitor")).error_description(
                             if error.is_empty() {
-                                "The resource monitor retry failed.".to_owned()
+                                t("The resource monitor retry failed.")
                             } else {
                                 error
                             },
@@ -681,15 +682,15 @@ impl SettingsView {
             let result = reply
                 .recv()
                 .await
-                .unwrap_or_else(|_| Err("Not connected".into()));
+                .unwrap_or_else(|_| Err(t("Not connected")));
             let _ = this.update(cx, |this, cx| {
                 this.panes.diagnostics.signaling_tree.remove(&key);
-                let title = format!("Could not send {signal}");
+                let title = t_with("Could not send {signal}", &[("signal", signal)]);
                 match result {
                     Err(error) => {
                         this.stores.show_toast(
                         Toast::error(title).error_description(if error.is_empty() {
-                            format!("Failed to send {signal}.")
+                            t_with("Failed to send {signal}.", &[("signal", signal)])
                         } else {
                             error
                         }),
@@ -701,7 +702,10 @@ impl SettingsView {
                             .and_then(Value::as_str)
                             .map(str::to_owned)
                             .unwrap_or_else(|| {
-                                format!("Failed to send {signal} to process {pid}.")
+                                t_with(
+                                    "Failed to send {signal} to process {pid}.",
+                                    &[("signal", signal), ("pid", &pid.to_string())],
+                                )
                             });
                         this.stores
                             .show_toast(Toast::error(title).description(message), cx);
@@ -727,7 +731,7 @@ impl SettingsView {
         let refresh = {
             let view = cx.entity().downgrade();
             micro_ghost("refresh-telemetry", Lucide::RefreshCw, cx)
-                .tooltip(tip("Refresh telemetry snapshot"))
+                .tooltip(tip(t_jsx("Refresh telemetry snapshot")))
                 .on_click(move |_, _, cx| {
                     let _ = view.update(cx, |this, _| {
                         this.stores.client.unsubscribe(TELEMETRY_KEY);
@@ -746,21 +750,26 @@ impl SettingsView {
             None => div()
                 .tw_2xs()
                 .text_color(theme.muted_foreground.opacity(0.55))
-                .child("Waiting for sample")
+                .child(t_jsx("Waiting for sample"))
                 .into_any_element(),
             Some((value, suffix)) => h_flex()
                 .tw_2xs()
                 .text_color(theme.muted_foreground.opacity(0.6))
-                .child("Updated\u{a0}")
-                .child(div().font_family(mono_family).child(value))
-                .when(suffix, |d| d.child("\u{a0}ago"))
+                .children(
+                    t_parts(if suffix { "Updated <span>{2}</span> ago" } else { "Updated <span>{2}</span>" })
+                        .into_iter()
+                        .map(|part| match part {
+                            Rich::Text(text) => div().child(text.replace(' ', "\u{a0}")).into_any_element(),
+                            _ => div().font_family(mono_family.clone()).child(value.clone()).into_any_element(),
+                        }),
+                )
                 .into_any_element(),
         };
         let monitor_header = h_flex()
             .gap_2()
             .children(snapshot.map(|s| {
                 status_badge(
-                    "Native",
+                    &t("Native"),
                     s.pointer("/health/native/status")
                         .and_then(Value::as_str)
                         .unwrap_or_default(),
@@ -789,14 +798,14 @@ impl SettingsView {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(caps("T3 system footprint", 10., theme.muted_foreground.opacity(0.7)))
+                    .child(caps(&t_jsx("T3 system footprint"), 10., theme.muted_foreground.opacity(0.7)))
                     .child(
                         div()
                             .mt_1()
                             .max_w(px(576.))
                             .tw(12., 19.5)
                             .text_color(theme.muted_foreground)
-                            .child("Live native counters for the server, providers, terminals, desktop processes, and the monitor itself."),
+                            .child(t_jsx("Live native counters for the server, providers, terminals, desktop processes, and the monitor itself.")),
                     ),
             )
             .child(
@@ -814,39 +823,38 @@ impl SettingsView {
                     ))
                     .child(match interval {
                         Some(interval) => sampling_status(interval),
-                        None => "Sampling every ...".into(),
+                        None => t("Sampling every ..."),
                     }),
             );
         let stats = vec![
             icon_stat(
                 0,
                 Lucide::Cpu,
-                "Current CPU",
+                &t("Current CPU"),
                 dots(all.map(|a| format!("{:.1}%", num(a, "currentCpuPercent")))),
-                all.map(|a| format!("{} observed CPU time", cpu_time(num(a, "cpuTimeMs") / 1_000.))),
+                all.map(|a| t_with("{time} observed CPU time", &[("time", &cpu_time(num(a, "cpuTimeMs") / 1_000.))])),
                 None,
                 cx,
             ),
             icon_stat(
                 1,
                 Lucide::MemoryStick,
-                "Resident memory",
+                &t("Resident memory"),
                 dots(all.map(|a| bytes(num(a, "currentRssBytes")))),
-                all.map(|a| format!("{} combined process peaks", bytes(num(a, "peakRssBytes")))),
+                all.map(|a| t_with("{bytes} combined process peaks", &[("bytes", &bytes(num(a, "peakRssBytes")))])),
                 None,
                 cx,
             ),
             icon_stat(
                 2,
                 Lucide::Activity,
-                "Process count",
+                &t("Process count"),
                 dots(all.map(|a| int(a, "processCount").to_string())),
                 all.map(|a| {
                     let (starts, exits) = (int(a, "processStarts"), int(a, "processExits"));
-                    format!(
-                        "{starts} {} · {exits} {}",
-                        if starts == 1 { "start" } else { "starts" },
-                        if exits == 1 { "exit" } else { "exits" }
+                    t_with(
+                        "{processStarts, plural, one {{processStarts} start} other {{processStarts} starts}} · {processExits, plural, one {{processExits} exit} other {{processExits} exits}}",
+                        &[("processStarts", &crate::i18n::number(starts)), ("processExits", &crate::i18n::number(exits))],
                     )
                 }),
                 None,
@@ -855,18 +863,18 @@ impl SettingsView {
             icon_stat(
                 3,
                 Lucide::HardDrive,
-                "Read throughput",
+                &t("Read throughput"),
                 dots(all.map(|a| rate(num(a, "ioReadBytesPerSecond")))),
-                all.map(|a| format!("{} observed", bytes(num(a, "ioReadBytes")))),
+                all.map(|a| t_with("{bytes} observed", &[("bytes", &bytes(num(a, "ioReadBytes")))])),
                 None,
                 cx,
             ),
             icon_stat(
                 4,
                 Lucide::Database,
-                "Write throughput",
+                &t("Write throughput"),
                 dots(all.map(|a| rate(num(a, "ioWriteBytesPerSecond")))),
-                all.map(|a| format!("{} observed", bytes(num(a, "ioWriteBytes")))),
+                all.map(|a| t_with("{bytes} observed", &[("bytes", &bytes(num(a, "ioWriteBytes")))])),
                 match write_rate {
                     Some(rate) if rate >= 10. * 1_048_576. => Some(theme.danger),
                     Some(rate) if rate >= 1_048_576. => Some(extra.warning_foreground),
@@ -877,17 +885,18 @@ impl SettingsView {
             icon_stat(
                 5,
                 Lucide::Gauge,
-                "CPU speed limit",
+                &t("CPU speed limit"),
                 dots(snapshot.map(|_| match speed_limit {
                     Some(limit) => format!("{limit:.0}%"),
-                    None => "Unknown".into(),
+                    None => t("Unknown"),
                 })),
                 snapshot.map(|s| {
-                    format!(
-                        "{} thermal state",
-                        s.pointer("/power/thermalState")
-                            .and_then(Value::as_str)
-                            .unwrap_or("unknown")
+                    t_with(
+                        "{thermalState} thermal state",
+                        &[(
+                            "thermalState",
+                            s.pointer("/power/thermalState").and_then(Value::as_str).unwrap_or("unknown"),
+                        )],
                     )
                 }),
                 speed_limit.filter(|l| *l < 80.).map(|_| extra.warning_foreground),
@@ -905,11 +914,11 @@ impl SettingsView {
                 .border_t_1()
                 .border_color(theme.border.opacity(0.6))
                 .bg(muted_fill(0.1, cx))
-                .child(aggregate_card(0, "Backend + agents", success().opacity(0.8), &group("backend"), cx))
-                .child(aggregate_card(1, "Desktop", info().opacity(0.8), &group("electron"), cx))
-                .child(aggregate_card(2, "Monitor overhead", extra.warning.opacity(0.8), &group("monitor"), cx))
+                .child(aggregate_card(0, &t("Backend + agents"), success().opacity(0.8), &group("backend"), cx))
+                .child(aggregate_card(1, &t("Desktop"), info().opacity(0.8), &group("electron"), cx))
+                .child(aggregate_card(2, &t("Monitor overhead"), extra.warning.opacity(0.8), &group("monitor"), cx))
         });
-        let monitor = kit::section("Resource monitor")
+        let monitor = kit::section(t("Resource monitor"))
             .icon(lucide(Lucide::Activity).size(px(16.)).text_color(theme.muted_foreground))
             .header_action(monitor_header)
             .child(
@@ -930,7 +939,7 @@ impl SettingsView {
         let retry = needs_retry.then(|| {
             let view = cx.entity().downgrade();
             let retrying = state.retrying;
-            kit::outline_button_xs("retry-monitor", Some(Lucide::RefreshCw), "Retry monitor", !retrying, cx)
+            kit::outline_button_xs("retry-monitor", Some(Lucide::RefreshCw), t_jsx("Retry monitor"), !retrying, cx)
                 .when(!retrying, |d| {
                     d.on_click(move |_, _, cx| {
                         let _ = view.update(cx, |this, cx| this.retry_monitor(cx));
@@ -946,14 +955,30 @@ impl SettingsView {
             let idle_seconds = power.get("idleSeconds").and_then(Value::as_f64);
             let thermal = text(&power, "thermalState").to_owned();
             vec![
-                detail_row(true, "Power source", state_label(text(&power, "onBattery"), "Battery", "External power").into(), None, cx),
-                detail_row(false, "Low power mode", state_label(text(&power, "lowPowerMode"), "Enabled", "Disabled").into(), None, cx),
+                detail_row(
+                    true,
+                    &t("Power source"),
+                    state_label(text(&power, "onBattery"), t("Battery"), t("External power")),
+                    None,
+                    cx,
+                ),
                 detail_row(
                     false,
-                    "Idle",
+                    &t("Low power mode"),
+                    state_label(text(&power, "lowPowerMode"), t("Enabled"), t("Disabled")),
+                    None,
+                    cx,
+                ),
+                detail_row(
+                    false,
+                    &t("Idle"),
                     format!(
                         "{}{}",
-                        state_label(text(&power, "idle"), "Idle", "Active"),
+                        state_label(
+                            text(&power, "idle"),
+                            t_ctx("Idle", "host power state"),
+                            t_ctx("Active", "host power state"),
+                        ),
                         idle_seconds.map(|s| format!(" · {}s", s.round())).unwrap_or_default()
                     ),
                     None,
@@ -961,18 +986,18 @@ impl SettingsView {
                 ),
                 detail_row(
                     false,
-                    "Session",
+                    &t("Session"),
                     if power.get("suspended") == Some(&json!(true)) {
-                        "Suspended".into()
+                        t("Suspended")
                     } else {
-                        state_label(text(&power, "locked"), "Locked", "Unlocked").into()
+                        state_label(text(&power, "locked"), t("Locked"), t("Unlocked"))
                     },
                     None,
                     cx,
                 ),
                 detail_row(
                     false,
-                    "Thermal",
+                    &t("Thermal"),
                     thermal.clone(),
                     matches!(thermal.as_str(), "serious" | "critical").then_some(theme.danger),
                     cx,
@@ -996,7 +1021,7 @@ impl SettingsView {
                             .tw_sm()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.foreground)
-                            .child("Desktop host signals not connected"),
+                            .child(t_jsx("Desktop host signals not connected")),
                     )
                     .child(
                         div()
@@ -1004,7 +1029,7 @@ impl SettingsView {
                             .max_w(px(384.))
                             .tw(11., 17.875)
                             .text_color(theme.muted_foreground.opacity(0.7))
-                            .child("Power, idle, lock, and thermal state are supplied by the desktop host. Process telemetry remains fully active in this browser session."),
+                            .child(t_jsx("Power, idle, lock, and thermal state are supplied by the desktop host. Process telemetry remains fully active in this browser session.")),
                     )
                     .into_any_element(),
             ]
@@ -1019,20 +1044,22 @@ impl SettingsView {
                             .map(|pid| format!(" · PID {pid}"))
                             .unwrap_or_default()
                     ),
-                    None => "Unavailable".into(),
+                    None => t("Unavailable"),
                 };
                 let inaccessible = int(health, "inaccessibleProcessCount");
                 vec![
-                    health_source(true, "Native process monitor", health.get("native").unwrap_or(&Value::Null), cx).into_any_element(),
-                    health_source(false, "Electron main process", health.get("desktop").unwrap_or(&Value::Null), cx).into_any_element(),
-                    detail_row(false, "Collection time", duration_micros(num(health, "collectionDurationMicros")), None, cx).into_any_element(),
+                    health_source(true, &t("Native process monitor"), health.get("native").unwrap_or(&Value::Null), cx).into_any_element(),
+                    health_source(false, &t("Electron main process"), health.get("desktop").unwrap_or(&Value::Null), cx).into_any_element(),
+                    detail_row(false, &t("Collection time"), duration_micros(num(health, "collectionDurationMicros")), None, cx).into_any_element(),
                     detail_row(
                         false,
-                        "Process scan",
-                        format!(
-                            "{}/{} retained",
-                            int(health, "retainedProcessCount"),
-                            int(health, "scannedProcessCount")
+                        &t("Process scan"),
+                        t_with(
+                            "{retained}/{scanned} retained",
+                            &[
+                                ("retained", &crate::i18n::number(int(health, "retainedProcessCount"))),
+                                ("scanned", &crate::i18n::number(int(health, "scannedProcessCount"))),
+                            ],
                         ),
                         None,
                         cx,
@@ -1040,14 +1067,14 @@ impl SettingsView {
                     .into_any_element(),
                     detail_row(
                         false,
-                        "Inaccessible",
+                        &t("Inaccessible"),
                         inaccessible.to_string(),
                         (inaccessible > 0).then_some(extra.warning_foreground),
                         cx,
                     )
                     .into_any_element(),
-                    detail_row(false, "Sidecar", sidecar, None, cx).into_any_element(),
-                    detail_row(false, "Restarts", int(health, "restartCount").to_string(), None, cx).into_any_element(),
+                    detail_row(false, &t("Sidecar"), sidecar, None, cx).into_any_element(),
+                    detail_row(false, &t("Restarts"), int(health, "restartCount").to_string(), None, cx).into_any_element(),
                 ]
             }
             None => vec![
@@ -1055,11 +1082,11 @@ impl SettingsView {
                     .py_4()
                     .tw_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Waiting for collector health.")
+                    .child(t_jsx("Waiting for collector health."))
                     .into_any_element(),
             ],
         };
-        let host = kit::section("Host & collection")
+        let host = kit::section(t("Host & collection"))
             .icon(lucide(Lucide::Gauge).size(px(16.)).text_color(theme.muted_foreground))
             .when_some(retry, |s, retry| s.header_action(retry))
             .child(
@@ -1072,7 +1099,7 @@ impl SettingsView {
                             .w(relative(0.5))
                             .px_5()
                             .py_4()
-                            .child(column_title(Lucide::Battery, "Host state", cx))
+                            .child(column_title(Lucide::Battery, &t_jsx("Host state"), cx))
                             .children(host_rows),
                     )
                     .child(
@@ -1082,7 +1109,7 @@ impl SettingsView {
                             .border_color(theme.border.opacity(0.6))
                             .px_5()
                             .py_4()
-                            .child(column_title(Lucide::Gauge, "Collection health", cx))
+                            .child(column_title(Lucide::Gauge, &t_jsx("Collection health"), cx))
                             .children(health_rows),
                     ),
             )
@@ -1173,7 +1200,7 @@ impl SettingsView {
                 .py_5()
                 .tw_xs()
                 .text_color(theme.muted_foreground)
-                .child("No retained process samples in this window.")
+                .child(t_jsx("No retained process samples in this window."))
                 .into_any_element()
         });
         let summary_columns: [Col; 9] = [
@@ -1198,7 +1225,17 @@ impl SettingsView {
                 8.,
                 false,
                 &summary_columns,
-                &["Process", "Category", "CPU Time", "Peak CPU", "Peak Mem", "Read", "Write", "Samples", "PID"],
+                &[
+                    t_jsx("Process"),
+                    t_jsx("Category"),
+                    t_jsx("CPU Time"),
+                    t_jsx("Peak CPU"),
+                    t_jsx("Peak Mem"),
+                    t_jsx("Read"),
+                    t_jsx("Write"),
+                    t_jsx("Samples"),
+                    t_jsx("PID"),
+                ],
                 summary_rows,
                 summary_empty,
                 8.,
@@ -1206,7 +1243,7 @@ impl SettingsView {
                 0.2,
                 cx,
             ));
-        let timeline = kit::section("Resource timeline")
+        let timeline = kit::section(t("Resource timeline"))
             .icon(lucide(Lucide::HardDrive).size(px(16.)).text_color(theme.muted_foreground))
             .header_action(timeline_header)
             .child(
@@ -1352,7 +1389,7 @@ impl SettingsView {
                 .py_5()
                 .tw_xs()
                 .text_color(theme.muted_foreground)
-                .child("Waiting for the native process monitor.")
+                .child(t_jsx("Waiting for the native process monitor."))
                 .into_any_element()
         });
         let tree_table = div()
@@ -1379,8 +1416,17 @@ impl SettingsView {
                     col(0.04, true, 8., 16.),
                 ],
                 &[
-                    "Process", "Category", "CPU", "CPU Time", "Memory", "Read/s", "Write/s",
-                    "Read Total", "Write Total", "PID", "Kill",
+                    t_jsx("Process"),
+                    t_jsx("Category"),
+                    t_jsx("CPU"),
+                    t_jsx("CPU Time"),
+                    t_jsx("Memory"),
+                    t_jsx("Read/s"),
+                    t_jsx("Write/s"),
+                    t_jsx("Read Total"),
+                    t_jsx("Write Total"),
+                    t_jsx("PID"),
+                    t_jsx("Kill"),
                 ],
                 tree_rows,
                 tree_empty,
@@ -1393,14 +1439,13 @@ impl SettingsView {
             h_flex()
                 .tw(10., 14.)
                 .text_color(theme.muted_foreground.opacity(0.55))
-                .child("Identity:\u{a0}")
-                .child(
+                .children(rich_runs("Identity: <span>PID + start time</span>", &[]).into_iter().map(|(text, code)| {
                     div()
-                        .font_family(theme.mono_font_family.clone())
-                        .child("PID + start time"),
-                )
+                        .when(code, |d| d.font_family(theme.mono_font_family.clone()))
+                        .child(text.replace(' ', "\u{a0}"))
+                }))
         });
-        let tree = kit::section("Live process tree")
+        let tree = kit::section(t("Live process tree"))
             .icon(lucide(Lucide::Cpu).size(px(16.)).text_color(theme.muted_foreground))
             .when_some(identity, |s, identity| s.header_action(identity))
             .child(
@@ -1452,16 +1497,16 @@ impl SettingsView {
                 .py_5()
                 .tw_xs()
                 .text_color(theme.muted_foreground)
-                .child("No instrumented application I/O has been recorded yet.")
+                .child(t_jsx("No instrumented application I/O has been recorded yet."))
                 .into_any_element()
         });
-        let attribution = kit::section("Instrumented application I/O")
+        let attribution = kit::section(t("Instrumented application I/O"))
             .icon(lucide(Lucide::Database).size(px(16.)).text_color(theme.muted_foreground))
             .header_action(
                 div()
                     .tw(10., 14.)
                     .text_color(theme.muted_foreground.opacity(0.55))
-                    .child("Logical bytes by operation"),
+                    .child(t_jsx("Logical bytes by operation")),
             )
             .child(
                 v_flex()
@@ -1474,7 +1519,7 @@ impl SettingsView {
                             .py_3()
                             .tw(11., 17.875)
                             .text_color(theme.muted_foreground)
-                            .child("Native counters identify which process is reading or writing. These application-level counters identify known T3 operations so process spikes can be correlated with specific persistence and logging paths."),
+                            .child(t_jsx("Native counters identify which process is reading or writing. These application-level counters identify known T3 operations so process spikes can be correlated with specific persistence and logging paths.")),
                     )
                     .child(
                         div()
@@ -1495,7 +1540,14 @@ impl SettingsView {
                                     col(0.10, true, 12., 12.),
                                     col(0.12, true, 12., 20.),
                                 ],
-                                &["Component", "Operation", "Logical Read", "Logical Write", "Count", "Time"],
+                                &[
+                                    t_jsx("Component"),
+                                    t_jsx("Operation"),
+                                    t_jsx("Logical Read"),
+                                    t_jsx("Logical Write"),
+                                    t_jsx("Count"),
+                                    t_jsx("Time"),
+                                ],
                                 attribution_rows,
                                 attribution_empty,
                                 8.,

@@ -7,7 +7,10 @@ use super::InstanceRow;
 use super::auth_setup::AntigravitySetup;
 use super::auth_terminal::AuthTerminal;
 use super::drivers;
+use crate::i18n::t_jsx;
+use super::jsx::confirm_answers;
 use super::layout;
+use crate::i18n::{Rich, t, t_parts, t_with};
 use crate::model::str_field;
 use crate::state::Stores;
 use crate::ui::dialog::Variant;
@@ -118,9 +121,9 @@ pub(crate) fn redacted_email(
         .cursor_pointer()
         .hover(move |s| s.text_color(foreground))
         .tooltip(tip(if revealed {
-            "Click to hide email"
+            t("Click to hide email")
         } else {
-            "Click to reveal email"
+            t("Click to reveal email")
         }))
         .child(if revealed {
             email.to_owned()
@@ -222,9 +225,9 @@ impl AuthSection {
                 match result {
                     Ok(Ok(_)) => then(this, cx),
                     Ok(Err(error)) => {
-                        this.error = Some(failure_text(&error, "Provider sign-in failed. Try again."))
+                        this.error = Some(failure_text(&error, &t("Provider sign-in failed. Try again.")))
                     }
-                    Err(_) => this.error = Some("Provider sign-in failed. Try again.".into()),
+                    Err(_) => this.error = Some(t("Provider sign-in failed. Try again.")),
                 }
                 cx.notify();
             });
@@ -270,7 +273,7 @@ impl AuthSection {
     fn open_browser(&mut self, cx: &mut Context<Self>) {
         let Some(url) = self.url() else { return };
         if !is_web_url(&url) {
-            self.error = Some("This sign-in link is not a web address, so it was not opened.".into());
+            self.error = Some(t("This sign-in link is not a web address, so it was not opened."));
             cx.notify();
             return;
         }
@@ -398,7 +401,7 @@ impl AuthSection {
                         if !matches!(result, Ok(Ok(_))) {
                             queue.borrow_mut().clear();
                             let _ = this.update(cx, |this, cx| {
-                                this.error = Some("The provider sign-in terminal is no longer available.".into());
+                                this.error = Some(t("The provider sign-in terminal is no longer available."));
                                 cx.notify();
                             });
                             break;
@@ -421,11 +424,12 @@ impl AuthSection {
         let environment = self.stores.config.read(cx).config.environment_label();
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!(
-                "Sign out of {name} on {environment}? This stops running threads that share this sign-in. Thread history is kept."
+            &t_with(
+                "Sign out of {provider} on {environment}? This stops running threads that share this sign-in. Thread history is kept.",
+                &[("provider", &name), ("environment", &environment)],
             ),
             None,
-            &["Confirm", "Cancel"],
+            &confirm_answers(),
             cx,
         );
         cx.spawn(async move |this, cx| {
@@ -475,30 +479,31 @@ impl Render for AuthSection {
         let description = if active {
             match phase.as_str() {
                 "starting" => message.clone().unwrap_or_else(|| {
-                    if credentials { "Connecting…" } else { "Starting sign-in…" }.into()
+                    if credentials { t("Connecting…") } else { t("Starting sign-in…") }
                 }),
-                "verifying" => if credentials {
-                    "Checking credentials and loading models…"
-                } else {
-                    "Checking your account…"
+                "verifying" => {
+                    if credentials {
+                        t("Checking credentials and loading models…")
+                    } else {
+                        t("Checking your account…")
+                    }
                 }
-                .into(),
                 _ => match interaction_type.as_deref() {
-                    Some("terminal") => "Complete sign-in in the terminal below.".into(),
-                    Some("credentials") => "Enter your credentials below.".into(),
-                    _ => "Finish signing in in your browser.".into(),
+                    Some("terminal") => t("Complete sign-in in the terminal below."),
+                    Some("credentials") => t("Enter your credentials below."),
+                    _ => t("Finish signing in in your browser."),
                 },
             }
         } else if signed_in {
-            "Signed in.".into()
+            t("Signed in.")
         } else if discovering {
-            "Discovering sign-in methods…".into()
+            t("Discovering sign-in methods…")
         } else if needs_external {
-            "No in-app sign-in advertised. Follow the provider's docs to finish setup.".into()
+            t("No in-app sign-in advertised. Follow the provider's docs to finish setup.")
         } else if credentials {
-            format!("Connect on {config} to load models.")
+            t_with("Connect on {environment} to load models.", &[("environment", &config)])
         } else {
-            format!("Sign in on {config}.")
+            t_with("Sign in on {environment}.", &[("environment", &config)])
         };
         let status = (phase == "failed").then_some(message.clone()).flatten();
         let disabled = self.pending || discovering;
@@ -522,10 +527,8 @@ impl Render for AuthSection {
         let id = self.instance_id.clone();
 
         let description: AnyElement = match email.filter(|_| signed_in && !active) {
-            Some(email) => h_flex()
-                .min_w_0()
-                .child("Signed in as\u{a0}")
-                .child(redacted_email(
+            Some(email) => {
+                let mut link = Some(redacted_email(
                     SharedString::from(format!("{id}-auth-email")),
                     &email,
                     self.revealed,
@@ -539,8 +542,15 @@ impl Render for AuthSection {
                         }
                     },
                     cx,
-                ))
-                .into_any_element(),
+                ));
+                h_flex()
+                    .min_w_0()
+                    .children(t_parts("Signed in as <RedactedSensitiveText/>").into_iter().map(|part| match part {
+                        Rich::Text(text) => div().flex_none().child(text.replace(' ', "\u{a0}")).into_any_element(),
+                        _ => link.take().map_or_else(|| div().into_any_element(), IntoElement::into_any_element),
+                    }))
+                    .into_any_element()
+            }
             None => div().child(description).into_any_element(),
         };
 
@@ -548,7 +558,7 @@ impl Render for AuthSection {
         let mut controls: Vec<AnyElement> = Vec::new();
         let method_list = methods.clone().unwrap_or_default();
         if !active && method_list.len() > 1 {
-            let mut choices = vec![kit::choice("", "Provider default")];
+            let mut choices = vec![kit::choice("", t("Provider default"))];
             choices.extend(method_list.iter().filter_map(|m| {
                 Some(kit::choice(str_field(m, "id")?.to_owned(), str_field(m, "name")?.to_owned()))
             }));
@@ -572,13 +582,13 @@ impl Render for AuthSection {
         }
         if url.is_some() {
             controls.push(
-                kit::outline_button(SharedString::from(format!("{id}-open-browser")), None, "Open browser", !disabled, cx)
+                kit::outline_button(SharedString::from(format!("{id}-open-browser")), None, t_jsx("Open browser"), !disabled, cx)
                     .when(!disabled, |b| b.on_click(cx.listener(|this, _, _, cx| this.open_browser(cx))))
                     .into_any_element(),
             );
             controls.push(
                 kit::ghost_icon_button(SharedString::from(format!("{id}-copy-link")), Lucide::Copy, 28., 16., cx)
-                    .tooltip(tip("Copy sign-in link"))
+                    .tooltip(tip(t_jsx("Copy sign-in link")))
                     .when(disabled, |b| b.opacity(0.64))
                     .when(!disabled, |b| b.on_click(cx.listener(|this, _, _, cx| this.copy_link(cx))))
                     .into_any_element(),
@@ -587,13 +597,13 @@ impl Render for AuthSection {
         let documentation = provider.pointer("/setup/documentationUrl").and_then(Value::as_str).map(str::to_owned);
         if needs_external && let Some(docs) = documentation {
             controls.push(
-                kit::outline_button(SharedString::from(format!("{id}-docs")), None, "Open docs", true, cx)
+                kit::outline_button(SharedString::from(format!("{id}-docs")), None, t_jsx("Open docs"), true, cx)
                     .on_click(move |_, _, cx| cx.open_url(&docs))
                     .into_any_element(),
             );
         } else if active && let Some(flow) = flow_id.clone() {
             controls.push(
-                sm_button(SharedString::from(format!("{id}-auth-cancel")), "Cancel", Variant::GhostMuted, !disabled, cx)
+                sm_button(SharedString::from(format!("{id}-auth-cancel")), t_jsx("Cancel"), Variant::GhostMuted, !disabled, cx)
                     .when(!disabled, |b| {
                         b.on_click(cx.listener(move |this, _, _, cx| {
                             let payload = json!({"instanceId": this.instance_id, "flowId": flow});
@@ -608,13 +618,13 @@ impl Render for AuthSection {
                 && provider.get("installed").and_then(Value::as_bool) != Some(false)
                 && auth.is_some();
             let label = if signed_in {
-                "Change account"
+                t("Change account")
             } else if matches!(phase.as_str(), "failed" | "cancelled") {
-                if credentials { "Retry connection" } else { "Retry sign-in" }
+                if credentials { t("Retry connection") } else { t("Retry sign-in") }
             } else if credentials {
-                "Connect"
+                t("Connect")
             } else {
-                "Sign in"
+                t("Sign in")
             };
             controls.push(
                 kit::outline_button(SharedString::from(format!("{id}-auth-start")), None, label, enabled, cx)
@@ -630,7 +640,7 @@ impl Render for AuthSection {
         if !active && signed_in && can_logout {
             let enabled = !disabled && auth.is_some();
             controls.push(
-                sm_button(SharedString::from(format!("{id}-sign-out")), "Sign out", Variant::Ghost, enabled, cx)
+                sm_button(SharedString::from(format!("{id}-sign-out")), t_jsx("Sign out"), Variant::Ghost, enabled, cx)
                     .when(enabled, |b| b.on_click(cx.listener(|this, _, window, cx| this.sign_out(window, cx))))
                     .into_any_element(),
             );
@@ -655,9 +665,10 @@ impl Render for AuthSection {
                     .py_2()
                     .tw_sm()
                     .text_color(theme.muted_foreground)
-                    .child("Enter code\u{a0}")
-                    .child(layout::code(code, cx).text_color(theme.foreground))
-                    .child("\u{a0}in your browser.")
+                    .children(t_parts("Enter code <code>{2}</code> in your browser.").into_iter().map(|part| match part {
+                        Rich::Text(text) => div().child(text.replace(' ', "\u{a0}")).into_any_element(),
+                        _ => layout::code(code.clone(), cx).text_color(theme.foreground).into_any_element(),
+                    }))
                     .into_any_element(),
             );
         }
@@ -705,7 +716,7 @@ impl Render for AuthSection {
             }
             children.push(
                 form.child(
-                    kit::outline_button(SharedString::from(format!("{id}-credentials-connect")), None, "Connect", !disabled, cx)
+                    kit::outline_button(SharedString::from(format!("{id}-credentials-connect")), None, t_jsx("Connect"), !disabled, cx)
                         .when(!disabled, |b| b.on_click(cx.listener(|this, _, window, cx| this.submit_credentials(window, cx))))
                         .flex_none()
                         .self_start(),
@@ -730,11 +741,11 @@ impl Render for AuthSection {
                     .child(
                         v_flex()
                             .gap_1()
-                            .child("If the final localhost page does not load, paste its full URL here.")
+                            .child(t_jsx("If the final localhost page does not load, paste its full URL here."))
                             .child(h_flex().child(super::form::sm_input(&input, false, false, cx))),
                     )
                     .child(
-                        kit::outline_button(SharedString::from(format!("{id}-callback-continue")), None, "Continue", enabled, cx)
+                        kit::outline_button(SharedString::from(format!("{id}-callback-continue")), None, t_jsx("Continue"), enabled, cx)
                             .when(enabled, |b| b.on_click(cx.listener(|this, _, window, cx| this.submit_callback(window, cx))))
                             .self_start(),
                     )
@@ -752,7 +763,7 @@ impl Render for AuthSection {
             );
         }
 
-        let mut row = kit::row(format!("{id}-account"), "Account")
+        let mut row = kit::row(format!("{id}-account"), t("Account"))
             .desc(description)
             .control(h_flex().min_w_0().flex_wrap().gap(px(6.)).children(controls));
         if let Some(status) = status {
@@ -812,8 +823,8 @@ impl SettingsView {
         }
         if row.driver == "cursor" && can_authenticate == Some(false) {
             return vec![
-                kit::row(format!("{id}-cursor-account"), "Cursor account")
-                    .desc("Using CURSOR_API_KEY. Remove it from this provider's environment to use browser sign-in.")
+                kit::row(format!("{id}-cursor-account"), t("Cursor account"))
+                    .desc(t("Using CURSOR_API_KEY. Remove it from this provider's environment to use browser sign-in."))
                     .into_any_element(),
             ];
         }

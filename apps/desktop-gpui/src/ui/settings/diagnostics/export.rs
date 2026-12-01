@@ -12,6 +12,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use crate::i18n::{t, t_ctx, t_parts, t_with};
+use crate::i18n::t_jsx;
 use serde_json::{Value, json};
 
 /// `SIGNALS`: the setting, where the running value came from, its variable, label and signal.
@@ -38,6 +40,16 @@ const SIGNALS: [(&str, &str, &str, &str, &str); 3] = [
         "logs",
     ),
 ];
+
+/// A signal's label in the UI language (`SIGNALS`).
+fn signal_label(label: &str) -> String {
+    match label {
+        "Traces endpoint" => t("Traces endpoint"),
+        "Metrics endpoint" => t("Metrics endpoint"),
+        "Logs endpoint" => t("Logs endpoint"),
+        _ => label.to_owned(),
+    }
+}
 
 /// One endpoint test: the URL it tested and, once it answered, the result.
 #[derive(Clone, PartialEq)]
@@ -134,13 +146,13 @@ impl SettingsView {
     }
 
     /// `runningOverride`: an environment variable or the desktop bootstrap set the endpoint.
-    fn otlp_override(&self, index: usize, cx: &App) -> Option<(String, &'static str, Option<String>)> {
+    fn otlp_override(&self, index: usize, cx: &App) -> Option<(String, String, Option<String>)> {
         let (key, source, variable, ..) = SIGNALS[index];
         let running = self.otlp_running(cx);
         let url = running.get(key).and_then(Value::as_str)?;
         let label = match running.get(source).and_then(Value::as_str) {
-            Some("environment") => "Set by environment",
-            Some("bootstrap") => "Set by desktop",
+            Some("environment") => t("Set by environment"),
+            Some("bootstrap") => t("Set by desktop"),
             _ => return None,
         };
         Some((
@@ -256,7 +268,7 @@ impl SettingsView {
             let result = reply
                 .recv()
                 .await
-                .unwrap_or_else(|_| Err("Not connected".into()));
+                .unwrap_or_else(|_| Err(t("Not connected")));
             let _ = this.update(cx, |this, cx| {
                 let export = &mut this.panes.diagnostics.export;
                 export.saving = false;
@@ -328,9 +340,9 @@ impl SettingsView {
             return div().into_any_element();
         }
         if !self.on_environment {
-            return kit::section("OpenTelemetry export")
+            return kit::section(t("OpenTelemetry export"))
                 .child(self.render_environment_notice(
-                    "Choose one environment to configure its telemetry exports.",
+                    t("Choose one environment to configure its telemetry exports."),
                     cx,
                 ))
                 .into_any_element();
@@ -347,12 +359,12 @@ impl SettingsView {
             div()
                 .tw_xs()
                 .text_color(muted)
-                .child("Send traces, metrics, and logs to an OTLP HTTP receiver. Restart the server to apply. Environment variables override these settings."),
+                .child(t_jsx("Send traces, metrics, and logs to an OTLP HTTP receiver. Restart the server to apply. Environment variables override these settings.")),
         );
         if !can_edit {
-            form = form.child(div().tw_xs().text_color(muted).child(format!(
-                "This connection lacks permission to change settings on {}.",
-                self.environment_label(cx)
+            form = form.child(div().tw_xs().text_color(muted).child(t_with(
+                "This connection lacks permission to change settings on {environment}.",
+                &[("environment", &self.environment_label(cx))],
             )));
         }
         let running = self.otlp_running(cx);
@@ -366,16 +378,14 @@ impl SettingsView {
             let tested = can_check.then(|| endpoint_status(&url, check, cx));
             let status = match (&over, tested) {
                 (Some((_, label, _)), Some((check, dot))) => Some((format!("{label} · {check}"), dot)),
-                (Some((_, label, _)), None) => {
-                    Some(((*label).to_owned(), muted.opacity(0.4)))
-                }
+                (Some((_, label, _)), None) => Some((label.clone(), muted.opacity(0.4))),
                 (None, tested) => tested,
             };
             let checking = check.is_some_and(|c| c.url == url && c.result.is_none());
             let test = can_check.then(|| {
                 let enabled = is_http(&url) && !checking;
                 let target = url.clone();
-                sm_outline(SharedString::from(format!("otlp-test-{index}")), "Test", enabled, cx)
+                sm_outline(SharedString::from(format!("otlp-test-{index}")), t_jsx("Test"), enabled, cx)
                     .when(enabled, |d| {
                         d.on_click(cx.listener(move |this, _, _, cx| {
                             this.check_endpoint(index, target.clone(), cx)
@@ -389,22 +399,28 @@ impl SettingsView {
                     let variable = over.as_ref().and_then(|o| o.2.clone());
                     let base = div().tw_xs().text_color(muted).whitespace_normal();
                     match variable {
-                        Some(variable) => h_flex()
-                            .flex_wrap()
-                            .tw_xs()
-                            .text_color(muted)
-                            .child(if running_url.is_empty() {
-                                "Running: Disabled from\u{a0}".to_owned()
+                        Some(variable) => {
+                            let key = if running_url.is_empty() {
+                                "Running: Disabled from <code>{2}</code>"
                             } else {
-                                format!("Running: {running_url} from\u{a0}")
-                            })
-                            .child(div().font_family(mono.clone()).child(variable))
-                            .into_any_element(),
+                                "Running: {1} from <code>{3}</code>"
+                            };
+                            h_flex()
+                                .flex_wrap()
+                                .tw_xs()
+                                .text_color(muted)
+                                .children(t_parts(key).into_iter().map(|part| match part {
+                                    crate::i18n::Rich::Text(text) => div().child(text.replace(' ', "\u{a0}")),
+                                    crate::i18n::Rich::Value(_) => div().child(running_url.to_owned()),
+                                    _ => div().font_family(mono.clone()).child(variable.clone()),
+                                }))
+                                .into_any_element()
+                        }
                         None => base
                             .child(if running_url.is_empty() {
-                                "Running: Disabled".to_owned()
+                                t("Running: Disabled")
                             } else {
-                                format!("Running: {running_url}")
+                                t_with("Running: {url}", &[("url", running_url)])
                             })
                             .into_any_element(),
                     }
@@ -434,7 +450,7 @@ impl SettingsView {
                                             .tw(14., 16.)
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(theme.foreground)
-                                            .child(*label),
+                                            .child(signal_label(label)),
                                     ),
                             )
                             .children(status.map(|(label, _)| {
@@ -461,7 +477,7 @@ impl SettingsView {
                 div()
                     .tw_xs()
                     .text_color(muted)
-                    .children(export.message),
+                    .children(export.message.map(|_| t("Saved. Restart the server to apply."))),
             )
             .child(
                 h_flex()
@@ -471,7 +487,7 @@ impl SettingsView {
                         super::super::panes::xs_button(
                             "otlp-discard",
                             None,
-                            "Discard",
+                            t_jsx("Discard"),
                             Variant::Outline,
                             enabled,
                             cx,
@@ -484,7 +500,7 @@ impl SettingsView {
                         super::super::panes::xs_button(
                             "otlp-save",
                             None,
-                            if saving { "Saving…" } else { "Save" },
+                            if saving { t("Saving…") } else { t("Save") },
                             Variant::Primary,
                             enabled,
                             cx,
@@ -494,7 +510,7 @@ impl SettingsView {
                         }),
                     ),
             );
-        kit::section("OpenTelemetry export")
+        kit::section(t("OpenTelemetry export"))
             .child(form.child(footer))
             .into_any_element()
     }
@@ -503,7 +519,7 @@ impl SettingsView {
     /// the section's card: the scope sentence, the reason, and a row per environment.
     pub(in crate::ui::settings) fn render_environment_notice(
         &self,
-        message: &'static str,
+        message: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
@@ -594,7 +610,7 @@ impl SettingsView {
                                     .px_4()
                                     .tw_sm()
                                     .text_color(theme.muted_foreground)
-                                    .child(message),
+                                    .child(message.into()),
                             )
                             .child(kit::group(vec![row.into_any_element()], cx)),
                     ),
@@ -608,38 +624,37 @@ fn endpoint_status(url: &str, check: Option<&Check>, cx: &App) -> (String, Hsla)
     let theme = cx.theme();
     let idle = theme.muted_foreground.opacity(0.4);
     if url.is_empty() {
-        return ("Off".into(), idle);
+        return (t_ctx("Off", "export disabled"), idle);
     }
     let Some(check) = check.filter(|c| c.url == url) else {
-        return ("Not checked".into(), idle);
+        return (t("Not checked"), idle);
     };
     let Some(result) = &check.result else {
-        return ("Checking…".into(), crate::theme::extra(cx).warning);
+        return (t("Checking…"), crate::theme::extra(cx).warning);
     };
     match result.get("_tag").and_then(Value::as_str) {
         Some("Accepted") => (
-            format!(
-                "Connected · {} ms",
-                result
-                    .get("latencyMs")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.)
-                    .round()
+            t_with(
+                "Connected · {ms} ms",
+                &[(
+                    "ms",
+                    &crate::i18n::number(result.get("latencyMs").and_then(Value::as_f64).unwrap_or(0.).round()),
+                )],
             ),
             super::success(),
         ),
         Some("Rejected") => (
-            format!(
-                "Rejected · HTTP {}",
-                result.get("status").and_then(Value::as_u64).unwrap_or(0)
+            t_with(
+                "Rejected · HTTP {status}",
+                &[("status", &crate::i18n::number(result.get("status").and_then(Value::as_u64).unwrap_or(0)))],
             ),
             theme.danger,
         ),
         _ => (
             if result.get("timedOut") == Some(&json!(true)) {
-                "Timed out".into()
+                t("Timed out")
             } else {
-                "Unreachable".into()
+                t("Unreachable")
             },
             theme.danger,
         ),

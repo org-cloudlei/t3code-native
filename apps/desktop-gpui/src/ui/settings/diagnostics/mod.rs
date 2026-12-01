@@ -10,6 +10,8 @@ mod telemetry;
 pub(super) use export::ExportState;
 
 use super::kit;
+use crate::i18n::t_jsx;
+use crate::i18n::{t, t_ctx, t_ctx_with, t_parts, t_with};
 use super::{Pane, SettingsView};
 use crate::model::toast::Toast;
 use crate::ui::dialog;
@@ -186,17 +188,9 @@ pub(super) fn some(value: Option<&Value>) -> Option<&Value> {
 
 // --- formatting ---------------------------------------------------------------------------
 
-/// `Intl.NumberFormat()` in English: digits grouped by thousands.
+/// `Intl.NumberFormat()`: digits grouped by thousands.
 pub(super) fn count(value: u64) -> String {
-    let digits = value.to_string();
-    let mut out = String::new();
-    for (index, ch) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
+    crate::i18n::number(value)
 }
 
 pub(super) fn bytes(value: f64) -> String {
@@ -231,13 +225,13 @@ pub(super) fn cpu_time(seconds: f64) -> String {
     let format = |value: f64| fixed_trimmed(value, if value >= 10. { 1 } else { 2 });
     let short = format(seconds);
     if short.parse::<f64>().unwrap_or(0.) < 60. {
-        return format!("{short}s");
+        return t_ctx_with("{value}s", "CPU time in seconds", &[("value", &short)]);
     }
     let minutes = format(seconds / 60.);
     if minutes.parse::<f64>().unwrap_or(0.) < 60. {
-        return format!("{minutes}m");
+        return t_ctx_with("{value}m", "CPU time in minutes", &[("value", &minutes)]);
     }
-    format!("{}h", fixed_trimmed(seconds / 3_600., 2))
+    t_ctx_with("{value}h", "CPU time in hours", &[("value", &fixed_trimmed(seconds / 3_600., 2))])
 }
 
 /// `formatProcessName`: the command's first token, without quotes or folders.
@@ -277,20 +271,27 @@ pub(super) fn elapsed(iso: &str) -> Option<(String, bool)> {
         .max(0);
     let minutes = seconds / 60;
     Some(match minutes {
-        0 => ("just now".to_owned(), false),
-        1..60 => (format!("{minutes}m"), true),
-        60..1440 => (format!("{}h", minutes / 60), true),
-        _ => (format!("{}d", minutes / 1440), true),
+        0 => (t("just now"), false),
+        1..60 => (t_ctx_with("{count}m", "minutes, abbreviated", &[("count", &crate::i18n::number(minutes))]), true),
+        60..1440 => (t_ctx_with("{count}h", "hours, abbreviated", &[("count", &crate::i18n::number(minutes / 60))]), true),
+        _ => (t_ctx_with("{count}d", "days, abbreviated", &[("count", &crate::i18n::number(minutes / 1440))]), true),
     })
 }
 
-/// `RelativeTimeNoWrap`: "5m ago" with the spaces kept together.
+/// `RelativeTimeNoWrap`: `relativeElapsedLabel` ("5m ago") with the spaces kept together.
 fn relative_label(iso: &str) -> String {
-    match elapsed(iso) {
-        Some((value, true)) => format!("{value}\u{a0}ago"),
-        Some((value, false)) => value.replace(' ', "\u{a0}"),
-        None => String::new(),
+    let Ok(at) = chrono::DateTime::parse_from_rfc3339(iso) else {
+        return String::new();
+    };
+    let minutes = (chrono::Utc::now() - at.with_timezone(&chrono::Utc)).num_minutes().max(0);
+    let count = |n: i64| crate::i18n::number(n);
+    match minutes {
+        0 => t("just now"),
+        1..60 => t_with("{count}m ago", &[("count", &count(minutes))]),
+        60..1440 => t_with("{count}h ago", &[("count", &count(minutes / 60))]),
+        _ => t_with("{count}d ago", &[("count", &count(minutes / 1440))]),
     }
+    .replace(' ', "\u{a0}")
 }
 
 // --- the parts the sections share ----------------------------------------------------------
@@ -357,7 +358,7 @@ pub(super) fn code_tip(
 /// it reads (no continuous animation), dimmed and inert like the web's disabled button.
 pub(super) fn refresh_button(
     id: impl Into<ElementId>,
-    label: &'static str,
+    label: impl Into<SharedString>,
     pending: bool,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
     cx: &App,
@@ -599,13 +600,13 @@ fn stats(blocks: Vec<Div>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn empty_rows(label: &str, cx: &App) -> AnyElement {
+fn empty_rows(label: impl Into<SharedString>, cx: &App) -> AnyElement {
     div()
         .px_5()
         .py_4()
         .tw_xs()
         .text_color(cx.theme().muted_foreground)
-        .child(label.to_owned())
+        .child(label.into())
         .into_any_element()
 }
 
@@ -618,23 +619,24 @@ fn last_checked(read_at: Option<&str>, cx: &App) -> AnyElement {
     match read_at.map(elapsed) {
         None => base
             .text_color(muted.opacity(0.5))
-            .child("Checking")
+            .child(t_jsx("Checking"))
             .into_any_element(),
         Some(None) => base
             .text_color(muted.opacity(0.5))
-            .child("Checked unavailable")
+            .child(t_jsx("Checked unavailable"))
             .into_any_element(),
         Some(Some((value, true))) => h_flex()
             .tw_2xs()
             .flex_none()
             .text_color(muted.opacity(0.6))
-            .child("Checked\u{a0}")
-            .child(div().font_family(mono).child(value))
-            .child("\u{a0}ago")
+            .children(t_parts("Checked <span>{2}</span> ago").into_iter().map(|part| match part {
+                crate::i18n::Rich::Text(text) => div().child(text.replace(' ', "\u{a0}")).into_any_element(),
+                _ => div().font_family(mono.clone()).child(value.clone()).into_any_element(),
+            }))
             .into_any_element(),
         Some(Some((value, false))) => base
             .text_color(muted.opacity(0.6))
-            .child(format!("Checked {value}"))
+            .child(t_with("Checked {time}", &[("time", &value)]))
             .into_any_element(),
     }
 }
@@ -670,7 +672,7 @@ enum Face {
 
 /// A column of a `table-auto` table: its header, cell texts, face, and whether it wraps.
 struct AutoCol {
-    header: &'static str,
+    header: String,
     cells: Vec<String>,
     face: Face,
     nowrap: bool,
@@ -781,7 +783,7 @@ pub(super) fn table(
     header_py: f32,
     nowrap: bool,
     columns: &[Col],
-    headers: &[&str],
+    headers: &[String],
     rows: Vec<Vec<AnyElement>>,
     empty: Option<AnyElement>,
     row_py: f32,
@@ -906,7 +908,7 @@ pub(super) fn signal_actions(
                     enabled,
                     cx,
                 )
-                .tooltip(tip(format!("Send {signal}")))
+                .tooltip(tip(t_with("Send {signal}", &[("signal", signal)])))
                 .when(enabled, |d| {
                     d.on_click(move |_, window, cx| on_signal(signal, window, cx))
                 })
@@ -920,7 +922,7 @@ fn expandable(
     key: String,
     body: &str,
     clamp: usize,
-    expand_label: &'static str,
+    expand_label: String,
     expanded: bool,
     cx: &mut Context<SettingsView>,
 ) -> AnyElement {
@@ -941,7 +943,7 @@ fn expandable(
                 h_flex().mt_1().child(
                     inline_button(
                         SharedString::from(format!("expand-{key}")),
-                        if expanded { "Show less" } else { expand_label },
+                        if expanded { t("Show less") } else { expand_label },
                         false,
                         true,
                         cx,
@@ -1079,8 +1081,9 @@ impl SettingsView {
         let state = &mut self.panes.diagnostics;
         state.logs_error = None;
         let Some(editor) = crate::ui::details::preferred_editor(last.as_deref(), &available) else {
-            state.logs_error = Some(format!(
-                "No available editor can open {path} in environment {environment}."
+            state.logs_error = Some(t_with(
+                "No available editor can open {targetPath} in environment {environmentId}.",
+                &[("targetPath", &path), ("environmentId", &environment)],
             ));
             cx.notify();
             return;
@@ -1094,7 +1097,7 @@ impl SettingsView {
             let result = reply
                 .recv()
                 .await
-                .unwrap_or_else(|_| Err("Unable to open logs folder.".into()));
+                .unwrap_or_else(|_| Err(t("Unable to open logs folder.")));
             let _ = this.update(cx, |this, cx| {
                 this.panes.diagnostics.opening_logs = false;
                 if let Err(error) = result {
@@ -1149,8 +1152,11 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         self.panes.dialog = Some(super::panes::PaneDialog::Confirm(dialog::Confirm {
-            title: format!("Send SIGKILL to process {pid}? This cannot be handled by the process.")
-                .into(),
+            title: t_with(
+                "Send SIGKILL to process {pid}? This cannot be handled by the process.",
+                &[("pid", &pid.to_string())],
+            )
+            .into(),
             description: None,
             destructive: true,
             on_confirm,
@@ -1180,14 +1186,14 @@ impl SettingsView {
             let result = reply
                 .recv()
                 .await
-                .unwrap_or_else(|_| Err("Not connected".into()));
+                .unwrap_or_else(|_| Err(t("Not connected")));
             let _ = this.update(cx, |this, cx| {
                 this.panes.diagnostics.signaling = None;
-                let failed = format!("Failed to send {signal}.");
+                let failed = t_with("Failed to send {signal}.", &[("signal", signal)]);
                 match result {
                     Err(error) => {
                         this.stores.show_toast(
-                        Toast::error(format!("Could not send {signal}")).error_description(
+                        Toast::error(t_with("Could not send {signal}", &[("signal", signal)])).error_description(
                             if error.is_empty() { failed } else { error },
                         ),
                         cx,
@@ -1203,14 +1209,14 @@ impl SettingsView {
                             .is_some_and(|m| m.contains("not a live descendant"))
                         {
                             this.stores.show_toast(
-                                Toast::info("Process already exited").description(
+                                Toast::info(t("Process already exited")).description(t(
                                     "The process is not a child of the T3 Server. It might already have exited.",
-                                ),
+                                )),
                                 cx,
                             );
                         } else {
                             this.stores.show_toast(
-                                Toast::error(format!("Could not send {signal}"))
+                                Toast::error(t_with("Could not send {signal}", &[("signal", signal)]))
                                     .description(message.unwrap_or(failed)),
                                 cx,
                             );
@@ -1268,7 +1274,7 @@ impl SettingsView {
                     Lucide::Copy,
                     cx,
                 )
-                .tooltip(tip(if copied { "Copied" } else { "Copy full trace ID" }))
+                .tooltip(tip(if copied { t("Copied") } else { t("Copy full trace ID") }))
                 .on_click(cx.listener(move |this, _, _, cx| this.copy_trace_id(id.clone(), cx))),
             )
             .into_any_element()
@@ -1287,12 +1293,10 @@ impl SettingsView {
             (f32::from(viewport.width) - 80. - 240. - 12.).min(1152.) - 48. - 2.;
         let session = &self.panes.access.session;
         let access_note = match session {
-            None => Some("Checking diagnostics access…".to_owned()),
-            Some(Err(_)) => Some(
-                "Could not check this connection's access to diagnostics and usage.".to_owned(),
-            ),
+            None => Some(t("Checking diagnostics access…")),
+            Some(Err(_)) => Some(t("Could not check this connection's access to diagnostics and usage.")),
             Some(Ok(_)) if !self.can_scope("diagnostics:read") => {
-                Some("This connection does not have access to diagnostics and usage.".to_owned())
+                Some(t("This connection does not have access to diagnostics and usage."))
             }
             Some(Ok(_)) => None,
         };
@@ -1323,7 +1327,7 @@ impl SettingsView {
             vec![
                 stat(
                     "children",
-                    "Child Processes",
+                    &t("Child Processes"),
                     dots(data.map(|d| count(int(d, "processCount")))),
                     None,
                     None,
@@ -1331,23 +1335,23 @@ impl SettingsView {
                 ),
                 stat(
                     "cpu",
-                    "CPU",
+                    &t("CPU"),
                     dots(data.map(|d| format!("{:.1}%", num(d, "totalCpuPercent")))),
-                    Some("Total CPU across live child processes of the current server process. The desktop shell and other parent processes are not included.".into()),
+                    Some(t("Total CPU across live child processes of the current server process. The desktop shell and other parent processes are not included.")),
                     None,
                     cx,
                 ),
                 stat(
                     "memory",
-                    "Memory",
+                    &t("Memory"),
                     dots(data.map(|d| bytes(num(d, "totalRssBytes")))),
-                    Some("Total resident memory across live child processes of the current server process. The desktop shell and other parent processes are not included.".into()),
+                    Some(t("Total resident memory across live child processes of the current server process. The desktop shell and other parent processes are not included.")),
                     None,
                     cx,
                 ),
                 stat(
                     "server-pid",
-                    "Server PID",
+                    &t("Server PID"),
                     dots(data.map(|d| int(d, "serverPid").to_string())),
                     None,
                     None,
@@ -1428,16 +1432,16 @@ impl SettingsView {
                     )
                     .into_any_element();
                 let kind = if int(process, "depth") > 0 {
-                    "Subprocess"
+                    t("Subprocess")
                 } else if ["codex", "claude", "opencode", "cursor"].iter().any(|agent| {
                     command
                         .to_lowercase()
                         .split(|c: char| !c.is_alphanumeric() && c != '_')
                         .any(|word| word == *agent)
                 }) {
-                    "Agent"
+                    t_ctx("Agent", "process type")
                 } else {
-                    "Process"
+                    t_ctx("Process", "process type")
                 };
                 let signal_view = view.clone();
                 vec![
@@ -1478,9 +1482,9 @@ impl SettingsView {
                 .tw_xs()
                 .text_color(theme.muted_foreground)
                 .child(if initial {
-                    "Loading live processes..."
+                    t("Loading live processes...")
                 } else {
-                    "No live descendant processes found."
+                    t("No live descendant processes found.")
                 })
                 .into_any_element()
         });
@@ -1500,7 +1504,7 @@ impl SettingsView {
                 col(0.11, false, 12., 12.),
                 col(0.06, true, 8., 16.),
             ],
-            &["Name", "CPU", "Memory", "Command", "PID", "Type", "Kill"],
+            &[t_jsx("Name"), t_jsx("CPU"), t_jsx("Memory"), t_jsx("Command"), t_jsx("PID"), t_jsx("Type"), t_jsx("Kill")],
             rows,
             empty,
             8.,
@@ -1515,14 +1519,14 @@ impl SettingsView {
             .child(last_checked(read_at, cx))
             .child(refresh_button(
                 "refresh-processes",
-                "Refresh process diagnostics",
+                t("Refresh process diagnostics"),
                 state.processes.pending,
                 move |_, cx| {
                     let _ = view.update(cx, |this, cx| this.fetch_diagnostics(Which::Processes, cx));
                 },
                 cx,
             ));
-        kit::section("Live Processes")
+        kit::section(t("Live Processes"))
             .header_action(header)
             .child(grid)
             .children(errors(alerts, cx))
@@ -1540,25 +1544,25 @@ impl SettingsView {
             vec![
                 stat(
                     "cpu-time",
-                    "CPU Time",
+                    &t("CPU Time"),
                     dots(data.map(|d| cpu_time(num(d, "totalCpuSecondsApprox")))),
-                    Some("Approximate active CPU time for the T3 server root process and its descendants during the selected window. It grows only while sampled processes use CPU and older samples leave as the window moves.".into()),
+                    Some(t("Approximate active CPU time for the T3 server root process and its descendants during the selected window. It grows only while sampled processes use CPU and older samples leave as the window moves.")),
                     None,
                     cx,
                 ),
                 stat(
                     "samples",
-                    "Samples",
+                    &t("Samples"),
                     dots(data.map(|d| count(int(d, "retainedSampleCount")))),
-                    Some("In-memory process samples retained by the server. The server samples only while diagnostics is open, and this resets when the server restarts.".into()),
+                    Some(t("In-memory process samples retained by the server. The server samples only while diagnostics is open, and this resets when the server restarts.")),
                     None,
                     cx,
                 ),
                 stat(
                     "interval",
-                    "Interval",
+                    &t("Interval"),
                     dots(data.map(|d| match int(d, "sampleIntervalMs") {
-                        0 => "On demand".to_owned(),
+                        0 => t("On demand"),
                         ms => duration(ms as f64),
                     })),
                     None,
@@ -1567,7 +1571,7 @@ impl SettingsView {
                 ),
                 stat(
                     "processes",
-                    "Processes",
+                    &t("Processes"),
                     dots(data.map(|d| count(list(Some(d), "topProcesses").len() as u64))),
                     None,
                     None,
@@ -1653,9 +1657,9 @@ impl SettingsView {
                 .tw_xs()
                 .text_color(theme.muted_foreground)
                 .child(if state.history.initial() || data.is_none() {
-                    "Collecting process resource samples..."
+                    t("Collecting process resource samples...")
                 } else {
-                    "No process resource samples found for this window."
+                    t("No process resource samples found for this window.")
                 })
                 .into_any_element()
         });
@@ -1676,9 +1680,7 @@ impl SettingsView {
                 col(0.16, false, 12., 12.),
                 col(0.10, true, 12., 20.),
             ],
-            &[
-                "Process", "CPU Time", "Current", "Average", "Peak", "Max Mem", "Command", "PID",
-            ],
+            &[t_jsx("Process"), t_jsx("CPU Time"), t_jsx("Current"), t_jsx("Average"), t_jsx("Peak"), t_jsx("Max Mem"), t_jsx("Command"), t_jsx("PID")],
             rows,
             empty,
             8.,
@@ -1703,7 +1705,7 @@ impl SettingsView {
             .child(last_checked(read_at, cx))
             .child(refresh_button(
                 "refresh-history",
-                "Refresh resource history",
+                t("Refresh resource history"),
                 state.history.pending,
                 move |_, cx| {
                     let _ =
@@ -1711,7 +1713,7 @@ impl SettingsView {
                 },
                 cx,
             ));
-        kit::section("Resource History")
+        kit::section(t("Resource History"))
             .header_action(header)
             .child(grid)
             .children(errors(alerts, cx))
@@ -1735,7 +1737,7 @@ impl SettingsView {
             vec![
                 stat(
                     "spans",
-                    "Spans",
+                    &t("Spans"),
                     dots(data.map(|d| count(int(d, "recordCount")))),
                     None,
                     None,
@@ -1743,7 +1745,7 @@ impl SettingsView {
                 ),
                 stat(
                     "failures",
-                    "Failures",
+                    &t("Failures"),
                     dots(failures.map(count)),
                     None,
                     failures.filter(|n| *n > 0).map(|_| theme.danger),
@@ -1751,21 +1753,21 @@ impl SettingsView {
                 ),
                 stat(
                     "slow-spans",
-                    "Slow Spans",
+                    &t("Slow Spans"),
                     dots(slow.map(count)),
                     Some(match data {
-                        Some(d) => format!(
-                            "Spans with a duration of {} or longer.",
-                            duration(num(d, "slowSpanThresholdMs"))
+                        Some(d) => t_with(
+                            "Spans with a duration of {duration} or longer.",
+                            &[("duration", &duration(num(d, "slowSpanThresholdMs")))],
                         ),
-                        None => "Spans at or above the configured slow-span threshold.".into(),
+                        None => t("Spans at or above the configured slow-span threshold."),
                     }),
                     slow.filter(|n| *n > 0).map(|_| extra.warning_foreground),
                     cx,
                 ),
                 stat(
                     "parse-errors",
-                    "Parse Errors",
+                    &t("Parse Errors"),
                     dots(parse_errors.map(count)),
                     None,
                     parse_errors
@@ -1785,8 +1787,9 @@ impl SettingsView {
             let message = text(error, "message");
             alerts.push(if partial {
                 (
-                    format!(
-                        "Some trace files could not be read, so diagnostics may be incomplete. {message}"
+                    t_with(
+                        "Some trace files could not be read, so diagnostics may be incomplete. {message}",
+                        &[("message", message)],
                     ),
                     extra.warning_foreground,
                 )
@@ -1810,7 +1813,7 @@ impl SettingsView {
         let read_at = data.and_then(|d| d.get("readAt")).and_then(Value::as_str);
         let (open_view, refresh_view) = (cx.entity().downgrade(), cx.entity().downgrade());
         let folder = kit::ghost_icon_button("open-logs-folder", Lucide::FolderOpen, 24., 14., cx)
-            .tooltip(tip("Open logs folder"))
+            .tooltip(tip(t_jsx("Open logs folder")))
             .map(|d| {
                 if can_open {
                     d.on_click(move |_, _, cx| {
@@ -1826,7 +1829,7 @@ impl SettingsView {
             .child(folder)
             .child(refresh_button(
                 "refresh-trace",
-                "Refresh trace diagnostics",
+                t("Refresh trace diagnostics"),
                 state.trace.pending,
                 move |_, cx| {
                     let _ =
@@ -1835,7 +1838,7 @@ impl SettingsView {
                 cx,
             ));
         let mut sections = vec![
-            kit::section("Trace Diagnostics")
+            kit::section(t("Trace Diagnostics"))
                 .header_action(header)
                 .child(grid)
                 .children(errors(alerts, cx))
@@ -1853,7 +1856,7 @@ impl SettingsView {
                 .into_any_element()
         };
         let when = |iso: &str, cx: &App| mono(relative_label(iso), Some(muted), cx);
-        let section = |title: &'static str, body: AnyElement| {
+        let section = |title: String, body: AnyElement| {
             kit::section(title).child(body).into_any_element()
         };
 
@@ -1862,9 +1865,9 @@ impl SettingsView {
         let body = if latest.is_empty() {
             empty_rows(
                 if initial {
-                    "Loading failures..."
+                    t("Loading failures...")
                 } else {
-                    "No failed spans found."
+                    t("No failed spans found.")
                 },
                 cx,
             )
@@ -1877,7 +1880,7 @@ impl SettingsView {
                         span_name(text(failure, "name")),
                         div()
                             .text_color(muted)
-                            .child(expandable(key.clone(), text(failure, "cause"), 3, "Show full error", state.expanded.contains(&key), cx))
+                            .child(expandable(key.clone(), text(failure, "cause"), 3, t("Show full error"), state.expanded.contains(&key), cx))
                             .into_any_element(),
                         mono(duration(num(failure, "durationMs")), None, cx),
                         when(text(failure, "endedAt"), cx),
@@ -1890,7 +1893,7 @@ impl SettingsView {
                 640.,
                 &[
                     AutoCol {
-                        header: "Span",
+                        header: t("Span"),
                         cells: latest.iter().map(|f| text(f, "name").to_owned()).collect(),
                         face: Face::Medium,
                         nowrap: false,
@@ -1898,7 +1901,7 @@ impl SettingsView {
                         pr: 16.,
                     },
                     AutoCol {
-                        header: "Cause",
+                        header: t("Cause"),
                         cells: latest.iter().map(|f| text(f, "cause").to_owned()).collect(),
                         face: Face::Sans,
                         nowrap: false,
@@ -1906,7 +1909,7 @@ impl SettingsView {
                         pr: 16.,
                     },
                     AutoCol {
-                        header: "Duration",
+                        header: t("Duration"),
                         cells: latest.iter().map(|f| duration(num(f, "durationMs"))).collect(),
                         face: Face::Mono,
                         nowrap: false,
@@ -1914,7 +1917,7 @@ impl SettingsView {
                         pr: 16.,
                     },
                     AutoCol {
-                        header: "Ended",
+                        header: t("Ended"),
                         cells: latest.iter().map(|f| relative_label(text(f, "endedAt"))).collect(),
                         face: Face::Mono,
                         nowrap: true,
@@ -1932,7 +1935,7 @@ impl SettingsView {
                 10.,
                 true,
                 &columns,
-                &["Span", "Cause", "Duration", "Ended"],
+                &[t("Span"), t("Cause"), t("Duration"), t("Ended")],
                 rows,
                 None,
                 12.,
@@ -1941,16 +1944,16 @@ impl SettingsView {
                 cx,
             )
         };
-        sections.push(section("Latest Failures", body));
+        sections.push(section(t("Latest Failures"), body));
 
         // Most Common Failures.
         let common = list(data, "commonFailures").to_vec();
         let body = if common.is_empty() {
             empty_rows(
                 if initial {
-                    "Loading failure groups..."
+                    t("Loading failure groups...")
                 } else {
-                    "No repeated failures found."
+                    t("No repeated failures found.")
                 },
                 cx,
             )
@@ -1964,7 +1967,7 @@ impl SettingsView {
                         mono(count(int(failure, "count")), None, cx),
                         div()
                             .text_color(muted)
-                            .child(expandable(key.clone(), text(failure, "cause"), 3, "Show full error", state.expanded.contains(&key), cx))
+                            .child(expandable(key.clone(), text(failure, "cause"), 3, t("Show full error"), state.expanded.contains(&key), cx))
                             .into_any_element(),
                         when(text(failure, "lastSeenAt"), cx),
                     ]
@@ -1976,7 +1979,7 @@ impl SettingsView {
                 760.,
                 &[
                     AutoCol {
-                        header: "Span",
+                        header: t("Span"),
                         cells: common.iter().map(|f| text(f, "name").to_owned()).collect(),
                         face: Face::Medium,
                         nowrap: false,
@@ -1984,7 +1987,7 @@ impl SettingsView {
                         pr: 16.,
                     },
                     AutoCol {
-                        header: "Count",
+                        header: t("Count"),
                         cells: common.iter().map(|f| count(int(f, "count"))).collect(),
                         face: Face::Mono,
                         nowrap: false,
@@ -1992,7 +1995,7 @@ impl SettingsView {
                         pr: 16.,
                     },
                     AutoCol {
-                        header: "Cause",
+                        header: t("Cause"),
                         cells: common.iter().map(|f| text(f, "cause").to_owned()).collect(),
                         face: Face::Sans,
                         nowrap: false,
@@ -2000,7 +2003,7 @@ impl SettingsView {
                         pr: 16.,
                     },
                     AutoCol {
-                        header: "Last Seen",
+                        header: t("Last Seen"),
                         cells: common.iter().map(|f| relative_label(text(f, "lastSeenAt"))).collect(),
                         face: Face::Mono,
                         nowrap: true,
@@ -2018,7 +2021,7 @@ impl SettingsView {
                 10.,
                 true,
                 &columns,
-                &["Span", "Count", "Cause", "Last Seen"],
+                &[t("Span"), t("Count"), t("Cause"), t("Last Seen")],
                 rows,
                 None,
                 12.,
@@ -2027,16 +2030,16 @@ impl SettingsView {
                 cx,
             )
         };
-        sections.push(section("Most Common Failures", body));
+        sections.push(section(t("Most Common Failures"), body));
 
         // Slowest Spans.
         let slowest = list(data, "slowestSpans").to_vec();
         let body = if slowest.is_empty() {
             empty_rows(
                 if initial {
-                    "Loading slow spans..."
+                    t("Loading slow spans...")
                 } else {
-                    "No spans found."
+                    t("No spans found.")
                 },
                 cx,
             )
@@ -2070,7 +2073,7 @@ impl SettingsView {
                     col(0.12, false, 16., 16.),
                     col(0.30, false, 16., 20.),
                 ],
-                &["Span", "Duration", "Ended", "Trace"],
+                &[t("Span"), t("Duration"), t("Ended"), t("Trace")],
                 rows,
                 None,
                 12.,
@@ -2079,16 +2082,16 @@ impl SettingsView {
                 cx,
             )
         };
-        sections.push(section("Slowest Spans", body));
+        sections.push(section(t("Slowest Spans"), body));
 
         // Span Logs.
         let logs = list(data, "latestWarningAndErrorLogs").to_vec();
         let body = if logs.is_empty() {
             empty_rows(
                 if initial {
-                    "Loading recent logs..."
+                    t("Loading recent logs...")
                 } else {
-                    "No warnings or errors found."
+                    t("No warnings or errors found.")
                 },
                 cx,
             )
@@ -2130,7 +2133,7 @@ impl SettingsView {
                                 key.clone(),
                                 text(event, "message"),
                                 2,
-                                "Show full message",
+                                t("Show full message"),
                                 state.expanded.contains(&key),
                                 cx,
                             ))
@@ -2157,7 +2160,7 @@ impl SettingsView {
                     col(0.26, false, 16., 16.),
                     col(0.30, false, 16., 20.),
                 ],
-                &["Time", "Level", "Span", "Message", "Trace"],
+                &[t_jsx("Time"), t_jsx("Level"), t_jsx("Span"), t_jsx("Message"), t_jsx("Trace")],
                 rows,
                 None,
                 12.,
@@ -2166,16 +2169,16 @@ impl SettingsView {
                 cx,
             )
         };
-        sections.push(section("Span Logs", body));
+        sections.push(section(t("Span Logs"), body));
 
         // Top Span Names.
         let top = list(data, "topSpansByCount").to_vec();
         let body = if top.is_empty() {
             empty_rows(
                 if initial {
-                    "Loading span names..."
+                    t("Loading span names...")
                 } else {
-                    "No spans found."
+                    t("No spans found.")
                 },
                 cx,
             )
@@ -2206,7 +2209,7 @@ impl SettingsView {
                     col(0.13, false, 16., 16.),
                     col(0.13, false, 16., 20.),
                 ],
-                &["Span", "Count", "Failures", "Average", "Max"],
+                &[t("Span"), t("Count"), t("Failures"), t("Average"), t("Max")],
                 rows,
                 None,
                 12.,
@@ -2215,7 +2218,7 @@ impl SettingsView {
                 cx,
             )
         };
-        sections.push(section("Top Span Names", body));
+        sections.push(section(t("Top Span Names"), body));
         sections
     }
 }
@@ -2277,7 +2280,10 @@ fn history_chart(buckets: &[Value], cx: &App) -> AnyElement {
                         .min_w(px(4.))
                         .flex_1()
                         .relative()
-                        .tooltip(tip(format!("Avg {avg:.1}%, peak {top:.1}%")))
+                        .tooltip(tip(t_with(
+                            "Avg {average}%, peak {peak}%",
+                            &[("average", &format!("{avg:.1}")), ("peak", &format!("{top:.1}"))],
+                        )))
                         .child(
                             div()
                                 .absolute()

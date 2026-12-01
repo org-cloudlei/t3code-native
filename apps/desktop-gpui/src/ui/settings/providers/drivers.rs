@@ -2,6 +2,8 @@
 //! provider package's `client.ts` and `settings.ts`): labels, the settings form each driver's
 //! schema derives (`deriveProviderSettingsFields`), and the status helpers of `providerStatus.ts`.
 
+use crate::i18n::t_jsx;
+use crate::i18n::{t, t_ctx, t_with};
 use crate::model::str_field;
 use serde_json::{Value, json};
 
@@ -98,11 +100,16 @@ fn auto_compact_window(value: &str) -> bool {
 const ANTIGRAVITY_GCP: Option<(&str, &[&str])> =
     Some(("authMethod", &["oauth-business", "agent-platform"]));
 
-pub const IDLE_COMPACTION_MODES: &[(&str, &str)] = &[
-    ("onReturn", "When you return"),
-    ("beforeCacheExpires", "Before the cache expires (beta)"),
-    ("off", "Never"),
-];
+pub const IDLE_COMPACTION_MODES: [&str; 3] = ["onReturn", "beforeCacheExpires", "off"];
+
+/// `IDLE_COMPACTION_MODE_LABELS`.
+pub fn idle_compaction_label(mode: &str) -> String {
+    match mode {
+        "onReturn" => t("When you return"),
+        "beforeCacheExpires" => t("Before the cache expires (beta)"),
+        _ => t_ctx("Never", "idle thread compaction mode"),
+    }
+}
 
 pub const ANTIGRAVITY_AUTH_METHODS: &[(&str, &str)] = &[
     ("oauth-personal", "Google account"),
@@ -110,6 +117,79 @@ pub const ANTIGRAVITY_AUTH_METHODS: &[(&str, &str)] = &[
     ("gemini-api-key", "Gemini API key"),
     ("agent-platform", "Agent Platform (Vertex AI)"),
 ];
+
+/// `PACKAGE_FIELD_TEXT`: the field text the provider packages author in English that the web
+/// translates. Any other text shows as authored.
+pub fn field_text(text: &str) -> String {
+    const PLAIN: &[&str] = &[
+        "Binary path",
+        "CODEX_HOME path",
+        "Shadow home path",
+        "Launch arguments",
+        "CLAUDE_CONFIG_DIR path",
+        "Auto-compact after",
+        "Compact idle threads",
+        "Sign-in method",
+        "API key",
+        "GCP project",
+        "GCP location",
+        "ACP source",
+        "Registry agent ID",
+        "Executable override",
+        "Authentication method",
+        "Server URL",
+        "Server password",
+        "Access token",
+        "Atlassian account email",
+        "API token",
+        "Path to the Codex binary used by this instance.",
+        "Custom Codex home and config directory.",
+        "Account-specific Codex home. Keeps auth.json separate while sharing state from CODEX_HOME.",
+        "Additional CLI arguments passed to codex app-server on session start.",
+        "Path to the Claude binary used by this instance.",
+        "Custom Claude home and config directory. Keeps .claude.json and .claude separate.",
+        "Additional CLI arguments passed on session start.",
+        "Compact after 100,000 to 1,000,000 tokens. Leave empty to use Claude's default.",
+        "When to compact an idle thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. Overrides the default in Providers > Advanced.",
+        "Google account and Gemini Enterprise use your existing plan. Gemini API key and Agent Platform charge per use to your key or Google Cloud project.",
+        "Gemini or Vertex AI express key. Stored separately on the host.",
+        "Required for Gemini Enterprise. Agent Platform uses it when no API key is set.",
+        "Region for Gemini Enterprise or Agent Platform.",
+        "Custom ACP executable. Leave empty to select automatically.",
+        "Agent identifier from the official ACP Registry, for example 'devin'.",
+        "Executable on this environment. For registry agents, this overrides the distribution executable while keeping its arguments and environment.",
+        "Optional ACP authentication method ID. By default, the first agent-managed method is selected.",
+        "Path to the fx binary. All fx instances on this machine share its fx login.",
+        "Path to the Grok CLI binary.",
+        "Path to the Kiro CLI binary.",
+        "Path to the Muse Code binary on this environment. Sign in with muse login on that host.",
+        "Path to the OpenCode binary.",
+        "Leave blank to let T3 Code spawn the server when needed.",
+        "Stored separately on the host.",
+        "Path to the Pi coding agent binary.",
+        "Additional CLI arguments passed to pi --mode rpc on session start.",
+        "e.g. --chrome",
+        "e.g. 300000",
+        "Registry default",
+        "When you return",
+        "Before the cache expires (beta)",
+        "Use default",
+        "Google account",
+        "Gemini API key",
+        "Local command",
+        "Executable",
+        "Executable name or path on this environment.",
+        "e.g. dsh",
+    ];
+    match text {
+        "Optional" => t_ctx("Optional", "placeholder of an optional settings field"),
+        "Automatic" => t_ctx("Automatic", "placeholder, chosen automatically when empty"),
+        "Never" => t_ctx("Never", "option, never compact idle threads"),
+        "Token" => t_ctx("Token", "settings field, an access token"),
+        _ if PLAIN.contains(&text) => t(text),
+        _ => text.to_owned(),
+    }
+}
 
 pub static DRIVERS: &[Driver] = &[
     Driver {
@@ -648,7 +728,7 @@ pub fn initials(label: &str) -> String {
 pub fn auth_label(auth: Option<&Value>) -> Option<String> {
     let auth = auth?;
     if str_field(auth, "type") == Some("customEndpoint") {
-        return Some("Custom API endpoint".into());
+        return Some(t("Custom API endpoint"));
     }
     str_field(auth, "label")
         .or(str_field(auth, "type"))
@@ -697,10 +777,8 @@ fn message(provider: &Value) -> Option<String> {
 pub fn summary(provider: Option<&Value>) -> Summary {
     let Some(provider) = provider else {
         return Summary {
-            headline: "Checking provider status".into(),
-            detail: Some(
-                "Waiting for the server to report installation and authentication details.".into(),
-            ),
+            headline: t("Checking provider status"),
+            detail: Some(t("Waiting for the server to report installation and authentication details.")),
         };
     };
     let auth = provider.get("auth");
@@ -709,49 +787,46 @@ pub fn summary(provider: Option<&Value>) -> Summary {
         || str_field(provider, "status") == Some("disabled")
     {
         return Summary {
-            headline: "Disabled".into(),
+            headline: t_ctx("Disabled", "provider status"),
             detail: Some(message(provider).unwrap_or_else(|| {
-                "This provider is installed but disabled for new sessions in T3 Code.".into()
+                t("This provider is installed but disabled for new sessions in T3 Code.")
             })),
         };
     }
     if provider.get("installed").and_then(Value::as_bool) == Some(false) {
         return Summary {
-            headline: "Not found".into(),
-            detail: Some(message(provider).unwrap_or_else(|| "CLI not detected on PATH.".into())),
+            headline: t_ctx("Not found", "provider status, CLI is missing"),
+            detail: Some(message(provider).unwrap_or_else(|| t("CLI not detected on PATH."))),
         };
     }
     if auth_status == Some("unauthenticated") {
         return Summary {
             headline: match auth_label(auth) {
-                Some(label) => format!("Not authenticated · {label}"),
-                None => "Not authenticated".into(),
+                Some(label) => t_with("Not authenticated · {method}", &[("method", &label)]),
+                None => t("Not authenticated"),
             },
             detail: message(provider),
         };
     }
     if antigravity_unchecked(provider) {
         return Summary {
-            headline: "Installed · Sign-in not checked".into(),
+            headline: t("Installed · Sign-in not checked"),
             detail: message(provider),
         };
     }
     match str_field(provider, "status") {
         Some("warning") => {
             return Summary {
-                headline: "Needs attention".into(),
+                headline: t("Needs attention"),
                 detail: Some(message(provider).unwrap_or_else(|| {
-                    "The provider is installed, but the server could not fully verify it.".into()
+                    t("The provider is installed, but the server could not fully verify it.")
                 })),
             };
         }
         Some("error") => {
             return Summary {
-                headline: "Unavailable".into(),
-                detail: Some(
-                    message(provider)
-                        .unwrap_or_else(|| "The provider failed its startup checks.".into()),
-                ),
+                headline: t_ctx("Unavailable", "provider status"),
+                detail: Some(message(provider).unwrap_or_else(|| t("The provider failed its startup checks."))),
             };
         }
         _ => {}
@@ -759,14 +834,14 @@ pub fn summary(provider: Option<&Value>) -> Summary {
     if auth_status == Some("authenticated") {
         return Summary {
             headline: match auth_label(auth) {
-                Some(label) => format!("Authenticated · {label}"),
-                None => "Authenticated".into(),
+                Some(label) => t_with("Authenticated · {method}", &[("method", &label)]),
+                None => t("Authenticated"),
             },
             detail: message(provider),
         };
     }
     Summary {
-        headline: "Available".into(),
+        headline: t_ctx("Available", "provider status"),
         detail: message(provider),
     }
 }
@@ -828,16 +903,15 @@ pub fn version_advisory(provider: &Value, show_compatibility: bool) -> Option<Ad
         let already_latest = advisory.and_then(|a| str_field(a, "status")) == Some("current");
         return Some(Advisory {
             title: match status {
-                "graceful" => "Limited support",
-                "unsupported" => "Unsupported version",
-                _ => "Known broken version",
-            }
-            .into(),
+                "graceful" => t("Limited support"),
+                "unsupported" => t("Unsupported version"),
+                _ => t("Known broken version"),
+            },
             detail: str_field(compatibility, "message")
                 .map(str::to_owned)
                 .unwrap_or_else(|| match recommendation {
-                    Some(version) => format!("Use {version} for full support."),
-                    None => "Update for full support.".into(),
+                    Some(version) => t_with("Use {version} for full support.", &[("version", &version)]),
+                    None => t("Update for full support."),
                 }),
             update_command: if target.is_some() || latest_incompatible || already_latest {
                 None
@@ -858,12 +932,12 @@ pub fn version_advisory(provider: &Value, show_compatibility: bool) -> Option<Ad
     }
     let version = version_label(str_field(advisory, "latestVersion"));
     Some(Advisory {
-        title: "Update available".into(),
+        title: t("Update available"),
         detail: str_field(advisory, "message")
             .map(str::to_owned)
             .unwrap_or_else(|| match version {
-                Some(version) => format!("Update available: install {version}."),
-                None => "Update available: install the latest provider version.".into(),
+                Some(version) => t_with("Update available: install {version}.", &[("version", &version)]),
+                None => t("Update available: install the latest provider version."),
             }),
         update_command: str_field(advisory, "updateCommand").map(str::to_owned),
         strong: false,
@@ -935,18 +1009,16 @@ pub fn reads_usage(driver: &str) -> bool {
 }
 
 /// `UsageAccessReads`.
-pub fn usage_access_reads(driver: &str) -> &'static str {
+pub fn usage_access_reads(driver: &str) -> String {
     match driver {
-        "claudeAgent" => {
-            "Reads its session history, and its sign-in to match limits to your account and ask Anthropic for your reset credits."
-        }
-        "grok" => "Reads its session history, and its sign-in to ask xAI for your credits.",
-        "opencode" => {
-            "Reads its usage database, and its Go key to ask OpenCode for your Go limits."
-        }
-        "antigravity" => "Reads its conversation history.",
-        "cursor" => "Asks Cursor for your account's usage, using the API key you gave T3 Code.",
-        _ => "Reads its session history.",
+        "claudeAgent" => t_jsx(
+            "Reads its session history, and its sign-in to match limits to your account and ask Anthropic for your reset credits.",
+        ),
+        "grok" => t_jsx("Reads its session history, and its sign-in to ask xAI for your credits."),
+        "opencode" => t_jsx("Reads its usage database, and its Go key to ask OpenCode for your Go limits."),
+        "antigravity" => t_jsx("Reads its conversation history."),
+        "cursor" => t_jsx("Asks Cursor for your account's usage, using the API key you gave T3 Code."),
+        _ => t_jsx("Reads its session history."),
     }
 }
 

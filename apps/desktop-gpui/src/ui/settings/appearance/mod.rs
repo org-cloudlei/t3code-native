@@ -7,6 +7,8 @@ pub mod slider;
 use super::kit::{self, choice};
 use super::theme_editor::{self, Session};
 use super::{SettingsView, client_default, set_client};
+use crate::i18n::t_jsx;
+use crate::i18n::{t, t_ctx, t_with};
 use crate::prefs::ThemePreference;
 use crate::theme::custom::{self, CustomTheme};
 use crate::theme::{self, Appearance};
@@ -140,6 +142,11 @@ impl SettingsView {
             (ThemePreference::Light, "Light", [light, None]),
             (ThemePreference::Dark, "Dark", [dark, None]),
         ];
+        let scheme_label = |label: &str| match label {
+            "System" => t("System"),
+            "Light" => t("Light"),
+            _ => t("Dark"),
+        };
         let tiles = schemes
             .into_iter()
             .map(|(value, label, panes)| {
@@ -178,7 +185,7 @@ impl SettingsView {
                             } else {
                                 theme.muted_foreground
                             })
-                            .child(label),
+                            .child(scheme_label(label)),
                     )
                     .on_click(move |_, _, cx| theme::set_mode(value.clone(), cx))
             })
@@ -190,7 +197,7 @@ impl SettingsView {
                 kit::outline_button_xs(
                     "create-theme",
                     Some(Lucide::Paintbrush),
-                    "Create theme",
+                    t_jsx("Create theme"),
                     true,
                     cx,
                 )
@@ -199,7 +206,7 @@ impl SettingsView {
                 }),
             )
             .child(
-                kit::outline_button_xs("add-theme", Some(Lucide::Plus), "Add theme", true, cx)
+                kit::outline_button_xs("add-theme", Some(Lucide::Plus), t_jsx("Add theme"), true, cx)
                     .on_click(|_, window, cx| dialogs::open_import(window, cx)),
             );
         let cards = theme::cards(cx);
@@ -207,7 +214,7 @@ impl SettingsView {
         let mut elements: Vec<AnyElement> = Vec::new();
         for (index, card) in cards.into_iter().filter(|c| !c.custom).enumerate() {
             let seed = card.id.clone();
-            let seed_name = format!("{} copy", card.label);
+            let seed_name = t_with("{label} copy", &[("label", &card.label)]);
             let actions = CardActions {
                 duplicate: Some(Rc::new(move |window, cx| {
                     open_editor(None, seed.clone(), Some(seed_name.clone()), window, cx)
@@ -259,7 +266,7 @@ impl SettingsView {
                     .tw_base()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.foreground)
-                    .child("Color scheme"),
+                    .child(t("Color scheme")),
             )
             .child(h_flex().gap_3().children(tiles))
             .child(
@@ -272,7 +279,7 @@ impl SettingsView {
                             .tw_base()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.foreground)
-                            .child("Themes"),
+                            .child(t("Themes")),
                     )
                     .child(theme_buttons),
             )
@@ -307,7 +314,7 @@ impl SettingsView {
         let removal = shown.clone();
         let actions = CardActions {
             duplicate: Some({
-                let (id, name) = (shown.id().to_owned(), format!("{} copy", shown.label()));
+                let (id, name) = (shown.id().to_owned(), t_with("{label} copy", &[("label", shown.label())]));
                 Rc::new(move |window, cx| {
                     open_editor(None, Some(id.clone()), Some(name.clone()), window, cx)
                 })
@@ -446,7 +453,7 @@ impl SettingsView {
                                 ),
                         )
                     })
-                    .tooltip(tip(format!("{mode_label}: {}", selected.1)))
+                    .tooltip(tip(format!("{}: {}", if mode.is_dark() { t("Dark") } else { t("Light") }, selected.1)))
                     .on_hover(move |hovered, _, cx| {
                         if *hovered {
                             main_open(true, cx)
@@ -520,10 +527,11 @@ impl SettingsView {
                             })
                             .map(|d| if option_active { d.border_2() } else { d.border_1() })
                             .child(super::super::theme_swatch::circle(&preview, mode, 24., false, cx))
-                            .tooltip(tip(format!(
-                                "Use {option_label} for {} mode",
-                                if mode.is_dark() { "dark" } else { "light" }
-                            )))
+                            .tooltip(tip(if mode.is_dark() {
+                                t_with("Use {label} for dark mode", &[("label", &option_label)])
+                            } else {
+                                t_with("Use {label} for light mode", &[("label", &option_label)])
+                            }))
                             .on_click(move |_, _, cx| {
                                 cx.stop_propagation();
                                 option_pick(theme_index, cx)
@@ -574,7 +582,7 @@ impl SettingsView {
             .bg(extra.card.opacity(0.6))
             .cursor_pointer()
             .hover(move |s| s.bg(accent.opacity(0.1)))
-            .tooltip(tip("Use the first variants for light and dark"))
+            .tooltip(tip(t("Use the first variants for light and dark")))
             .child(
                 div()
                     .id(SharedString::from(format!("theme-card-{index}-variants")))
@@ -590,8 +598,8 @@ impl SettingsView {
         let number = |value: &Value, fallback: f32| value.as_f64().map_or(fallback, |v| v as f32);
         let slider_row = |this: &SettingsView,
                           id: &'static str,
-                          title: &'static str,
-                          description: &'static str,
+                          title: String,
+                          description: String,
                           key: &'static str,
                           range: slider::Range,
                           suffix: &'static str,
@@ -623,8 +631,8 @@ impl SettingsView {
         let contrast = slider_row(
             self,
             "setting-appearance-contrast",
-            "Contrast",
-            "Adjust the contrast of colors and borders across the interface.",
+            t("Contrast"),
+            t("Adjust the contrast of colors and borders across the interface."),
             "appearanceContrast",
             slider::Range {
                 min: 50.,
@@ -637,8 +645,8 @@ impl SettingsView {
         let glass = slider_row(
             self,
             "setting-glass-opacity",
-            "Glass opacity",
-            "Higher values make menus, dialogs, and the composer more solid.",
+            t("Glass opacity"),
+            t("Higher values make menus, dialogs, and the composer more solid."),
             "glassOpacity",
             slider::Range {
                 min: 40.,
@@ -648,68 +656,68 @@ impl SettingsView {
             "%",
             cx,
         );
-        let chat_width = self
-            .client_choice(
-                "chat-width",
-                "Chat width",
-                "Set how wide messages and the composer can grow on large screens.",
-                "chatWidth",
-                vec![
-                    choice("comfortable", "Comfortable (default)"),
-                    choice("wide", "Wide"),
-                    choice("full", "Full"),
-                ],
-                cx,
-            )
-            .control_label(match self.client("chatWidth", cx).as_str() {
-                Some("wide") => Some("Wide"),
-                Some("full") => Some("Full"),
-                _ => Some("Comfortable"),
-            });
-        let html_width = self
-            .client_choice(
-                "html-preview-width",
-                "HTML preview width",
-                "Let HTML previews in a chat grow wider than its messages, which stay centered.",
-                "htmlPreviewWidth",
-                vec![
-                    choice("chat", "Match chat (default)"),
-                    choice("wide", "Wide"),
-                    choice("full", "Full"),
-                ],
-                cx,
-            )
-            .control_label(match self.client("htmlPreviewWidth", cx).as_str() {
-                Some("wide") => Some("Wide"),
-                Some("full") => Some("Full"),
-                _ => Some("Match chat"),
-            });
-        let effort = self
-            .client_choice(
-                "effort-display",
-                "Effort display",
-                "Show reasoning effort in the composer as its name, such as High, or as bars.",
-                "effortDisplay",
-                vec![choice("label", "Word (default)"), choice("bars", "Bars")],
-                cx,
-            )
-            .control_label(if self.client("effortDisplay", cx) == json!("bars") {
-                Some("Bars")
+        let chat_width = self.choice_row(
+            "chat-width",
+            t("Chat width"),
+            t("Set how wide messages and the composer can grow on large screens."),
+            "chatWidth",
+            vec![
+                choice("comfortable", t("Comfortable (default)")),
+                choice("wide", t("Wide")),
+                choice("full", t_ctx("Full", "chat width")),
+            ],
+            match self.client("chatWidth", cx).as_str() {
+                Some("wide") => t("Wide"),
+                Some("full") => t_ctx("Full", "chat width"),
+                _ => t("Comfortable"),
+            },
+            cx,
+        );
+        let html_width = self.choice_row(
+            "html-preview-width",
+            t("HTML preview width"),
+            t("Let HTML previews in a chat grow wider than its messages, which stay centered."),
+            "htmlPreviewWidth",
+            vec![
+                choice("chat", t("Match chat (default)")),
+                choice("wide", t("Wide")),
+                choice("full", t_ctx("Full", "chat width")),
+            ],
+            match self.client("htmlPreviewWidth", cx).as_str() {
+                Some("wide") => t("Wide"),
+                Some("full") => t_ctx("Full", "chat width"),
+                _ => t_ctx("Match chat", "HTML preview width"),
+            },
+            cx,
+        );
+        let effort = self.choice_row(
+            "effort-display",
+            t("Effort display"),
+            t("Show reasoning effort in the composer as its name, such as High, or as bars."),
+            "effortDisplay",
+            vec![
+                choice("label", t("Word (default)")),
+                choice("bars", t_ctx("Bars", "show effort as bars")),
+            ],
+            if self.client("effortDisplay", cx) == json!("bars") {
+                t_ctx("Bars", "show effort as bars")
             } else {
-                Some("Word")
-            });
-        let math = self.client_toggle(
+                t_ctx("Word", "show effort as a word")
+            },
+            cx,
+        );
+        let math = self.toggle_row(
             "math-rendering",
-            "Math rendering",
-            "Typeset LaTeX math, such as $x^2$ or \\[x^2\\], in messages and Markdown previews. The composer keeps TeX source editable.",
+            t("Render math"),
+            t("Typeset LaTeX math, such as $x^2$ or \\[x^2\\], in messages and Markdown previews. The composer keeps TeX source editable."),
             "mathRenderingEnabled",
             cx,
         );
         let animation = {
             let value = number(&self.client("panelAnimationDurationMs", cx), 0.);
             let (reset, change) = (self.stores.clone(), self.stores.clone());
-            kit::row("panel-animations", "Panel animations")
-                .desc("Set how fast panels open and close.")
+            kit::row("panel-animations", t("Panel animations"))
+                .desc(t("Set how fast panels open and close."))
                 .reset(value != 0., move |_, cx| {
                     set_client(&reset, "panelAnimationDurationMs", json!(0), cx)
                 })
@@ -746,16 +754,16 @@ impl SettingsView {
         let advanced = vec![
             animation.into_any_element(),
             self.environment_identification_row(cx),
-            self.client_toggle(
+            self.toggle_row(
                 "composer-context",
-                "Composer context",
-                "Keep branch and worktree controls below the composer after a thread starts.",
+                t("Composer context"),
+                t("Keep branch and worktree controls below the composer after a thread starts."),
                 "persistComposerContextStrip",
                 cx,
             )
             .into_any_element(),
         ];
-        kit::section("Interface")
+        kit::section(t("Interface"))
             .child(contrast)
             .child(glass)
             .child(chat_width)
@@ -820,17 +828,17 @@ impl SettingsView {
             };
         let description = if hides {
             if stage.is_some() {
-                "Only built-in themes show artwork, so this theme shows the version pill."
+                t("Only built-in themes show artwork, so this theme shows the version pill.")
             } else {
-                "Only built-in themes show artwork."
+                t("Only built-in themes show artwork.")
             }
         } else if stage.is_some() {
-            "Choose how Dev and Nightly environments are identified."
+            t("Choose how Dev and Nightly environments are identified.")
         } else {
-            "Show Dev or Nightly artwork in the sidebar header."
+            t("Show Dev or Nightly artwork in the sidebar header.")
         };
         let (reset, pick) = (self.stores.clone(), self.stores.clone());
-        kit::row("environment-identification", "Environment identification")
+        kit::row("environment-identification", t("Environment identification"))
             .desc(description)
             .reset(mode_str != "artwork", move |_, cx| {
                 set_client(&reset, "environmentIdentificationMode", json!("artwork"), cx)
@@ -838,15 +846,72 @@ impl SettingsView {
             .select(
                 kit::select(
                     "environment-identification",
-                    options.iter().map(|(v, l)| choice(*v, *l)).collect(),
+                    options.iter().map(|(v, l)| choice(*v, identification_label(l))).collect(),
                     mode_str.clone(),
                     move |value, _, cx| {
                         set_client(&pick, "environmentIdentificationMode", json!(value.as_ref()), cx)
                     },
                 )
-                .label(label),
+                .label(identification_label(label)),
             )
             .into_any_element()
+    }
+
+    /// `client_choice` with translated copy and the trigger's shown label.
+    #[allow(clippy::too_many_arguments)]
+    fn choice_row(
+        &self,
+        id: &'static str,
+        title: String,
+        description: String,
+        key: &'static str,
+        choices: Vec<kit::Choice>,
+        label: String,
+        cx: &App,
+    ) -> kit::Row {
+        let current = self.client(key, cx);
+        let (reset, pick) = (self.stores.clone(), self.stores.clone());
+        kit::row(id, title)
+            .desc(description)
+            .reset(current != client_default(key), move |_, cx| {
+                set_client(&reset, key, client_default(key), cx)
+            })
+            .select(
+                kit::select(id, choices, super::value_key(&current), move |value, _, cx| {
+                    set_client(&pick, key, super::choice_value(&value), cx)
+                })
+                .label(label),
+            )
+    }
+
+    /// `client_toggle` with translated copy.
+    fn toggle_row(&self, id: &'static str, title: String, description: String, key: &'static str, cx: &App) -> kit::Row {
+        let checked = self.client(key, cx) == json!(true);
+        let (reset, toggle) = (self.stores.clone(), self.stores.clone());
+        kit::row(id, title)
+            .desc(description)
+            .reset(self.client(key, cx) != client_default(key), move |_, cx| {
+                set_client(&reset, key, client_default(key), cx)
+            })
+            .control(kit::switch(
+                id,
+                checked,
+                true,
+                move |checked, _, cx| set_client(&toggle, key, json!(checked), cx),
+                cx,
+            ))
+    }
+}
+
+/// `ENVIRONMENT_IDENTIFICATION_LABELS` in the UI language.
+fn identification_label(label: &str) -> String {
+    match label {
+        "Artwork" => t("Artwork"),
+        "Nightly artwork" => t("Nightly artwork"),
+        "Dev artwork" => t("Dev artwork"),
+        "Version pill" => t("Version pill"),
+        "None" => t("None"),
+        _ => label.to_owned(),
     }
 }
 
@@ -958,7 +1023,7 @@ fn preview_frame(open: f32, theme: &gpui_kit::component::Theme) -> Div {
 fn card_footer(index: usize, label: String, actions: CardActions, cx: &App) -> Div {
     let theme = cx.theme().clone();
     let (accent, foreground) = (theme.accent, theme.foreground);
-    let button = |id: &str, icon: Icon, tooltip: &'static str, action: Run, danger: bool| {
+    let button = |id: &str, icon: Icon, tooltip: String, action: Run, danger: bool| {
         div()
             .id(SharedString::from(format!("{id}-theme-{index}")))
             .size(px(24.))
@@ -1002,26 +1067,26 @@ fn card_footer(index: usize, label: String, actions: CardActions, cx: &App) -> D
                 .children(
                     actions
                         .duplicate
-                        .map(|a| button("duplicate", lucide(Lucide::Copy), "Duplicate theme", a, false)),
+                        .map(|a| button("duplicate", lucide(Lucide::Copy), t_jsx("Duplicate theme"), a, false)),
                 )
                 .children(
                     actions
                         .edit
-                        .map(|a| button("edit", lucide(Lucide::PenLine), "Edit theme", a, false)),
+                        .map(|a| button("edit", lucide(Lucide::PenLine), t_jsx("Edit theme"), a, false)),
                 )
                 .children(
                     actions
                         .export
-                        .map(|a| button("export", Icon::empty().path("icons/upload.svg"), "Export theme file", a, false)),
+                        .map(|a| button("export", Icon::empty().path("icons/upload.svg"), t_jsx("Export theme file"), a, false)),
                 )
                 .children(actions.remove.map(|(a, collection)| {
                     button(
                         "remove",
                         Icon::empty().path("icons/trash-2.svg"),
                         if collection {
-                            "Remove themes"
+                            t("Remove themes")
                         } else {
-                            "Remove theme"
+                            t("Remove theme")
                         },
                         a,
                         true,
@@ -1090,9 +1155,9 @@ fn theme_card(
                     )
                 })
                 .tooltip(tip(if dark {
-                    "Use for dark mode only"
+                    t("Use for dark mode only")
                 } else {
-                    "Use for light mode only"
+                    t("Use for light mode only")
                 }))
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
@@ -1102,9 +1167,9 @@ fn theme_card(
         })
         .collect();
     let tooltip = match card.previews.as_slice() {
-        [_, _, ..] => "Use for both light and dark",
-        [(mode, _)] if mode.is_dark() => "Use for dark mode only",
-        _ => "Use for light mode only",
+        [_, _, ..] => t("Use for both light and dark"),
+        [(mode, _)] if mode.is_dark() => t("Use for dark mode only"),
+        _ => t("Use for light mode only"),
     };
     let label = card.label.clone();
     v_flex()

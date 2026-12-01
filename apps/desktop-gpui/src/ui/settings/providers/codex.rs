@@ -8,6 +8,9 @@
 
 use super::InstanceRow;
 use super::auth::{Watch, failure_text, live_provider, live_input, redacted_email, watch};
+use crate::i18n::t_jsx;
+use super::jsx::rich_runs;
+use crate::i18n::{Rich, t, t_ctx, t_parts, t_with};
 use crate::model::str_field;
 use crate::state::Stores;
 use crate::ui::dialog::{self, Variant};
@@ -281,8 +284,8 @@ impl CodexSetup {
                 this.pending = false;
                 match result {
                     Ok(Ok(value)) => then(this, value, cx),
-                    Ok(Err(error)) => this.error = Some(failure_text(&error, "Codex setup failed. Try again.")),
-                    Err(_) => this.error = Some("Codex setup failed. Try again.".into()),
+                    Ok(Err(error)) => this.error = Some(failure_text(&error, &t("Codex setup failed. Try again."))),
+                    Err(_) => this.error = Some(t("Codex setup failed. Try again.")),
                 }
                 cx.notify();
             });
@@ -553,51 +556,61 @@ impl CodexSetup {
                     .and_then(Value::as_u64)
                     .unwrap_or(0);
                 match install.and_then(|i| i.get("totalBytes")).and_then(Value::as_u64) {
-                    None => format!("Downloading {} MB.", megabytes(downloaded)),
-                    Some(total) => format!("Downloading {} of {} MB.", megabytes(downloaded), megabytes(total)),
+                    None => t_with("Downloading {downloaded} MB.", &[("downloaded", &megabytes(downloaded))]),
+                    Some(total) => t_with(
+                        "Downloading {downloaded} of {total} MB.",
+                        &[("downloaded", &megabytes(downloaded)), ("total", &megabytes(total))],
+                    ),
                 }
             }
-            Some("extracting") => "Installing Codex.".into(),
-            Some("verifying") => "Checking Codex.".into(),
+            Some("extracting") => t("Installing Codex."),
+            Some("verifying") => t("Checking Codex."),
             _ if self.installed() => match (version, local) {
-                (Some(v), true) => format!("Using your installed Codex · v{v}."),
-                (Some(v), false) => format!("Managed by T3 Code · v{v}."),
-                (None, true) => "Using your installed Codex.".into(),
-                (None, false) => "Managed by T3 Code.".into(),
+                (Some(v), true) => t_with("Using your installed Codex · v{version}.", &[("version", v)]),
+                (Some(v), false) => t_with("Managed by T3 Code · v{version}.", &[("version", v)]),
+                (None, true) => t("Using your installed Codex."),
+                (None, false) => t("Managed by T3 Code."),
             },
             _ => install
                 .and_then(|i| str_field(i, "message"))
                 .map(str::to_owned)
-                .unwrap_or_else(|| "T3 Code downloads and manages Codex for you.".into()),
+                .unwrap_or_else(|| t("T3 Code downloads and manages Codex for you.")),
         }
     }
 
     fn email_text(&self, email: &str, period: bool, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity().downgrade();
+        let mut link = Some(redacted_email(
+            SharedString::from(format!("{}-codex-email", self.instance_id)),
+            email,
+            self.revealed,
+            move |_, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    this.revealed = !this.revealed;
+                    cx.notify();
+                });
+            },
+            cx,
+        ));
+        let key = if period {
+            "Signed in as <RedactedSensitiveText/>."
+        } else {
+            "Signed in as <RedactedSensitiveText/>"
+        };
         h_flex()
             .min_w_0()
             .flex_wrap()
-            .child("Signed in as\u{a0}")
-            .child(redacted_email(
-                SharedString::from(format!("{}-codex-email", self.instance_id)),
-                email,
-                self.revealed,
-                move |_, cx| {
-                    let _ = view.update(cx, |this, cx| {
-                        this.revealed = !this.revealed;
-                        cx.notify();
-                    });
-                },
-                cx,
-            ))
-            .when(period, |d| d.child("."))
+            .children(t_parts(key).into_iter().map(|part| match part {
+                Rich::Text(text) => div().child(text.replace(' ', "\u{a0}")).into_any_element(),
+                _ => link.take().map_or_else(|| div().into_any_element(), IntoElement::into_any_element),
+            }))
             .into_any_element()
     }
 
     /// `accountDescription`.
     fn account_description(&self, flags: &Flags, cx: &mut Context<Self>) -> AnyElement {
         if flags.finishing {
-            return "Finishing sign-in...".into_any_element();
+            return t("Finishing sign-in...").into_any_element();
         }
         if flags.install_active {
             return self.runtime_description().into_any_element();
@@ -605,14 +618,13 @@ impl CodexSetup {
         if flags.auth_active || matches!(flags.phase.as_str(), "failed" | "cancelled") {
             let requested = self.method_email(&self.requested_method.clone());
             return match requested.filter(|_| flags.phase == "waiting") {
-                Some(email) => format!("Continue as {email} on OpenAI.").into_any_element(),
+                Some(email) => t_with("Continue as {email} on OpenAI.", &[("email", &email)]).into_any_element(),
                 None => self
                     .auth
                     .value
                     .as_ref()
                     .and_then(|a| str_field(a, "message"))
-                    .unwrap_or("Finish signing in in your browser.")
-                    .to_owned()
+                    .map_or_else(|| t("Finish signing in in your browser."), str::to_owned)
                     .into_any_element(),
             };
         }
@@ -620,11 +632,11 @@ impl CodexSetup {
             let email = self.signed_in_email(cx);
             return match email {
                 Some(email) => self.email_text(&email, true, cx),
-                None => "Signed in with ChatGPT.".into_any_element(),
+                None => t("Signed in with ChatGPT.").into_any_element(),
             };
         }
         self.method_email("chatgpt")
-            .unwrap_or_else(|| "Use your ChatGPT subscription.".into())
+            .unwrap_or_else(|| t("Use your ChatGPT subscription."))
             .into_any_element()
     }
 
@@ -639,11 +651,11 @@ impl CodexSetup {
         let url = self.url();
         let enabled = url.is_some() && flags.phase == "waiting";
         let label = if flags.finishing {
-            "Finishing sign-in..."
+            t("Finishing sign-in...")
         } else if flags.phase == "waiting" || self.presentation == Presentation::Onboarding {
-            "Open sign-in page"
+            t("Open sign-in page")
         } else {
-            "Signing in..."
+            t("Signing in...")
         };
         kit::outline_button(SharedString::from(format!("{}-codex-open-page", self.instance_id)), None, label, enabled, cx)
             .when(self.presentation == Presentation::Onboarding, |b| b.min_w(px(176.)).justify_center())
@@ -667,7 +679,7 @@ impl CodexSetup {
             &mut self.inputs,
             "callback",
             true,
-            "Paste the URL from the sign-in tab",
+            &t("Paste the URL from the sign-in tab"),
             Self::submit_callback,
             window,
             cx,
@@ -685,19 +697,19 @@ impl CodexSetup {
                 .tw_xs()
                 .line_height(px(19.5))
                 .text_color(theme.muted_foreground)
-                .child("If sign-in doesn't return to T3 Code, paste the URL from the final localhost page.")
+                .child(t_jsx("If sign-in doesn't return to T3 Code, paste the URL from the final localhost page."))
                 .child(
                     h_flex()
                         .gap_2()
                         .child(div().flex_1().min_w_0().child(crate::ui::settings::panes::wide_input(&input, cx)))
                         .child(
-                            dialog::button_with(SharedString::from(format!("{id}-callback-connect")), None, "Connect", Variant::Outline, enabled, cx)
+                            dialog::button_with(SharedString::from(format!("{id}-callback-connect")), None, t_jsx("Connect"), Variant::Outline, enabled, cx)
                                 .when(enabled, |b| b.on_click(cx.listener(|this, _, window, cx| this.submit_callback(window, cx)))),
                         ),
                 )
                 .child(
                     h_flex().child(
-                        kit::ghost_button(SharedString::from(format!("{id}-try-browser")), None, 14., "Try sign-in in your browser", cx)
+                        kit::ghost_button(SharedString::from(format!("{id}-try-browser")), None, 14., t_jsx("Try sign-in in your browser"), cx)
                             .child(lucide(Lucide::ExternalLink).size(px(14.)))
                             .on_click(move |_, _, cx| cx.open_url(&url)),
                     ),
@@ -707,8 +719,8 @@ impl CodexSetup {
     }
 
     /// `CodexSignInDescription`, as the "Having trouble signing in?" toggle when `toggle`.
-    fn sign_in_description(&self, label: Option<&'static str>, toggle: bool, cx: &mut Context<Self>) -> AnyElement {
-        let label = label.unwrap_or("Complete sign-in in your browser.");
+    fn sign_in_description(&self, label: Option<String>, toggle: bool, cx: &mut Context<Self>) -> AnyElement {
+        let label = label.unwrap_or_else(|| t("Complete sign-in in your browser."));
         if !toggle {
             return div().line_height(px(19.5)).child(label).into_any_element();
         }
@@ -758,7 +770,7 @@ impl CodexSetup {
             .iter()
             .filter_map(|p| Some((str_field(p, "id")?.to_owned(), str_field(p, "name")?.to_owned())))
             .collect();
-        options.push(("chatgpt-change-account".into(), "Use a different account".into()));
+        options.push(("chatgpt-change-account".into(), t_jsx("Use a different account")));
         let radios = options.into_iter().map(|(id, name)| {
             let checked = id == selected;
             let pick = id.clone();
@@ -796,8 +808,8 @@ impl CodexSetup {
         });
         let popup = dialog::popup("chatgpt-account-picker", 512., cx)
             .child(dialog::header(
-                "Reconnect ChatGPT",
-                Some("On OpenAI, sign in with the account you choose here.".into()),
+                t_jsx("Reconnect ChatGPT"),
+                Some(t_jsx("On OpenAI, sign in with the account you choose here.").into()),
                 cx,
             ))
             .child(div().px_6().pb_6().child(v_flex().gap_3().children(radios)))
@@ -808,7 +820,7 @@ impl CodexSetup {
                 dialog::footer(cx)
                     .when(removable, |d| {
                         d.child(
-                            dialog::button_with("chatgpt-remove-connection", None, "Remove connection", Variant::Ghost, !disabled, cx)
+                            dialog::button_with("chatgpt-remove-connection", None, t_jsx("Remove connection"), Variant::Ghost, !disabled, cx)
                                 .when(!disabled, |b| {
                                     b.on_click(cx.listener(move |this, _, _, cx| {
                                         let payload = json!({"instanceId": this.instance_id, "methodId": remove_id});
@@ -818,7 +830,7 @@ impl CodexSetup {
                         )
                     })
                     .child(
-                        chatgpt_button("chatgpt-picker-connect", "Continue with ChatGPT", false, !disabled, cx)
+                        chatgpt_button("chatgpt-picker-connect", t("Continue with ChatGPT"), false, !disabled, cx)
                             .when(!disabled, |b| {
                                 b.on_click(cx.listener(move |this, _, _, cx| {
                                     this.picker_open = false;
@@ -866,7 +878,7 @@ impl CodexSetup {
             if !flags.finishing {
                 let enabled = !self.pending;
                 controls.push(
-                    sm_button(SharedString::from(format!("{id}-codex-cancel")), "Cancel", Variant::Ghost, enabled, cx)
+                    sm_button(SharedString::from(format!("{id}-codex-cancel")), t_jsx("Cancel"), Variant::Ghost, enabled, cx)
                         .when(enabled, |b| {
                             b.on_click(cx.listener(|this, _, window, cx| {
                                 if this.flow_id().is_none() {
@@ -885,7 +897,7 @@ impl CodexSetup {
         } else if flags.install_active {
             let enabled = !self.pending;
             controls.push(
-                sm_button(SharedString::from(format!("{id}-codex-cancel-install")), "Cancel", Variant::Ghost, enabled, cx)
+                sm_button(SharedString::from(format!("{id}-codex-cancel-install")), t_jsx("Cancel"), Variant::Ghost, enabled, cx)
                     .when(enabled, |b| b.on_click(cx.listener(|this, _, _, cx| this.cancel_install(cx))))
                     .into_any_element(),
             );
@@ -893,7 +905,7 @@ impl CodexSetup {
             let enabled = !flags.unavailable && !flags.busy;
             if self.update_available() {
                 controls.push(
-                    kit::outline_button(SharedString::from(format!("{id}-codex-update")), None, "Update Codex", enabled, cx)
+                    kit::outline_button(SharedString::from(format!("{id}-codex-update")), None, t_jsx("Update Codex"), enabled, cx)
                         .when(enabled, |b| {
                             b.on_click(cx.listener(|this, _, _, cx| {
                                 let payload = json!({"instanceId": this.instance_id});
@@ -904,7 +916,7 @@ impl CodexSetup {
                 );
             }
             controls.push(
-                kit::outline_button(SharedString::from(format!("{id}-codex-change")), None, "Change account", enabled, cx)
+                kit::outline_button(SharedString::from(format!("{id}-codex-change")), None, t_jsx("Change account"), enabled, cx)
                     .when(enabled, |b| {
                         b.on_click(cx.listener(|this, _, _, cx| {
                             this.picker_open = true;
@@ -914,7 +926,7 @@ impl CodexSetup {
                     .into_any_element(),
             );
             controls.push(
-                sm_button(SharedString::from(format!("{id}-codex-disconnect")), "Disconnect", Variant::Ghost, enabled, cx)
+                sm_button(SharedString::from(format!("{id}-codex-disconnect")), t_jsx("Disconnect"), Variant::Ghost, enabled, cx)
                     .when(enabled, |b| {
                         b.on_click(cx.listener(|this, _, _, cx| {
                             let payload = json!({"instanceId": this.instance_id});
@@ -926,11 +938,11 @@ impl CodexSetup {
         } else {
             let enabled = !flags.unavailable && !flags.busy && if self.installed() { can_auth } else { can_install };
             let label = if self.pending {
-                "Setting up..."
+                t("Setting up...")
             } else if saved {
-                "Reconnect account"
+                t("Reconnect account")
             } else {
-                "Continue with ChatGPT"
+                t("Continue with ChatGPT")
             };
             controls.push(
                 chatgpt_button(SharedString::from(format!("{id}-codex-connect")), label, true, enabled, cx)
@@ -949,7 +961,7 @@ impl CodexSetup {
             if saved {
                 let enabled = !flags.unavailable && !flags.busy;
                 controls.push(
-                    sm_button(SharedString::from(format!("{id}-codex-other")), "Use a different account", Variant::Ghost, enabled, cx)
+                    sm_button(SharedString::from(format!("{id}-codex-other")), t_jsx("Use a different account"), Variant::Ghost, enabled, cx)
                         .when(enabled, |b| b.on_click(cx.listener(|this, _, _, cx| this.setup("chatgpt-change-account", cx))))
                         .into_any_element(),
                 );
@@ -957,7 +969,7 @@ impl CodexSetup {
             if self.allow_existing_cli {
                 let enabled = !flags.busy;
                 controls.push(
-                    sm_button(SharedString::from(format!("{id}-codex-existing")), "Use existing CLI", Variant::Ghost, enabled, cx)
+                    sm_button(SharedString::from(format!("{id}-codex-existing")), t_jsx("Use existing CLI"), Variant::Ghost, enabled, cx)
                         .when(enabled, |b| b.on_click(cx.listener(|this, _, window, cx| this.change_mode("existing", window, cx))))
                         .into_any_element(),
                 );
@@ -965,7 +977,7 @@ impl CodexSetup {
         }
         let description = self.account_description(&flags, cx);
         let mut rows = vec![
-            kit::row(format!("{id}-chatgpt-account"), "ChatGPT account")
+            kit::row(format!("{id}-chatgpt-account"), t("ChatGPT account"))
                 .desc(description)
                 .control(h_flex().max_w(px(352.)).flex_wrap().justify_end().gap_2().children(controls))
                 .into_any_element(),
@@ -977,7 +989,7 @@ impl CodexSetup {
                     .px_4()
                     .py_1()
                     .child(
-                        sm_button(SharedString::from(format!("{id}-codex-usage")), "Manage usage", Variant::GhostMuted, true, cx)
+                        sm_button(SharedString::from(format!("{id}-codex-usage")), t_jsx("Manage usage"), Variant::GhostMuted, true, cx)
                             .child(lucide(Lucide::ExternalLink).size(px(14.)))
                             .on_click(|_, _, cx| cx.open_url(CHATGPT_USAGE_URL)),
                     )
@@ -993,7 +1005,7 @@ impl CodexSetup {
                 .tw_xs()
                 .line_height(px(19.5))
                 .text_color(theme.muted_foreground)
-                .child(self.sign_in_description(Some("Having trouble signing in?"), true, cx));
+                .child(self.sign_in_description(Some(t("Having trouble signing in?")), true, cx));
             if self.callback_help_open {
                 fallback = fallback.child(div().w_full().border_t_1().border_color(theme.border.opacity(0.5)).pt_3().child(completion));
             }
@@ -1006,8 +1018,7 @@ impl CodexSetup {
                     .value
                     .as_ref()
                     .and_then(|i| str_field(i, "message"))
-                    .unwrap_or("Could not read Codex setup status. Reconnect and try again.")
-                    .to_owned()
+                    .map_or_else(|| t("Could not read Codex setup status. Reconnect and try again."), str::to_owned)
             })
         });
         if let Some(error) = error {
@@ -1039,7 +1050,7 @@ impl CodexSetup {
         } else if flags.authenticated {
             match self.signed_in_email(cx) {
                 Some(email) => self.email_text(&email, true, cx),
-                None => "Connected to ChatGPT.".into_any_element(),
+                None => t("Connected to ChatGPT.").into_any_element(),
             }
         } else if completion.is_some() {
             self.sign_in_description(None, true, cx)
@@ -1052,7 +1063,7 @@ impl CodexSetup {
         } else if flags.auth_active || matches!(flags.phase.as_str(), "failed" | "cancelled") {
             self.account_description(&flags, cx)
         } else {
-            "Code with your ChatGPT subscription.".into_any_element()
+            t("Code with your ChatGPT subscription.").into_any_element()
         };
         let control: AnyElement = if flags.authenticated && !flags.busy {
             ready_badge(cx)
@@ -1061,11 +1072,11 @@ impl CodexSetup {
         } else {
             let enabled = !flags.unavailable && !flags.busy && if self.installed() { can_auth } else { can_install };
             let label = if flags.install_active || self.pending {
-                "Setting up..."
+                t("Setting up...")
             } else if saved {
-                "Reconnect account"
+                t("Reconnect account")
             } else {
-                "Continue with ChatGPT"
+                t("Continue with ChatGPT")
             };
             chatgpt_button(SharedString::from(format!("{id}-welcome-connect")), label, true, enabled, cx)
                 .when(enabled, |b| {
@@ -1083,7 +1094,7 @@ impl CodexSetup {
         let secondary: Option<AnyElement> = if (flags.auth_active && !flags.finishing) || flags.install_active {
             let enabled = !self.pending;
             Some(
-                sm_button(SharedString::from(format!("{id}-welcome-cancel")), "Cancel", Variant::GhostMuted, enabled, cx)
+                sm_button(SharedString::from(format!("{id}-welcome-cancel")), t_jsx("Cancel"), Variant::GhostMuted, enabled, cx)
                     .when(enabled, |b| {
                         b.on_click(cx.listener(|this, _, _, cx| {
                             let auth_active = this.flags(cx).auth_active;
@@ -1100,14 +1111,14 @@ impl CodexSetup {
         } else if !flags.auth_active && !flags.authenticated && saved {
             let enabled = !flags.unavailable && !flags.busy;
             Some(
-                sm_button(SharedString::from(format!("{id}-welcome-other")), "Use a different account", Variant::GhostMuted, enabled, cx)
+                sm_button(SharedString::from(format!("{id}-welcome-other")), t_jsx("Use a different account"), Variant::GhostMuted, enabled, cx)
                     .when(enabled, |b| b.on_click(cx.listener(|this, _, _, cx| this.setup("chatgpt-change-account", cx))))
                     .into_any_element(),
             )
         } else if !flags.auth_active && !flags.authenticated && self.allow_existing_cli {
             let enabled = !flags.busy && !self.existing_cli_disabled;
             Some(
-                sm_button(SharedString::from(format!("{id}-welcome-existing")), "Use existing CLI", Variant::GhostMuted, enabled, cx)
+                sm_button(SharedString::from(format!("{id}-welcome-existing")), t_jsx("Use existing CLI"), Variant::GhostMuted, enabled, cx)
                     .when(enabled, |b| b.on_click(cx.listener(|this, _, window, cx| this.change_mode("existing", window, cx))))
                     .into_any_element(),
             )
@@ -1156,7 +1167,7 @@ fn ready_badge(cx: &App) -> AnyElement {
         .font_weight(FontWeight::MEDIUM)
         .text_color(success)
         .child(lucide(Lucide::Check).size(px(14.)).text_color(success))
-        .child("Ready")
+        .child(t_jsx("Ready"))
         .into_any_element()
 }
 
@@ -1256,8 +1267,8 @@ impl Render for CodexSetup {
         if self.section && !can_auth {
             let id = self.instance_id.clone();
             let content = match self.presentation {
-                Presentation::Settings => kit::row(format!("{id}-chatgpt-account"), "ChatGPT account")
-                    .desc("Preparing sign-in.")
+                Presentation::Settings => kit::row(format!("{id}-chatgpt-account"), t("ChatGPT account"))
+                    .desc(t("Preparing sign-in."))
                     .into_any_element(),
                 Presentation::Onboarding => {
                     let title = self
@@ -1270,12 +1281,12 @@ impl Render for CodexSetup {
                         title,
                         description,
                         Some(
-                            kit::outline_button(SharedString::from(format!("{id}-welcome-open")), None, "Open sign-in page", false, cx)
+                            kit::outline_button(SharedString::from(format!("{id}-welcome-open")), None, t_jsx("Open sign-in page"), false, cx)
                                 .min_w(px(176.))
                                 .justify_center()
                                 .into_any_element(),
                         ),
-                        Some(sm_button(SharedString::from(format!("{id}-welcome-cancel-idle")), "Cancel", Variant::GhostMuted, false, cx).into_any_element()),
+                        Some(sm_button(SharedString::from(format!("{id}-welcome-cancel-idle")), t_jsx("Cancel"), Variant::GhostMuted, false, cx).into_any_element()),
                         Vec::new(),
                         cx,
                     )
@@ -1326,8 +1337,8 @@ impl AddCodexAccountDialog {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let stores = Stores::get(cx);
         let name = cx.new(|cx| {
-            let mut state = InputState::new(window, cx).placeholder("e.g. Personal or Work");
-            state.set_value("Personal", window, cx);
+            let mut state = InputState::new(window, cx).placeholder(t("e.g. Personal or Work"));
+            state.set_value(t_ctx("Personal", "default name for a ChatGPT account"), window, cx);
             state
         });
         let subscriptions = vec![
@@ -1481,15 +1492,23 @@ fn multiple_accounts_note(stores: &Stores, cx: &App) -> Option<AnyElement> {
                     .min_w_0()
                     .flex_wrap()
                     .text_color(theme.muted_foreground)
-                    .child("We do not recommend managing multiple Codex accounts in T3 Code.\u{a0}")
-                    .child(
-                        div()
-                            .id("multiple-accounts-more")
-                            .underline()
-                            .cursor_pointer()
-                            .hover(move |s| s.text_color(foreground))
-                            .child("More info")
-                            .on_click(|_, _, cx| cx.open_url(MULTIPLE_ACCOUNTS_FAQ_URL)),
+                    .children(
+                        rich_runs("We do not recommend managing multiple {1} accounts in T3 Code. <a>More info</a>", &["Codex"])
+                            .into_iter()
+                            .map(|(text, link)| {
+                                if link {
+                                    div()
+                                        .id("multiple-accounts-more")
+                                        .underline()
+                                        .cursor_pointer()
+                                        .hover(move |s| s.text_color(foreground))
+                                        .child(text)
+                                        .on_click(|_, _, cx| cx.open_url(MULTIPLE_ACCOUNTS_FAQ_URL))
+                                        .into_any_element()
+                                } else {
+                                    div().child(text.replace(' ', "\u{a0}")).into_any_element()
+                                }
+                            }),
                     ),
             )
             .into_any_element(),
@@ -1504,18 +1523,18 @@ impl Render for AddCodexAccountDialog {
         let title = if self.instance_id.is_some() {
             self.display_name.clone()
         } else {
-            "Add ChatGPT account".into()
+            t("Add ChatGPT account")
         };
         let panel: AnyElement = match (&self.instance_id, &self.setup) {
             (Some(_), Some(setup)) => setup.clone().into_any_element(),
-            (Some(_), None) => kit::row("codex-runtime", "Codex runtime")
-                .desc("Preparing managed setup.")
+            (Some(_), None) => kit::row("codex-runtime", t("Codex runtime"))
+                .desc(t("Preparing managed setup."))
                 .into_any_element(),
             (None, _) => v_flex()
                 .gap_3()
                 .child(
-                    kit::row("codex-account-name", "Account name")
-                        .desc("Shown in the provider list and model picker.")
+                    kit::row("codex-account-name", t("Account name"))
+                        .desc(t("Shown in the provider list and model picker."))
                         .control(div().w(px(256.)).child(crate::ui::settings::panes::wide_input(&self.name, cx))),
                 )
                 .children(multiple_accounts_note(&self.stores, cx))
@@ -1523,7 +1542,7 @@ impl Render for AddCodexAccountDialog {
         };
         let footer = if self.instance_id.is_some() {
             h_flex().child(
-                dialog::button("codex-account-later", None, "Finish later", Variant::Outline, cx)
+                dialog::button("codex-account-later", None, t_jsx("Finish later"), Variant::Outline, cx)
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
         } else {
@@ -1531,14 +1550,14 @@ impl Render for AddCodexAccountDialog {
             h_flex()
                 .gap_2()
                 .child(
-                    dialog::button_with("codex-account-cancel", None, "Cancel", Variant::Outline, !self.pending, cx)
+                    dialog::button_with("codex-account-cancel", None, t_jsx("Cancel"), Variant::Outline, !self.pending, cx)
                         .when(!self.pending, |b| b.on_click(cx.listener(|this, _, _, cx| this.close(cx)))),
                 )
                 .child(
                     dialog::button_with(
                         "codex-account-continue",
                         None,
-                        if self.pending { "Adding account…" } else { "Continue" },
+                        if self.pending { t("Adding account…") } else { t("Continue") },
                         Variant::Primary,
                         enabled,
                         cx,
@@ -1563,9 +1582,9 @@ impl Render for AddCodexAccountDialog {
                             .p_6()
                             .pb_3()
                             .child(div().tw(20., 27.5).font_weight(FontWeight::SEMIBOLD).child(title))
-                            .child(div().tw_sm().text_color(theme.muted_foreground).child(
+                            .child(div().tw_sm().text_color(theme.muted_foreground).child(t(
                                 "Each account has its own Codex instance and sign-in. Choose the other account on the sign-in page.",
-                            )),
+                            ))),
                     )
                     .child(
                         div()
@@ -1653,23 +1672,23 @@ impl SettingsView {
         let shadow = paths.and_then(|p| str_field(p, "shadowHomePath")).map(str::to_owned);
         let id = &row.instance_id;
         Some(vec![
-            kit::row(format!("{id}-runtime-binary"), "Binary path")
-                .desc("Selected by T3 Code.")
-                .control(read_only_field(&executable, "Not installed", cx))
+            kit::row(format!("{id}-runtime-binary"), t("Binary path"))
+                .desc(t("Selected by T3 Code."))
+                .control(read_only_field(&executable, &t("Not installed"), cx))
                 .into_any_element(),
-            kit::row(format!("{id}-runtime-home"), "CODEX_HOME path")
-                .desc("Shared Codex config, sessions, and state.")
-                .control(read_only_field(&home, "Unavailable", cx))
+            kit::row(format!("{id}-runtime-home"), t("CODEX_HOME path"))
+                .desc(t("Shared Codex config, sessions, and state."))
+                .control(read_only_field(&home, &t_ctx("Unavailable", "path cannot be read"), cx))
                 .into_any_element(),
-            kit::row(format!("{id}-runtime-shadow"), "Shadow home path")
+            kit::row(format!("{id}-runtime-shadow"), t("Shadow home path"))
                 .desc(if shadow.is_some() {
-                    "Account-specific home sharing the Codex state above."
+                    t("Account-specific home sharing the Codex state above.")
                 } else {
-                    "This instance uses the shared Codex home directly."
+                    t("This instance uses the shared Codex home directly.")
                 })
                 .control(read_only_field(
                     shadow.as_deref().unwrap_or_default(),
-                    if paths.is_some() { "Not used" } else { "Unavailable" },
+                    &if paths.is_some() { t("Not used") } else { t_ctx("Unavailable", "path cannot be read") },
                     cx,
                 ))
                 .into_any_element(),

@@ -1,6 +1,8 @@
 //! `THEME_EDITOR_ROLE_GROUPS` and the role labels (`ThemeEditorPanel.tsx`,
 //! `ThemeColorPicker.tsx`).
 
+use crate::i18n::t;
+
 pub const SIMPLE_ROLES: [&str; 2] = ["canvas", "accent"];
 
 pub struct Family {
@@ -181,6 +183,53 @@ pub const GROUPS: &[Group] = &[
     },
 ];
 
+/// A group title or role label in the UI language (`resolve(label)`).
+pub fn text(label: &str) -> String {
+    match label {
+        "Foundation" => t("Foundation"),
+        "Background" => t("Background"),
+        "Surface" => t("Surface"),
+        "Raised surface" => t("Raised surface"),
+        "Overlay" => t("Overlay"),
+        "Text" => t("Text"),
+        "Muted text" => t("Muted text"),
+        "Border" => t("Border"),
+        "Input" => t("Input"),
+        "Brand & content" => t("Brand & content"),
+        "Subtle surface" => t("Subtle surface"),
+        "Highlight surface" => t("Highlight surface"),
+        "Accent" => t("Accent"),
+        "Action" => t("Action"),
+        "Message surface" => t("Message surface"),
+        "Code surface" => t("Code surface"),
+        "Search" => t("Search"),
+        "Search matches" => t("Search matches"),
+        "Current match" => t("Current match"),
+        "Context" => t("Context"),
+        "Sidebar background" => t("Sidebar background"),
+        "Sidebar controls" => t("Sidebar controls"),
+        "Sidebar selection" => t("Sidebar selection"),
+        "Terminal background" => t("Terminal background"),
+        "Status" => t("Status"),
+        "Error" => t("Error"),
+        "Warning" => t("Warning"),
+        "Toolbar background" => t("Toolbar background"),
+        "Toolbar text" => t("Toolbar text"),
+        "Toolbar border" => t("Toolbar border"),
+        "Toolbar control" => t("Toolbar control"),
+        "Toolbar control text" => t("Toolbar control text"),
+        "Toolbar control hover" => t("Toolbar control hover"),
+        "Accent color" => t("Accent color"),
+        "Error text" => t("Error text"),
+        "Error background" => t("Error background"),
+        "Warning text" => t("Warning text"),
+        "Warning background" => t("Warning background"),
+        "Update text" => t("Update text"),
+        "Update background" => t("Update background"),
+        _ => label.to_owned(),
+    }
+}
+
 /// `getThemeEditorColorFamily`.
 pub fn family_of(role: &str) -> Option<&'static Family> {
     GROUPS
@@ -209,7 +258,7 @@ pub fn role_label(role: &str) -> String {
         _ => None,
     };
     if let Some(label) = named {
-        return label.to_owned();
+        return text(label);
     }
     let mut out = String::new();
     for (index, c) in role.chars().enumerate() {
@@ -228,7 +277,7 @@ pub fn role_label(role: &str) -> String {
 /// `themeEditorRoleLabel`: a family's label for its roles.
 pub fn editor_label(role: &str) -> String {
     family_of(role)
-        .map(|family| family.label.to_owned())
+        .map(|family| text(family.label))
         .unwrap_or_else(|| role_label(role))
 }
 

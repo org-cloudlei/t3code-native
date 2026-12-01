@@ -3,6 +3,9 @@
 
 use super::InstanceRow;
 use super::form::sm_input;
+use crate::i18n::t_jsx;
+use super::jsx::confirm_answers;
+use crate::i18n::{t, t_ctx, t_with};
 use super::models::{Item, LiveInputs, small_select};
 use crate::model::str_field;
 use crate::model::toast::Toast;
@@ -99,7 +102,7 @@ fn parse_headers(text: &str) -> Result<Option<Value>, String> {
     let parsed: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
     match parsed.as_object() {
         Some(map) if map.values().all(Value::is_string) => Ok(Some(parsed)),
-        _ => Err("Headers must be a JSON object with string values.".into()),
+        _ => Err(t("Headers must be a JSON object with string values.")),
     }
 }
 
@@ -212,7 +215,7 @@ impl SettingsView {
             controls = controls.child(
                 sm_button(
                     SharedString::from(format!("{instance_id}-acp-logout")),
-                    if logging_out { "Logging out" } else { "Log out" },
+                    if logging_out { t("Logging out") } else { t("Log out") },
                     Variant::Outline,
                     !logging_out,
                     cx,
@@ -238,11 +241,11 @@ impl SettingsView {
             .width(160.)
             .enabled(!pending);
             let list_label = if scope.loading {
-                "Loading"
+                t("Loading")
             } else if scope.sessions.is_empty() {
-                "List sessions"
+                t("List sessions")
             } else {
-                "Refresh"
+                t("Refresh")
             };
             let (view, loading) = (view.clone(), scope.loading);
             controls = controls.child(select).child(
@@ -260,11 +263,11 @@ impl SettingsView {
                 }),
             );
         }
-        let mut sessions_row = kit::row(format!("{instance_id}-acp-sessions"), "Native sessions")
-            .desc("Resume agent-owned conversations as T3 threads.")
+        let mut sessions_row = kit::row(format!("{instance_id}-acp-sessions"), t("Native sessions"))
+            .desc(t("Resume agent-owned conversations as T3 threads."))
             .control(controls);
         if can_list && projects.is_empty() {
-            sessions_row = sessions_row.status("Add a project before importing sessions.");
+            sessions_row = sessions_row.status(t("Add a project before importing sessions."));
         }
         if can_list && (!scope.sessions.is_empty() || scope.next_cursor.is_some()) {
             let divider = theme.border.opacity(0.6);
@@ -277,18 +280,18 @@ impl SettingsView {
                     let title = str_field(session, "title").unwrap_or(&session_id).to_owned();
                     let import_enabled = can_import && needs_import(session) && scope.importing.is_none();
                     let import_label = if !needs_import(session) {
-                        "Imported"
+                        t("Imported")
                     } else if scope.importing.as_deref() == Some(session_id.as_str()) {
-                        "Importing"
+                        t("Importing")
                     } else {
-                        "Import"
+                        t_ctx("Import", "verb")
                     };
                     let imported = !session.get("importedThreadId").is_none_or(Value::is_null);
                     let delete_enabled = !imported && scope.deleting.is_none();
                     let delete_label = if scope.deleting.as_deref() == Some(session_id.as_str()) {
-                        "Deleting"
+                        t("Deleting")
                     } else {
-                        "Delete"
+                        t_ctx("Delete", "verb, deletes a session")
                     };
                     let (import_view, import_session) = (view.clone(), session.clone());
                     let (delete_view, delete_session) = (view.clone(), session.clone());
@@ -371,7 +374,7 @@ impl SettingsView {
                         xs_button(
                             SharedString::from(format!("{instance_id}-acp-load-more")),
                             None,
-                            if loading { "Loading" } else { "Load more" },
+                            if loading { t("Loading") } else { t("Load more") },
                             Variant::GhostMuted,
                             !loading,
                             cx,
@@ -391,11 +394,11 @@ impl SettingsView {
         let providers_block = can_configure.then(|| {
             let scope = &self.providers.acp.scope;
             let list_label = if scope.loading_providers {
-                "Loading"
+                t("Loading")
             } else if scope.providers.is_empty() {
-                "List providers"
+                t("List providers")
             } else {
-                "Refresh"
+                t("Refresh")
             };
             let list_enabled =
                 !scope.loading_providers && scope.saving_provider.is_none() && project_id.is_some();
@@ -411,13 +414,13 @@ impl SettingsView {
                                 .tw_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.foreground)
-                                .child("Agent providers"),
+                                .child(t_jsx("Agent providers")),
                         )
                         .child(
                             div()
                                 .tw_xs()
                                 .text_color(theme.muted_foreground)
-                                .child("Configure non-secret routing. Headers are write-only."),
+                                .child(t_jsx("Configure non-secret routing. Headers are write-only.")),
                         ),
                 )
                 .child(
@@ -466,9 +469,13 @@ impl SettingsView {
                 let provider_id = str_field(&provider, "providerId").unwrap_or_default().to_owned();
                 let required = provider.get("required").and_then(Value::as_bool) == Some(true);
                 let configured = !provider.get("current").is_none_or(Value::is_null);
-                let mut status = if configured { "Configured" } else { "Disabled" }.to_owned();
+                let mut status = if configured {
+                    t("Configured")
+                } else {
+                    t_ctx("Disabled", "ACP provider status")
+                };
                 if required {
-                    status.push_str(" · Required");
+                    status = format!("{status} · {}", t("Required"));
                 }
                 let editable = saving.is_none();
                 let save_enabled = editable
@@ -528,7 +535,10 @@ impl SettingsView {
                 let headers = self.providers.acp.inputs.input(
                     &format!("{instance_id}-acp-{provider_id}-headers"),
                     &draft.headers,
-                    "Write-only headers JSON, e.g. {\"Authorization\":\"Bearer …\"}",
+                    &t_with(
+                        "Write-only headers JSON, e.g. {example}",
+                        &[("example", "{\"Authorization\":\"Bearer …\"}")],
+                    ),
                     true,
                     window,
                     cx,
@@ -571,9 +581,9 @@ impl SettingsView {
                                                 SharedString::from(format!("{instance_id}-acp-{provider_id}-save")),
                                                 None,
                                                 if saving.as_deref() == Some(provider_id.as_str()) {
-                                                    "Saving"
+                                                    t("Saving")
                                                 } else {
-                                                    "Save"
+                                                    t_ctx("Save", "verb")
                                                 },
                                                 Variant::Outline,
                                                 save_enabled,
@@ -595,7 +605,7 @@ impl SettingsView {
                                                         "{instance_id}-acp-{provider_id}-disable"
                                                     )),
                                                     None,
-                                                    "Disable",
+                                                    t_jsx("Disable"),
                                                     Variant::GhostMuted,
                                                     enabled,
                                                     cx,
@@ -696,7 +706,7 @@ impl SettingsView {
                         }
                         scope.next_cursor = str_field(&value, "nextCursor").map(str::to_owned);
                     }
-                    Ok(Err(error)) => this.acp_toast_failure("Could not list ACP sessions", error, cx),
+                    Ok(Err(error)) => this.acp_toast_failure(&t("Could not list ACP sessions"), error, cx),
                     Err(_) => {}
                 }
                 cx.notify();
@@ -745,14 +755,14 @@ impl SettingsView {
                         let imported = value.get("imported").and_then(Value::as_bool) == Some(true);
                         this.stores.show_toast(
                             Toast::success(if imported {
-                                "ACP session imported"
+                                t("ACP session imported")
                             } else {
-                                "ACP session already imported"
+                                t("ACP session already imported")
                             }),
                             cx,
                         );
                     }
-                    Ok(Err(error)) => this.acp_toast_failure("Could not import ACP session", error, cx),
+                    Ok(Err(error)) => this.acp_toast_failure(&t("Could not import ACP session"), error, cx),
                     Err(_) => {}
                 }
                 cx.notify();
@@ -775,9 +785,9 @@ impl SettingsView {
         let instance = scope.instance.clone();
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!("Permanently delete native ACP session \"{title}\"?"),
+            &t_with("Permanently delete native ACP session \"{session}\"?", &[("session", &title)]),
             None,
-            &["Confirm", "Cancel"],
+            &confirm_answers(),
             cx,
         );
         cx.spawn(async move |this, cx| {
@@ -813,7 +823,7 @@ impl SettingsView {
                             .sessions
                             .retain(|s| str_field(s, "sessionId") != Some(session_id.as_str()));
                     }
-                    Ok(Err(error)) => this.acp_toast_failure("Could not delete ACP session", error, cx),
+                    Ok(Err(error)) => this.acp_toast_failure(&t("Could not delete ACP session"), error, cx),
                     Err(_) => {}
                 }
                 cx.notify();
@@ -864,7 +874,7 @@ impl SettingsView {
                         scope.providers = providers;
                         scope.drafts = drafts;
                     }
-                    Ok(Err(error)) => this.acp_toast_failure("Could not list ACP providers", error, cx),
+                    Ok(Err(error)) => this.acp_toast_failure(&t("Could not list ACP providers"), error, cx),
                     Err(_) => {}
                 }
                 cx.notify();
@@ -894,7 +904,7 @@ impl SettingsView {
             Ok(headers) => headers,
             Err(error) => {
                 self.stores.show_toast(
-                    Toast::error("Invalid provider headers").description(error),
+                    Toast::error(t("Invalid provider headers")).description(error),
                     cx,
                 );
                 return;
@@ -925,7 +935,7 @@ impl SettingsView {
                 this.providers.acp.scope.saving_provider = None;
                 match result {
                     Ok(Ok(_)) => this.acp_load_providers(Some(provider_id), cx),
-                    Ok(Err(error)) => this.acp_toast_failure("Could not configure ACP provider", error, cx),
+                    Ok(Err(error)) => this.acp_toast_failure(&t("Could not configure ACP provider"), error, cx),
                     Err(_) => {}
                 }
                 cx.notify();
@@ -949,9 +959,9 @@ impl SettingsView {
         let (generation, instance) = (scope.generation, scope.instance.clone());
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!("Disable ACP provider \"{provider_id}\"?"),
+            &t_with("Disable ACP provider \"{provider}\"?", &[("provider", &provider_id)]),
             None,
-            &["Confirm", "Cancel"],
+            &confirm_answers(),
             cx,
         );
         cx.spawn(async move |this, cx| {
@@ -979,7 +989,7 @@ impl SettingsView {
                 this.providers.acp.scope.saving_provider = None;
                 match result {
                     Ok(Ok(_)) => this.acp_load_providers(Some(provider_id), cx),
-                    Ok(Err(error)) => this.acp_toast_failure("Could not disable ACP provider", error, cx),
+                    Ok(Err(error)) => this.acp_toast_failure(&t("Could not disable ACP provider"), error, cx),
                     Err(_) => {}
                 }
                 cx.notify();
@@ -1013,7 +1023,7 @@ impl SettingsView {
                         scope.sessions.clear();
                         scope.next_cursor = None;
                     }
-                    Ok(Err(error)) => this.acp_toast_failure("Could not log out of ACP agent", error, cx),
+                    Ok(Err(error)) => this.acp_toast_failure(&t("Could not log out of ACP agent"), error, cx),
                     Err(_) => {}
                 }
                 cx.notify();

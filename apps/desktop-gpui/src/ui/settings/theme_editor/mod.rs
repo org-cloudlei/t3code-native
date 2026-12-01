@@ -8,7 +8,9 @@ mod groups;
 mod picker;
 
 use super::kit;
+use crate::i18n::{t, t_text, t_with};
 use crate::state::Stores;
+use crate::i18n::t_jsx;
 use crate::theme::custom::{self, CustomTheme};
 use crate::theme::palette::{self, Appearance, ThemeColors};
 use crate::theme::{self, color::Color};
@@ -206,8 +208,15 @@ enum Gesture {
     Hue,
 }
 
+/// The name field's placeholder: the theme's own name field reads "Theme name" while editing.
+fn name_placeholder(editing: bool) -> String {
+    if editing { t("Theme name") } else { t("e.g. Aurora") }
+}
+
 pub struct ThemeEditor {
     stores: Stores,
+    /// The locale the fields' placeholders were last set in.
+    placeholder_locale: &'static str,
     pub focus: FocusHandle,
     editing: Option<CustomTheme>,
     name: Entity<InputState>,
@@ -285,14 +294,10 @@ impl ThemeEditor {
         let editing_placeholder = editing.is_some();
         let name = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder(if editing_placeholder {
-                    "Theme name"
-                } else {
-                    "e.g. Aurora"
-                })
+                .placeholder(name_placeholder(editing_placeholder))
                 .default_value(name_text.clone())
         });
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter colors"));
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(t("Filter colors")));
         let css_text = source
             .as_ref()
             .and_then(|s| s.css.clone())
@@ -349,6 +354,7 @@ impl ThemeEditor {
         }
         let mut editor = Self {
             stores,
+            placeholder_locale: crate::i18n::locale(),
             focus: cx.focus_handle(),
             editing,
             name,
@@ -436,20 +442,27 @@ impl ThemeEditor {
 
     /// `appearanceLockReason`.
     fn lock_reason(&self, appearance: Appearance, cx: &App) -> Option<String> {
-        let side = if appearance.is_dark() { "dark" } else { "light" };
+        let dark = appearance.is_dark();
         if let Some(editing) = &self.editing
             && !editing.modes().contains(&appearance)
         {
-            return Some(format!(
-                "“{}” has no {side} palette. Create a theme with the same name to add one.",
-                editing.label()
-            ));
+            let label = [("label", editing.label())];
+            return Some(if dark {
+                t_with("“{label}” has no dark palette. Create a theme with the same name to add one.", &label)
+            } else {
+                t_with("“{label}” has no light palette. Create a theme with the same name to add one.", &label)
+            });
         }
         if self.editing.is_none()
             && let Some(target) = self.merge_target(cx)
             && target.modes().contains(&appearance)
         {
-            return Some(format!("“{}” already has a {side} palette.", target.label()));
+            let label = [("label", target.label())];
+            return Some(if dark {
+                t_with("“{label}” already has a dark palette.", &label)
+            } else {
+                t_with("“{label}” already has a light palette.", &label)
+            });
         }
         None
     }
@@ -792,7 +805,7 @@ impl ThemeEditor {
     /// `handleSubmit`.
     fn submit(&mut self, cx: &mut Context<Self>) {
         if self.name_text.trim().is_empty() {
-            self.error = Some("Name your theme first.".into());
+            self.error = Some(t("Name your theme first."));
             cx.notify();
             return;
         }
@@ -802,9 +815,9 @@ impl ThemeEditor {
             && !self.css_text.trim().is_empty()
             && *target_css != self.css_text
         {
-            self.error = Some(format!(
-                "“{}” has different custom CSS. Use the same CSS or pick another name.",
-                target.label()
+            self.error = Some(t_with(
+                "“{label}” has different custom CSS. Use the same CSS or pick another name.",
+                &[("label", target.label())],
             ));
             cx.notify();
             return;
@@ -864,11 +877,12 @@ impl ThemeEditor {
                 let edited = editing.modes();
                 let taken = target.modes();
                 if let Some(collision) = edited.iter().find(|m| taken.contains(m)) {
-                    return Err(format!(
-                        "“{}” already has a {} palette. Pick another name.",
-                        target.label(),
-                        key(*collision)
-                    ));
+                    let label = [("label", target.label())];
+                    return Err(if collision.is_dark() {
+                        t_with("“{label}” already has a dark palette. Pick another name.", &label)
+                    } else {
+                        t_with("“{label}” already has a light palette. Pick another name.", &label)
+                    });
                 }
                 let mut saved = file(
                     Some(target.id()),
@@ -901,9 +915,9 @@ impl ThemeEditor {
             }
             if let Some(target) = &target {
                 if target.modes().contains(&self.appearance) {
-                    return Err(format!(
-                        "“{}” already has light and dark palettes. Pick another name.",
-                        target.label()
+                    return Err(t_with(
+                        "“{label}” already has light and dark palettes. Pick another name.",
+                        &[("label", target.label())],
                     ));
                 }
                 let mut saved = file(
@@ -959,9 +973,9 @@ impl ThemeEditor {
             Err(error) => {
                 self.error = Some(if error.is_empty() {
                     if self.editing.is_some() {
-                        "Could not save the theme.".into()
+                        t("Could not save the theme.")
                     } else {
-                        "Could not create the theme.".into()
+                        t("Could not create the theme.")
                     }
                 } else {
                     error
@@ -982,7 +996,7 @@ impl ThemeEditor {
         &self,
         id: &'static str,
         icon: Lucide,
-        label: Option<&'static str>,
+        label: Option<String>,
         pressed: bool,
         cx: &App,
     ) -> Stateful<Div> {
@@ -1044,9 +1058,9 @@ impl ThemeEditor {
             .cursor_pointer()
             .hover(move |s| s.text_color(foreground))
             .tooltip(tip(if selected {
-                format!("Hide where {label} is used")
+                t_with("Hide where {label} is used", &[("label", &label)])
             } else {
-                format!("Show where {label} is used")
+                t_with("Show where {label} is used", &[("label", &label)])
             }))
             .child(label.clone())
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_role(role, cx)));
@@ -1075,7 +1089,7 @@ impl ThemeEditor {
                     }]),
             )
             .child(self.anchors.recorder(format!("swatch-{role}")))
-            .tooltip(tip(format!("Choose {label} color")))
+            .tooltip(tip(t_with("Choose {label} color", &[("label", &label)])))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_picker(role, swatch_label.clone(), window, cx)
             }));
@@ -1137,12 +1151,8 @@ impl ThemeEditor {
             return v_flex()
                 .gap_1()
                 .children(SIMPLE_ROLES.iter().map(|role| {
-                    let label = if *role == "canvas" {
-                        "Background"
-                    } else {
-                        "Accent"
-                    };
-                    self.render_field(role, label.to_owned(), cx)
+                    let label = if *role == "canvas" { t("Background") } else { t("Accent") };
+                    self.render_field(role, label, cx)
                 }))
                 .into_any_element();
         }
@@ -1154,7 +1164,7 @@ impl ThemeEditor {
                 .iter()
                 .filter(|family| {
                     query.is_empty()
-                        || std::iter::once(family.label.to_owned())
+                        || std::iter::once(groups::text(family.label))
                             .chain(family.roles.iter().map(|r| groups::role_label(r)))
                             .collect::<Vec<_>>()
                             .join(" ")
@@ -1173,12 +1183,12 @@ impl ThemeEditor {
                             .tw_sm()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.foreground)
-                            .child(group.title),
+                            .child(groups::text(group.title)),
                     )
                     .child(v_flex().gap_1().children(
                         families
                             .iter()
-                            .map(|family| self.render_field(family.role, family.label.to_owned(), cx)),
+                            .map(|family| self.render_field(family.role, groups::text(family.label), cx)),
                     ))
                     .into_any_element(),
             );
@@ -1188,7 +1198,7 @@ impl ThemeEditor {
                 div()
                     .tw_xs()
                     .text_color(theme.muted_foreground)
-                    .child("No matches.")
+                    .child(t_jsx("No matches."))
                     .into_any_element(),
             );
         }
@@ -1240,7 +1250,7 @@ impl ThemeEditor {
                 })
                 .when(lock.is_some(), |d| d.opacity(0.64))
                 .when_some(lock, |d, lock| d.tooltip(tip(lock)))
-                .child(label)
+                .child(if appearance.is_dark() { t("Dark") } else { t("Light") })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.set_appearance(appearance, window, cx)
                 }))
@@ -1284,7 +1294,7 @@ impl ThemeEditor {
                 .mx(px(-2.))
                 .text_color(theme.muted_foreground),
             )
-            .child("Custom CSS")
+            .child(t_jsx("Custom CSS"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.css_open = !this.css_open;
                 cx.notify();
@@ -1328,7 +1338,7 @@ impl ThemeEditor {
                             .appearance(false)
                             .xsmall()
                             .h_full()
-                            .aria_label("Custom CSS"),
+                            .aria_label(t("Custom CSS")),
                     ),
             )
             .child(
@@ -1342,13 +1352,13 @@ impl ThemeEditor {
                     .text_size(px(12.))
                     .line_height(px(16.))
                     .child("CSS")
-                    .child(format!(
-                        "Ln {}, Col {}",
-                        position.line + 1,
-                        position.character + 1
+                    .child(t_text(
+                        "Ln {1}, Col {2}",
+                        &[&(position.line + 1).to_string(), &(position.character + 1).to_string()],
+                        None,
                     )),
             );
-            let clear = kit::ghost_button("theme-css-clear", None, 14., "Clear CSS", cx)
+            let clear = kit::ghost_button("theme-css-clear", None, 14., t_jsx("Clear CSS"), cx)
                 .text_color(theme.foreground)
                 .when(self.css_text.is_empty(), |b| b.opacity(0.64))
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -1363,7 +1373,7 @@ impl ThemeEditor {
                     div()
                         .tw_xs()
                         .text_color(theme.muted_foreground)
-                        .child("Saved with this theme and included when you export it. Web and desktop only. Rules that load remote files are ignored."),
+                        .child(t_jsx("Saved with this theme and included when you export it. Web and desktop only. Rules that load remote files are ignored.")),
                 )
                 .child(
                     div()
@@ -1379,9 +1389,9 @@ impl ThemeEditor {
                         .child(
                             div().tw_xs().text_color(theme.muted_foreground).child(
                                 if self.css_tab_indents {
-                                    "Tab indents. Shift+Tab unindents. Press Escape, then Tab to leave."
+                                    t("Tab indents. Shift+Tab unindents. Press Escape, then Tab to leave.")
                                 } else {
-                                    "Tab moves to the next control."
+                                    t("Tab moves to the next control.")
                                 },
                             ),
                         )
@@ -1576,7 +1586,7 @@ impl ThemeEditor {
                                 div()
                                     .tw_2xs()
                                     .text_color(theme.muted_foreground)
-                                    .child("Choose a color"),
+                                    .child(t_jsx("Choose a color")),
                             ),
                     )
                     .child(div().size(px(28.)).flex_none().rounded_full().bg(current)),
@@ -1621,6 +1631,13 @@ fn clamp_position(viewport: Size<Pixels>, x: f32, y: f32, width: f32) -> Point<P
 
 impl Render for ThemeEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let locale = crate::i18n::locale();
+        if self.placeholder_locale != locale {
+            self.placeholder_locale = locale;
+            let name = name_placeholder(self.editing.is_some());
+            self.name.update(cx, |s, cx| s.set_placeholder(name, window, cx));
+            self.filter.update(cx, |s, cx| s.set_placeholder(t("Filter colors"), window, cx));
+        }
         if self.fields_stale {
             self.fields_stale = false;
             self.sync_fields(window, cx);
@@ -1629,7 +1646,7 @@ impl Render for ThemeEditor {
         let viewport = window.viewport_size();
         let editing = self.editing.is_some();
         let target = self.merge_target(cx);
-        let title = if editing { "Edit theme" } else { "Create theme" };
+        let title = if editing { t("Edit theme") } else { t("Create theme") };
         let status = match self.selected {
             Some(role) => {
                 if self.advanced {
@@ -1638,7 +1655,7 @@ impl Render for ThemeEditor {
                     groups::role_label(role)
                 }
             }
-            None => "Select a color below".to_owned(),
+            None => t("Select a color below"),
         };
         let shown_size = self.size.map(|s| {
             size(
@@ -1658,7 +1675,7 @@ impl Render for ThemeEditor {
         let max_height = px(672.).min(viewport.height - px(96.));
         let close_button = self
             .header_button("theme-editor-close", Lucide::X, None, false, cx)
-            .tooltip(tip("Close the theme editor"))
+            .tooltip(tip(t("Close the theme editor")))
             .on_click(|_, _, cx| close(cx));
         let minimize = self
             .header_button(
@@ -1673,9 +1690,9 @@ impl Render for ThemeEditor {
                 cx,
             )
             .tooltip(tip(if self.minimized {
-                "Expand the theme editor"
+                t("Expand the theme editor")
             } else {
-                "Minimize the theme editor"
+                t("Minimize the theme editor")
             }))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.minimized = !this.minimized;
@@ -1686,11 +1703,11 @@ impl Render for ThemeEditor {
             .header_button(
                 "theme-editor-inspect",
                 Lucide::MousePointer2,
-                Some("Inspect"),
+                Some(t("Inspect")),
                 false,
                 cx,
             )
-            .tooltip(tip("Pick a color from the app"))
+            .tooltip(tip(t("Pick a color from the app")))
             .on_click(move |_, _, cx| {
                 stores.notify_error(
                     "Inspecting app colors is not available in the native desktop client yet.",
@@ -1749,7 +1766,7 @@ impl Render for ThemeEditor {
             .child(inspect)
             .child(minimize)
             .child(close_button);
-        let label_cell = |text: &'static str| {
+        let label_cell = |text: String| {
             div()
                 .flex_basis(px(0.))
                 .flex_grow(1.)
@@ -1767,11 +1784,11 @@ impl Render for ThemeEditor {
         };
         let name_field = h_flex()
             .gap_3()
-            .child(label_cell("Theme name"))
+            .child(label_cell(t_jsx("Theme name")))
             .child(wide_cell().child(kit::input_field(&self.name, 0., true, cx).w_full()));
         let appearance_row = h_flex()
             .gap_3()
-            .child(label_cell("Appearance"))
+            .child(label_cell(t_jsx("Appearance")))
             .child(wide_cell().child(h_flex().child(self.render_appearance_toggle(cx))));
         let switch = kit::switch(
             "theme-editor-advanced",
@@ -1798,14 +1815,14 @@ impl Render for ThemeEditor {
                             .tw_sm()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.popover_foreground)
-                            .child("Colors"),
+                            .child(t_jsx("Colors")),
                     )
                     .when(!self.advanced, |d| {
                         d.child(
                             div()
                                 .tw_xs()
                                 .text_color(theme.muted_foreground)
-                                .child("Two colors, rest derived"),
+                                .child(t_jsx("Two colors, rest derived")),
                         )
                     }),
             )
@@ -1840,26 +1857,26 @@ impl Render for ThemeEditor {
                                 .tw_sm()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.popover_foreground)
-                                .child("Advanced")
+                                .child(t_jsx("Advanced"))
                                 .child(switch),
                         ),
                 ),
             );
         let submit_label: SharedString = if editing {
             match &target {
-                Some(target) => format!("Merge into “{}”", target.label()).into(),
-                None => "Save changes".into(),
+                Some(target) => t_with("Merge into “{label}”", &[("label", target.label())]).into(),
+                None => t("Save changes").into(),
             }
         } else {
             match &target {
                 Some(_) => {
                     if self.appearance.is_dark() {
-                        "Add dark palette".into()
+                        t("Add dark palette").into()
                     } else {
-                        "Add light palette".into()
+                        t("Add light palette").into()
                     }
                 }
-                None => "Create theme".into(),
+                None => t_jsx("Create theme").into(),
             }
         };
         let submit_icon = match (editing, &target) {
@@ -1877,7 +1894,7 @@ impl Render for ThemeEditor {
             .px_3()
             .py_2()
             .child(
-                dialog::button_with("theme-editor-cancel", None, "Cancel", Variant::Ghost, true, cx)
+                dialog::button_with("theme-editor-cancel", None, t_jsx("Cancel"), Variant::Ghost, true, cx)
                     .h(px(28.))
                     .px(px(9.))
                     .gap(px(6.))

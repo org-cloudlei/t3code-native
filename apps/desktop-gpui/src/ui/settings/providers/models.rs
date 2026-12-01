@@ -4,6 +4,8 @@
 
 use super::InstanceRow;
 use super::form::sm_input;
+use crate::i18n::t_jsx;
+use crate::i18n::{t, t_ctx, t_with};
 use super::layout;
 use crate::model::str_field;
 use crate::model::toast::Toast;
@@ -529,7 +531,7 @@ fn is_reasoning_control(descriptor: &Value) -> bool {
 }
 
 /// `describeModelCapabilities`: fast mode, and the absence of reasoning where others have it.
-fn capability_labels(model: &ModelRow, flag_missing_reasoning: bool) -> Vec<&'static str> {
+fn capability_labels(model: &ModelRow, flag_missing_reasoning: bool) -> Vec<String> {
     let descriptors = model.descriptors();
     let mut labels = Vec::new();
     let fast = descriptors.iter().any(|d| {
@@ -543,7 +545,7 @@ fn capability_labels(model: &ModelRow, flag_missing_reasoning: bool) -> Vec<&'st
                 }))
     });
     if fast {
-        labels.push("Fast mode");
+        labels.push(t("Fast mode"));
     }
     if flag_missing_reasoning
         && !model.custom
@@ -551,7 +553,7 @@ fn capability_labels(model: &ModelRow, flag_missing_reasoning: bool) -> Vec<&'st
         && !matches!(model.slug.as_str(), "default" | "auto")
         && !descriptors.iter().any(is_reasoning_control)
     {
-        labels.push("No reasoning");
+        labels.push(t("No reasoning"));
     }
     labels
 }
@@ -611,8 +613,27 @@ fn custom_placeholder(driver: &str) -> &'static str {
     }
 }
 
-fn plural(count: usize, one: &str, other: &str) -> String {
-    format!("{count} {}", if count == 1 { one } else { other })
+/// `m(preset.label)`: a preset option's or choice's label in the UI language.
+fn preset_text(label: &str) -> String {
+    match label {
+        "Reasoning" => t_ctx("Reasoning", "model option name"),
+        "Speed" => t_ctx("Speed", "model option name"),
+        "Fast Mode" => t_ctx("Fast Mode", "model option name"),
+        "Thinking" => t_ctx("Thinking", "model option name"),
+        "Agent" => t_ctx("Agent", "model option name"),
+        "Off" => t_ctx("Off", "reasoning level"),
+        "Minimal" => t_ctx("Minimal", "reasoning level"),
+        "Low" => t_ctx("Low", "reasoning level"),
+        "Medium" => t_ctx("Medium", "reasoning level"),
+        "High" => t_ctx("High", "reasoning level"),
+        "Extra High" => t_ctx("Extra High", "reasoning level"),
+        "Max" => t_ctx("Max", "reasoning level"),
+        "Standard" => t_ctx("Standard", "speed tier"),
+        "Fast" => t_ctx("Fast", "speed tier"),
+        "Build" => t_ctx("Build", "OpenCode agent name"),
+        "Plan" => t_ctx("Plan", "OpenCode agent name"),
+        _ => label.to_owned(),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -748,7 +769,7 @@ fn choice_from_preset(choice: &(&str, &str, bool)) -> EditorChoice {
     EditorChoice {
         key: new_key(),
         id: choice.0.into(),
-        label: choice.1.into(),
+        label: preset_text(choice.1),
         is_default: choice.2,
         description: None,
     }
@@ -759,7 +780,7 @@ fn descriptor_from_preset(preset: &Preset) -> EditorDescriptor {
         key: new_key(),
         kind: preset.kind,
         id: preset.id.into(),
-        label: preset.label.into(),
+        label: preset_text(preset.label),
         choices: preset.choices.iter().map(choice_from_preset).collect(),
         current_boolean: None,
         description: None,
@@ -864,31 +885,37 @@ fn descriptors_from_capabilities(capabilities: Option<&Value>, driver: &str) -> 
 fn validate(draft: &Draft) -> Option<String> {
     let mut seen = HashSet::new();
     for (index, descriptor) in draft.descriptors.iter().enumerate() {
-        let position = index + 1;
+        let position = crate::i18n::number(index + 1);
         let id = descriptor.id.trim();
         if id.is_empty() {
-            return Some(format!("Option {position} needs an id."));
+            return Some(t_with("Option {position} needs an id.", &[("position", &position)]));
         }
         if !seen.insert(id.to_owned()) {
-            return Some(format!("Option {position}: id \"{id}\" is used twice."));
+            return Some(t_with(
+                "Option {position}: id \"{id}\" is used twice.",
+                &[("position", &position), ("id", id)],
+            ));
         }
         if descriptor.label.trim().is_empty() {
-            return Some(format!("Option {position} needs a label."));
+            return Some(t_with("Option {position} needs a label.", &[("position", &position)]));
         }
         if descriptor.kind != OptionType::Select {
             continue;
         }
         if descriptor.choices.is_empty() {
-            return Some(format!("Option {position} needs at least one choice."));
+            return Some(t_with("Option {position} needs at least one choice.", &[("position", &position)]));
         }
         let mut seen_choices = HashSet::new();
         for choice in &descriptor.choices {
             let choice_id = choice.id.trim();
             if choice_id.is_empty() {
-                return Some(format!("Option {position} has a choice without a value."));
+                return Some(t_with("Option {position} has a choice without a value.", &[("position", &position)]));
             }
             if !seen_choices.insert(choice_id.to_owned()) {
-                return Some(format!("Option {position}: choice \"{choice_id}\" is used twice."));
+                return Some(t_with(
+                    "Option {position}: choice \"{choiceId}\" is used twice.",
+                    &[("position", &position), ("choiceId", choice_id)],
+                ));
             }
         }
     }
@@ -1125,7 +1152,7 @@ impl SettingsView {
             let input = self.providers.models.inputs.input(
                 &format!("{id}-model-filter"),
                 &filter,
-                "Filter models",
+                &t("Filter models"),
                 false,
                 window,
                 cx,
@@ -1153,12 +1180,21 @@ impl SettingsView {
                 })
                 .child(sm_input(&input, false, false, cx))
         });
-        let mut counts = plural(models.len(), "model", "models");
+        let count = |n: usize| crate::i18n::number(n);
+        let mut counts = t_with(
+            "{count, plural, one {{count} model} other {{count} models}}",
+            &[("count", &count(models.len()))],
+        );
         if favorite_count > 0 {
-            counts.push_str(&format!(" · {}", plural(favorite_count, "favorite", "favorites")));
+            let favorites = t_with(
+                "{count, plural, one {{count} favorite} other {{count} favorites}}",
+                &[("count", &count(favorite_count))],
+            );
+            counts.push_str(&format!(" · {favorites}"));
         }
         if hidden_count > 0 {
-            counts.push_str(&format!(" · {hidden_count} hidden"));
+            let hidden = t_with("{count, plural, other {{count} hidden}}", &[("count", &count(hidden_count))]);
+            counts.push_str(&format!(" · {hidden}"));
         }
         let bulk = (!built_in.is_empty()).then(|| {
             let (models, hidden, view, id) = (models.clone(), prefs.hidden.clone(), view.clone(), id.clone());
@@ -1166,7 +1202,7 @@ impl SettingsView {
             xs_button(
                 SharedString::from(format!("{id}-models-bulk")),
                 None,
-                if all_hidden { "Enable all" } else { "Disable all" },
+                if all_hidden { t("Enable all") } else { t("Disable all") },
                 Variant::GhostMuted,
                 true,
                 cx,
@@ -1185,7 +1221,7 @@ impl SettingsView {
             xs_button(
                 SharedString::from(format!("{id}-add-custom-model")),
                 Some(Lucide::Plus),
-                "Add custom model",
+                t_jsx("Add custom model"),
                 Variant::GhostMuted,
                 true,
                 cx,
@@ -1225,9 +1261,9 @@ impl SettingsView {
                     .tw_xs()
                     .text_color(theme.muted_foreground)
                     .child(if filtering {
-                        "No models match."
+                        t("No models match.")
                     } else {
-                        "No models reported for this provider yet."
+                        t("No models reported for this provider yet.")
                     })
                     .into_any_element(),
             );
@@ -1236,9 +1272,9 @@ impl SettingsView {
             let group = group_of(model);
             let starts = index == 0 || group_of(&visible[index - 1]) != group;
             let label = match group {
-                0 if favorite_count > 0 => Some("Favorites"),
-                1 if favorite_count > 0 => Some("All"),
-                2 => Some("Hidden from picker"),
+                0 if favorite_count > 0 => Some(t("Favorites")),
+                1 if favorite_count > 0 => Some(t_ctx("All", "group of all visible models")),
+                2 => Some(t("Hidden from picker")),
                 _ => None,
             };
             if starts && let Some(label) = label {
@@ -1330,7 +1366,7 @@ impl SettingsView {
                         .flex_none()
                         .gap_2()
                         .child(
-                            sm_button(SharedString::from(format!("{id}-custom-model-add")), "Add", Variant::Outline, !saving, cx)
+                            sm_button(SharedString::from(format!("{id}-custom-model-add")), t_ctx("Add", "verb, adds a custom model"), Variant::Outline, !saving, cx)
                                 .when(!saving, |b| {
                                     b.on_click(move |_, _, cx| {
                                         let id = add_id.clone();
@@ -1339,7 +1375,7 @@ impl SettingsView {
                                 }),
                         )
                         .child(
-                            sm_button(SharedString::from(format!("{id}-custom-model-cancel")), "Cancel", Variant::Ghost, true, cx)
+                            sm_button(SharedString::from(format!("{id}-custom-model-cancel")), t_jsx("Cancel"), Variant::Ghost, true, cx)
                                 .on_click(move |_, _, cx| {
                                     let _ = cancel_view.update(cx, |this, cx| this.models_cancel_add(cx));
                                 }),
@@ -1389,9 +1425,9 @@ impl SettingsView {
                 (view.clone(), instance_id.to_owned(), model.slug.clone(), flags.favorite);
             micro(SharedString::from(format!("{key}-favorite")), star, true, cx)
                 .tooltip(tip(if flags.favorite {
-                    "Remove from favorites"
+                    t("Remove from favorites")
                 } else {
-                    "Add to favorites"
+                    t("Add to favorites")
                 }))
                 .on_click(move |_, _, cx| {
                     let _ = view.update(cx, |this, cx| this.models_set_favorites(&instance, &[(slug.clone(), !favorite)], cx));
@@ -1446,7 +1482,7 @@ impl SettingsView {
                         .flex_none()
                         .tw_2xs()
                         .text_color(theme.muted_foreground.opacity(0.7))
-                        .child("custom"),
+                        .child(t_ctx("custom", "badge, user-added model")),
                 )
             });
         let caps = div()
@@ -1463,7 +1499,7 @@ impl SettingsView {
                 enabled,
                 cx,
             )
-            .tooltip(tip(if direction < 0 { "Move up" } else { "Move down" }))
+            .tooltip(tip(if direction < 0 { t_jsx("Move up") } else { t_jsx("Move down") }))
             .when(enabled, |d| {
                 d.on_click(move |_, _, cx| {
                     let Some(index) = order.iter().position(|s| *s == slug) else { return };
@@ -1491,7 +1527,7 @@ impl SettingsView {
             actions = actions
                 .child(
                     micro(SharedString::from(format!("{key}-edit")), lucide(Lucide::Pencil), true, cx)
-                        .tooltip(tip("Edit name and options"))
+                        .tooltip(tip(t_jsx("Edit name and options")))
                         .on_click(move |_, _, cx| {
                             let (slug, custom) = (edit_slug.clone(), edit_custom.clone());
                             let _ = edit_view.update(cx, |this, cx| this.models_toggle_editor(&slug, &custom, cx));
@@ -1499,7 +1535,7 @@ impl SettingsView {
                 )
                 .child(
                     micro(SharedString::from(format!("{key}-remove")), lucide(Lucide::X), true, cx)
-                        .tooltip(tip("Remove custom model"))
+                        .tooltip(tip(t_jsx("Remove custom model")))
                         .on_click(move |_, _, cx| {
                             let slug = remove_slug.clone();
                             let next: Vec<Value> = remove_custom
@@ -1541,11 +1577,11 @@ impl SettingsView {
                 .flex()
                 .items_center()
                 .tooltip(tip(if model.custom {
-                    "Custom models are always shown in the picker"
+                    t("Custom models are always shown in the picker")
                 } else if flags.hidden {
-                    "Hidden from picker"
+                    t("Hidden from picker")
                 } else {
-                    "Shown in picker"
+                    t("Shown in picker")
                 }))
                 .child(small_switch(
                     SharedString::from(format!("{key}-shown")),
@@ -1653,7 +1689,7 @@ impl SettingsView {
                 format!("{prefix}-copy"),
                 start_from.iter().map(|m| item(m.slug.clone(), m.name.clone())).collect(),
                 "",
-                "Copy from…",
+                t_jsx("Copy from…"),
                 28.,
                 Some(176.),
                 true,
@@ -1682,7 +1718,7 @@ impl SettingsView {
                 xs_button(
                     SharedString::from(format!("{prefix}-add-{preset_id}")),
                     Some(Lucide::Plus),
-                    preset.label,
+                    preset_text(preset.label),
                     Variant::GhostMuted,
                     true,
                     cx,
@@ -1701,7 +1737,7 @@ impl SettingsView {
             xs_button(
                 SharedString::from(format!("{prefix}-add-custom")),
                 Some(Lucide::Plus),
-                "Custom option",
+                t_jsx("Custom option"),
                 Variant::GhostMuted,
                 true,
                 cx,
@@ -1736,7 +1772,7 @@ impl SettingsView {
             .child(
                 v_flex()
                     .gap_1()
-                    .child(div().tw_xs().text_color(theme.muted_foreground).child("Display name"))
+                    .child(div().tw_xs().text_color(theme.muted_foreground).child(t_jsx("Display name")))
                     .child(h_flex().w(px(288.)).child(sm_input(&name_input, false, false, cx))),
             )
             .child(
@@ -1751,7 +1787,7 @@ impl SettingsView {
                                 div()
                                     .tw_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child("Options shown in the composer"),
+                                    .child(t_jsx("Options shown in the composer")),
                             )
                             .children(copy),
                     )
@@ -1760,7 +1796,7 @@ impl SettingsView {
                             div()
                                 .tw_xs()
                                 .text_color(theme.muted_foreground.opacity(0.7))
-                                .child("No custom options. The composer uses the provider's default options."),
+                                .child(t_jsx("No custom options. The composer uses the provider's default options.")),
                         )
                     })
                     .children(descriptors)
@@ -1771,11 +1807,11 @@ impl SettingsView {
                 h_flex()
                     .gap_2()
                     .child(
-                        sm_button(SharedString::from(format!("{prefix}-save")), "Save", Variant::Outline, true, cx)
+                        sm_button(SharedString::from(format!("{prefix}-save")), t_ctx("Save", "verb"), Variant::Outline, true, cx)
                             .on_click(move |_, window, cx| save_click(window, cx)),
                     )
                     .child(
-                        sm_button(SharedString::from(format!("{prefix}-cancel")), "Cancel", Variant::Ghost, true, cx)
+                        sm_button(SharedString::from(format!("{prefix}-cancel")), t_jsx("Cancel"), Variant::Ghost, true, cx)
                             .on_click(move |_, _, cx| {
                                 let _ = cancel_click.update(cx, |this, cx| this.models_close_editor(cx));
                             }),
@@ -1824,7 +1860,7 @@ impl SettingsView {
                     .flex_none()
                     .tw_2xs()
                     .text_color(theme.muted_foreground)
-                    .child(format!("Option {}", index + 1)),
+                    .child(t_with("Option {number}", &[("number", &crate::i18n::number(index + 1))])),
             );
         if !presets.is_empty() {
             let pick = update.clone();
@@ -1833,16 +1869,16 @@ impl SettingsView {
                 .map(|p| Item {
                     value: p.id.into(),
                     label: p.id.into(),
-                    detail: Some(p.label.into()),
+                    detail: Some(preset_text(p.label)),
                     mono: true,
                 })
                 .collect();
-            items.push(item("__custom__", "Custom…"));
+            items.push(item("__custom__", t_jsx("Custom…")));
             header = header.child(small_select(
                 format!("{dprefix}-preset"),
                 items,
                 if is_preset { descriptor.id.as_str() } else { "__custom__" },
-                if is_preset { descriptor.id.clone() } else { "Custom…".into() },
+                if is_preset { descriptor.id.clone() } else { t("Custom…") },
                 28.,
                 Some(160.),
                 false,
@@ -1854,7 +1890,7 @@ impl SettingsView {
                     }
                     let Some(preset) = presets.iter().find(|p| p.id == value) else { return };
                     let choices: Vec<EditorChoice> = preset.choices.iter().map(choice_from_preset).collect();
-                    let (id, label, kind) = (preset.id.to_owned(), preset.label.to_owned(), preset.kind);
+                    let (id, label, kind) = (preset.id.to_owned(), preset_text(preset.label), preset.kind);
                     pick(
                         cx,
                         Box::new(move |d| {
@@ -1888,7 +1924,7 @@ impl SettingsView {
         let label_input = self.providers.models.inputs.input(
             &format!("{dprefix}-label"),
             &descriptor.label,
-            "Label",
+            &t_ctx("Label", "noun, display name"),
             false,
             window,
             cx,
@@ -1901,9 +1937,16 @@ impl SettingsView {
             .child(compact_input(&label_input, false, cx).flex_1())
             .child(small_select(
                 format!("{dprefix}-type"),
-                vec![item("select", "Choices"), item("boolean", "Toggle")],
+                vec![
+                    item("select", t_jsx("Choices")),
+                    item("boolean", t_ctx("Toggle", "noun, on/off option type")),
+                ],
                 if descriptor.kind == OptionType::Boolean { "boolean" } else { "select" },
-                if descriptor.kind == OptionType::Boolean { "Toggle" } else { "Choices" },
+                if descriptor.kind == OptionType::Boolean {
+                    t_ctx("Toggle", "noun, on/off option type")
+                } else {
+                    t("Choices")
+                },
                 28.,
                 Some(96.),
                 true,
@@ -1916,7 +1959,7 @@ impl SettingsView {
             ))
             .child(
                 micro(SharedString::from(format!("{dprefix}-remove")), lucide(Lucide::X), true, cx)
-                    .tooltip(tip(format!("Remove option {}", index + 1)))
+                    .tooltip(tip(t_with("Remove option {number}", &[("number", &crate::i18n::number(index + 1))])))
                     .on_click(move |_, _, cx| {
                         remove_edit(cx, Box::new(move |draft| draft.descriptors.retain(|d| d.key != key)));
                     }),
@@ -1950,7 +1993,7 @@ impl SettingsView {
                 let id_input = self.providers.models.inputs.input(
                     &format!("{cprefix}-id"),
                     &choice.id,
-                    "value",
+                    &t_ctx("value", "placeholder for a choice's stored value"),
                     false,
                     window,
                     cx,
@@ -1968,7 +2011,7 @@ impl SettingsView {
                 let label_input = self.providers.models.inputs.input(
                     &format!("{cprefix}-label"),
                     &choice.label,
-                    "Label",
+                    &t_ctx("Label", "noun, display name"),
                     false,
                     window,
                     cx,
@@ -2010,11 +2053,11 @@ impl SettingsView {
                                     },
                                     cx,
                                 ))
-                                .child("Default"),
+                                .child(t_ctx("Default", "marks the default choice")),
                         )
                         .child(
                             micro(SharedString::from(format!("{cprefix}-remove")), lucide(Lucide::X), true, cx)
-                                .tooltip(tip("Remove choice"))
+                                .tooltip(tip(t("Remove choice")))
                                 .on_click(move |_, _, cx| {
                                     remove(cx, Box::new(move |d| d.choices.retain(|c| c.key != ckey)));
                                 }),
@@ -2032,7 +2075,7 @@ impl SettingsView {
                         xs_button(
                             SharedString::from(format!("{dprefix}-add-choice")),
                             Some(Lucide::Plus),
-                            "Add choice",
+                            t_jsx("Add choice"),
                             Variant::GhostMuted,
                             true,
                             cx,
@@ -2132,13 +2175,16 @@ impl SettingsView {
             .unwrap_or_default();
         let custom = self.models_current_custom(instance_id, cx);
         let error = if normalized.is_empty() {
-            Some("Enter a model slug.".to_owned())
+            Some(t("Enter a model slug."))
         } else if built_in.contains(&normalized) {
-            Some("That model is already built in.".into())
+            Some(t("That model is already built in."))
         } else if normalized.len() > MAX_CUSTOM_MODEL_LENGTH {
-            Some(format!("Model slugs must be {MAX_CUSTOM_MODEL_LENGTH} characters or less."))
+            Some(t_with(
+                "Model slugs must be {max} characters or less.",
+                &[("max", &crate::i18n::number(MAX_CUSTOM_MODEL_LENGTH))],
+            ))
         } else if custom.iter().any(|e| str_field(e, "slug") == Some(normalized.as_str())) {
-            Some("That custom model is already saved.".into())
+            Some(t("That custom model is already saved."))
         } else {
             None
         };
@@ -2236,7 +2282,7 @@ impl SettingsView {
             let _ = this.update(cx, |this, cx| {
                 if let Ok(Err(error)) = &result {
                     this.stores.show_toast(
-                        Toast::error("Could not update provider instance").error_description(error.clone()),
+                        Toast::error(t("Could not update provider instance")).error_description(error.clone()),
                         cx,
                     );
                 }

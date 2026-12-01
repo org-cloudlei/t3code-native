@@ -2,6 +2,8 @@
 //! accounts) that provider variables and other secret settings can read from by reference.
 
 use super::drivers;
+use crate::i18n::t_jsx;
+use crate::i18n::{t, t_text, t_with};
 use super::form::valid_account;
 use super::secret_fields::{self, titleize};
 use crate::model::str_field;
@@ -115,6 +117,17 @@ pub fn provider_from_draft(
     }
 }
 
+/// The draft issues the web translates; the others are schema messages, shown as authored.
+fn issue_text(issue: &str) -> String {
+    match issue {
+        "Enter a name." => t("Enter a name."),
+        "The name needs at least one letter or digit." => t("The name needs at least one letter or digit."),
+        "A secret provider with this name exists." => t("A secret provider with this name exists."),
+        "Enter the 1Password account." => t("Enter the 1Password account."),
+        _ => issue.to_owned(),
+    }
+}
+
 /// The references in `value`'s top-level fields, and in its keyed records, to `provider`, as
 /// (field, key) pairs (`secretReferencesInSettings`).
 fn references(value: &Value, provider: &str) -> Vec<(String, Option<String>)> {
@@ -169,7 +182,7 @@ pub fn provider_uses(settings: &Value, provider: &str) -> Vec<String> {
                     .fields
                     .iter()
                     .find(|f| f.key == field)
-                    .map(|f| f.label.to_owned())
+                    .map(|f| drivers::field_text(f.label))
                     .unwrap_or_else(|| titleize(field))
             }));
         }
@@ -224,7 +237,7 @@ pub fn provider_uses(settings: &Value, provider: &str) -> Vec<String> {
     ] {
         let credential = credentials.and_then(|c| c.get(id)).unwrap_or(&Value::Null);
         if credential.is_object() && str_field(credential, "provider") == Some(provider) {
-            uses.push(format!("Voice · {label}"));
+            uses.push(t_with("Voice · {provider}", &[("provider", label)]));
         }
     }
     uses
@@ -302,7 +315,7 @@ impl SettingsView {
             .map(|(_, label, account)| (label.clone(), account.clone()))
             .unwrap_or_default();
         let drafts = &mut self.providers.drafts;
-        let name = secret_fields::live(drafts, format!("{prefix}-name"), &label, "Personal", false, window, cx);
+        let name = secret_fields::live(drafts, format!("{prefix}-name"), &label, &t("Personal"), false, window, cx);
         let account = secret_fields::live(
             drafts,
             format!("{prefix}-account"),
@@ -351,7 +364,7 @@ impl SettingsView {
         let settings_supported =
             config.raw.get("secretProviderSettings").and_then(Value::as_bool) == Some(true);
         let message = |text: String| {
-            kit::section("Secret providers")
+            kit::section(t("Secret providers"))
                 .child(
                     div()
                         .px_4()
@@ -363,21 +376,21 @@ impl SettingsView {
                 .into_any_element()
         };
         if connected && has_config && !settings_supported {
-            return vec![message(format!(
-                "Update T3 Code on {} to manage its secret providers.",
-                self.environment_label(cx)
+            return vec![message(t_text(
+                "Update T3 Code on {1} to manage its secret providers.",
+                &[&self.environment_label(cx)],
+                None,
             ))];
         }
         if !connected {
-            return vec![message(
-                "Connect an environment to manage the secret providers its provider variables read from."
-                    .into(),
-            )];
+            return vec![message(t_jsx(
+                "Connect an environment to manage the secret providers its provider variables read from.",
+            ))];
         }
         let providers = self.secret_providers(cx);
         let rows: Vec<AnyElement> = if providers.is_empty() {
-            vec![kit::row("secret-providers-empty", "No secret providers configured.")
-                .desc("Add a 1Password account, then pick it as the source of a provider variable.")
+            vec![kit::row("secret-providers-empty", t("No secret providers configured."))
+                .desc(t("Add a 1Password account, then pick it as the source of a provider variable."))
                 .into_any_element()]
         } else {
             providers
@@ -416,9 +429,9 @@ impl SettingsView {
                                         .cursor_pointer()
                                         .hover(|s| s.text_color(theme.foreground))
                                         .tooltip(tip(if revealed {
-                                            "Click to hide account"
+                                            t("Click to hide account")
                                         } else {
-                                            "Click to reveal account"
+                                            t("Click to reveal account")
                                         }))
                                         .child(if revealed {
                                             account.clone()
@@ -436,9 +449,9 @@ impl SettingsView {
                                 .into_any_element()
                         }
                         None => div()
-                            .child(format!(
-                                "Unsupported provider ({})",
-                                str_field(provider, "kind").unwrap_or_default()
+                            .child(t_with(
+                                "Unsupported provider ({kind})",
+                                &[("kind", str_field(provider, "kind").unwrap_or_default())],
                             ))
                             .into_any_element(),
                     };
@@ -447,7 +460,7 @@ impl SettingsView {
                         xs_button(
                             SharedString::from(format!("edit-secret-provider-{id}")),
                             None,
-                            "Edit",
+                            t_jsx("Edit"),
                             Variant::Ghost,
                             true,
                             cx,
@@ -460,7 +473,7 @@ impl SettingsView {
                     let remove = xs_button(
                         SharedString::from(format!("remove-secret-provider-{id}")),
                         None,
-                        "Remove",
+                        t_jsx("Remove"),
                         Variant::Ghost,
                         true,
                         cx,
@@ -486,14 +499,14 @@ impl SettingsView {
         let add = xs_button(
             "add-secret-provider",
             Some(Lucide::Plus),
-            "Add provider",
+            t_jsx("Add provider"),
             Variant::Outline,
             true,
             cx,
         )
         .on_click(cx.listener(|this, _, window, cx| this.open_secret_dialog(None, window, cx)));
         vec![
-            kit::section("Secret providers")
+            kit::section(t("Secret providers"))
                 .header_action(add)
                 .children(rows)
                 .into_any_element(),
@@ -516,14 +529,16 @@ impl SettingsView {
             let uses = provider_uses(self.settings(cx), &id);
             let body = if uses.is_empty() {
                 vec![secret_fields::alert_description(
-                    format!("Nothing reads from {label}. The secrets themselves are untouched."),
+                    t_text("Nothing reads from {1}. The secrets themselves are untouched.", &[&label], None),
                     cx,
                 )]
             } else {
                 vec![
                     secret_fields::alert_description(
-                        format!(
-                            "These read from {label} and will be unset. The secrets themselves are untouched."
+                        t_text(
+                            "These read from {1} and will be unset. The secrets themselves are untouched.",
+                            &[&label],
+                            None,
                         ),
                         cx,
                     ),
@@ -546,9 +561,9 @@ impl SettingsView {
             };
             let popup = secret_fields::alert(
                 "remove-secret-provider",
-                format!("Remove {label}?"),
+                t_text("Remove {1}?", &[&label], None),
                 body,
-                "Remove provider",
+                t_jsx("Remove provider"),
                 close_removing,
                 confirm_removing,
                 cx,
@@ -595,20 +610,22 @@ impl SettingsView {
         }
         self.providers.secrets.watched = watched;
         let error = |text: Option<&'static str>| {
-            text.map(|text| div().tw_xs().text_color(theme.danger).child(text))
+            text.map(|text| div().tw_xs().text_color(theme.danger).child(issue_text(text)))
         };
         let environment = self.environment_label(cx);
         let blocked = submitted && result.is_err();
         let popup = dialog::popup("secret-provider-popup", 448., cx)
             .child(secret_fields::header(
                 match &editing {
-                    Some((_, label, _)) => format!("Edit {label}"),
-                    None => "Add a 1Password provider".into(),
+                    Some((_, label, _)) => t_with("Edit {label}", &[("label", label)]),
+                    None => t("Add a 1Password provider"),
                 },
                 Some(
                     div()
-                        .child(format!(
-                            "Provider variables on {environment} can read values from it by name. Values are read with the op CLI on that server when a provider starts."
+                        .child(t_text(
+                            "Provider variables on {1} can read values from it by name. Values are read with the op CLI on that server when a provider starts.",
+                            &[&environment],
+                            None,
                         ))
                         .into_any_element(),
                 ),
@@ -619,7 +636,7 @@ impl SettingsView {
                 secret_fields::panel()
                     .child(
                         secret_fields::field(
-                            "Name",
+                            t_jsx("Name"),
                             secret_fields::input(&name, name_error.is_some(), false, cx),
                             cx,
                         )
@@ -627,20 +644,20 @@ impl SettingsView {
                     )
                     .child(
                         secret_fields::field(
-                            "Account",
+                            t_jsx("Account"),
                             secret_fields::input(&account, account_error.is_some(), false, cx),
                             cx,
                         )
                         .children(error(account_error))
-                        .child(div().tw_xs().text_color(theme.muted_foreground).child(
+                        .child(div().tw_xs().text_color(theme.muted_foreground).child(t_jsx(
                             "The account shorthand, sign-in address without https://, or ID that op account list shows.",
-                        )),
+                        ))),
                     ),
             )
             .child(
                 secret_fields::bare_footer()
                     .child(
-                        dialog::button("secret-provider-cancel", None, "Cancel", Variant::Outline, cx)
+                        dialog::button("secret-provider-cancel", None, t_jsx("Cancel"), Variant::Outline, cx)
                             .on_click(cx.listener(|this, _, window, cx| close_dialog(this, window, cx))),
                     )
                     .child(
@@ -648,9 +665,9 @@ impl SettingsView {
                             "secret-provider-save",
                             None,
                             if editing.is_some() {
-                                "Save changes"
+                                t("Save changes")
                             } else {
-                                "Add provider"
+                                t("Add provider")
                             },
                             Variant::Primary,
                             !blocked,

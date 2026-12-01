@@ -184,3 +184,22 @@ pub fn code(text: impl Into<SharedString>, cx: &App) -> Div {
         .font_family(cx.theme().mono_font_family.clone())
         .child(text.into())
 }
+
+/// `panes::info_button` for a tooltip that is not a `&'static str`, as translated copy is.
+pub fn info_button(id: impl Into<ElementId>, tooltip: impl Into<SharedString>, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let (accent, foreground) = (theme.accent, theme.foreground);
+    div()
+        .id(id.into())
+        .size(px(20.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .text_color(theme.muted_foreground)
+        .hover(move |s| s.bg(accent).text_color(foreground))
+        .tooltip(crate::ui::widgets::tip(tooltip))
+        .child(lucide(Lucide::Info).size(px(14.)))
+        .into_any_element()
+}

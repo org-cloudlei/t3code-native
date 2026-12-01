@@ -2,6 +2,9 @@
 //! its sign-in.
 
 use super::auth::{AuthSection, Watch, failure_text, live_provider, watch};
+use crate::i18n::t_jsx;
+use super::jsx::confirm_answers;
+use crate::i18n::{t, t_with};
 use super::drivers;
 use crate::model::str_field;
 use crate::model::toast::Toast;
@@ -79,8 +82,8 @@ impl AntigravitySetup {
                 this.pending = None;
                 match result {
                     Ok(Ok(_)) => {}
-                    Ok(Err(error)) => this.error = Some(failure_text(&error, "Provider setup failed.")),
-                    Err(_) => this.error = Some("Provider setup failed. Try again.".into()),
+                    Ok(Err(error)) => this.error = Some(failure_text(&error, &t("Provider setup failed."))),
+                    Err(_) => this.error = Some(t("Provider setup failed. Try again.")),
                 }
                 cx.notify();
             });
@@ -112,7 +115,7 @@ impl AntigravitySetup {
         cx.spawn(async move |_, cx| {
             if let Ok(Err(error)) = reply.recv().await {
                 cx.update(|cx| {
-                    stores.show_toast(Toast::error("Could not update provider instance").error_description(error), cx)
+                    stores.show_toast(Toast::error(t("Could not update provider instance")).error_description(error), cx)
                 });
             }
         })
@@ -123,11 +126,12 @@ impl AntigravitySetup {
         let environment = self.stores.config.read(cx).config.environment_label();
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!(
-                "Remove the downloaded Antigravity runtime from {environment}? Google sign-in and thread history are kept."
+            &t_with(
+                "Remove the downloaded Antigravity runtime from {environment}? Google sign-in and thread history are kept.",
+                &[("environment", &environment)],
             ),
             None,
-            &["Confirm", "Cancel"],
+            &confirm_answers(),
             cx,
         );
         cx.spawn(async move |this, cx| {
@@ -150,8 +154,8 @@ impl Render for AntigravitySetup {
         let provider = live_provider(&self.stores, &self.instance_id, cx);
         let id = self.instance_id.clone();
         let mut rows: Vec<AnyElement> = vec![
-            kit::row(format!("{id}-setup-environment"), "Environment")
-                .desc("Device that runs this provider.")
+            kit::row(format!("{id}-setup-environment"), t("Environment"))
+                .desc(t("Device that runs this provider."))
                 .control(
                     v_flex()
                         .min_w_0()
@@ -164,7 +168,7 @@ impl Render for AntigravitySetup {
                                 kit::outline_button(
                                     SharedString::from(format!("{id}-enable")),
                                     None,
-                                    "Enable Antigravity",
+                                    t_jsx("Enable Antigravity"),
                                     true,
                                     cx,
                                 )
@@ -176,8 +180,8 @@ impl Render for AntigravitySetup {
         ];
         match provider.as_ref().filter(|p| p.get("setup").is_some_and(|s| s.is_object())) {
             None => rows.push(
-                kit::row(format!("{id}-update-required"), "Update required")
-                    .desc("Update this environment to manage Antigravity.")
+                kit::row(format!("{id}-update-required"), t("Update required"))
+                    .desc(t("Update this environment to manage Antigravity."))
                     .into_any_element(),
             ),
             Some(provider) => {
@@ -199,23 +203,30 @@ impl Render for AntigravitySetup {
                     .and_then(Value::as_u64)
                     .unwrap_or(0);
                 let status_message = match (installation, install_phase) {
-                    (None, _) => "Checking the Antigravity runtime.".to_owned(),
+                    (None, _) => t("Checking the Antigravity runtime."),
                     (_, "downloading") => match total {
-                        None => format!("Downloading {} MB.", megabytes(downloaded)),
-                        Some(total) => format!("Downloading {} MB of {} MB.", megabytes(downloaded), megabytes(total)),
+                        None => t_with("Downloading {downloaded} MB.", &[("downloaded", &megabytes(downloaded))]),
+                        Some(total) => t_with(
+                            "Downloading {downloaded} MB of {total} MB.",
+                            &[("downloaded", &megabytes(downloaded)), ("total", &megabytes(total))],
+                        ),
                     },
-                    (_, "extracting") => "Extracting Antigravity.".into(),
-                    (_, "verifying") => "Checking the downloaded runtime.".into(),
-                    _ if installed => "Installed.".into(),
-                    _ if custom_binary => if enabled {
-                        "The configured Antigravity runtime is unavailable."
-                    } else {
-                        "The configured Antigravity runtime has not been checked."
+                    (_, "extracting") => t("Extracting Antigravity."),
+                    (_, "verifying") => t("Checking the downloaded runtime."),
+                    _ if installed => t("Installed."),
+                    _ if custom_binary => {
+                        if enabled {
+                            t("The configured Antigravity runtime is unavailable.")
+                        } else {
+                            t("The configured Antigravity runtime has not been checked.")
+                        }
                     }
-                    .into(),
                     _ => match total.filter(|t| *t > 0) {
-                        Some(total) => format!("{} MB download.", total.div_ceil(1_000_000)),
-                        None => "Not installed.".into(),
+                        Some(total) => t_with(
+                            "{size} MB download.",
+                            &[("size", &crate::i18n::number(total.div_ceil(1_000_000)))],
+                        ),
+                        None => t("Not installed."),
                     },
                 };
                 let install_message = installation
@@ -226,7 +237,7 @@ impl Render for AntigravitySetup {
                     && installation.and_then(|i| str_field(i, "operationId")).is_some()
                 {
                     Some(
-                        kit::outline_button(SharedString::from(format!("{id}-install-cancel")), None, "Cancel installation", !disabled, cx)
+                        kit::outline_button(SharedString::from(format!("{id}-install-cancel")), None, t_jsx("Cancel installation"), !disabled, cx)
                             .w_full()
                             .justify_center()
                             .when(!disabled, |b| {
@@ -240,16 +251,16 @@ impl Render for AntigravitySetup {
                     let version = installation.and_then(|i| str_field(i, "version"));
                     let label = if installed_version.is_some() {
                         if version.is_some() && version != installed_version {
-                            "Update Antigravity"
+                            t("Update Antigravity")
                         } else {
-                            "Reinstall Antigravity"
+                            t("Reinstall Antigravity")
                         }
                     } else if matches!(install_phase, "failed" | "cancelled") {
-                        "Retry installation"
+                        t("Retry installation")
                     } else if installed {
-                        "Install managed runtime"
+                        t("Install managed runtime")
                     } else {
-                        "Install Antigravity"
+                        t("Install Antigravity")
                     };
                     let enabled = !disabled && !auth_active;
                     Some(
@@ -279,7 +290,7 @@ impl Render for AntigravitySetup {
                         .justify_center()
                         .rounded(px(8.))
                         .text_color(theme.muted_foreground)
-                        .tooltip(tip("Remove downloaded runtime"))
+                        .tooltip(tip(t_jsx("Remove downloaded runtime")))
                         .child(super::layout::trash_2().size(px(14.)))
                         .when(!enabled, |d| d.opacity(0.64))
                         .when(enabled, |d| {
@@ -300,15 +311,15 @@ impl Render for AntigravitySetup {
                 });
                 let mut notes = v_flex().gap_2();
                 if custom_binary {
-                    notes = notes.child("Uses the custom binary path below. Installation keeps that path.");
+                    notes = notes.child(t_jsx("Uses the custom binary path below. Installation keeps that path."));
                 }
                 if !installed && !can_install {
-                    notes = notes.child(
+                    notes = notes.child(t_jsx(
                         "Automatic installation unavailable. Set a binary path or use another environment.",
-                    );
+                    ));
                 }
-                let mut runtime = kit::row(format!("{id}-runtime"), "Runtime")
-                    .desc("Install and manage Antigravity.")
+                let mut runtime = kit::row(format!("{id}-runtime"), t("Runtime"))
+                    .desc(t("Install and manage Antigravity."))
                     .control(
                         v_flex()
                             .w(px(224.))

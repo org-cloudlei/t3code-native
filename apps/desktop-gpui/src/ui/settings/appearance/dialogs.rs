@@ -1,7 +1,9 @@
 //! The theme library's dialogs: "Add a theme" (`ThemeImportDialog.tsx`) and removing device
 //! themes (`ThemeLibrary`'s `AlertDialog`). They open in the window's dialog layer.
 
+use crate::i18n::{t, t_with};
 use crate::state::{Stores, Toast};
+use crate::i18n::t_jsx;
 use crate::theme::custom::{self, CustomTheme};
 use crate::theme::{self, Appearance};
 use crate::ui::details::overlay;
@@ -31,10 +33,9 @@ fn format_bytes(bytes: u64) -> String {
 
 fn oversized(bytes: u64) -> Option<String> {
     (bytes > MAX_FILE_BYTES).then(|| {
-        format!(
-            "That file is {}. Theme files are only a few KB, so this one was not read (limit {}).",
-            format_bytes(bytes),
-            format_bytes(MAX_FILE_BYTES)
+        t_with(
+            "That file is {size}. Theme files are only a few KB, so this one was not read (limit {limit}).",
+            &[("size", &format_bytes(bytes)), ("limit", &format_bytes(MAX_FILE_BYTES))],
         )
     })
 }
@@ -57,7 +58,7 @@ fn is_vscode_theme(value: &Value) -> bool {
 /// `parseThemeImport` for T3 Code theme files.
 fn parse_import(source: &str) -> Result<CustomTheme, String> {
     let value: Value =
-        serde_json::from_str(source).map_err(|_| "That theme file is not valid JSON.".to_owned())?;
+        serde_json::from_str(source).map_err(|_| t("That theme file is not valid JSON."))?;
     if is_vscode_theme(&value) {
         return Err(
             "Importing VS Code themes is not available in the native desktop client yet.".into(),
@@ -113,20 +114,20 @@ fn select_imported(theme: &CustomTheme, cx: &mut App) {
     let (description, half) = match modes.as_slice() {
         [mode] => (
             if mode.is_dark() {
-                "It’s now your dark theme."
+                t("It’s now your dark theme.")
             } else {
-                "It’s now your light theme."
+                t("It’s now your light theme.")
             },
             Some(*mode),
         ),
-        _ => ("It’s now active.", None),
+        _ => (t("It’s now active."), None),
     };
     match half {
         Some(mode) => theme::assign_half(mode, Some(theme.id().to_owned()), cx),
         None => theme::set_theme(Some(theme.id().to_owned()), cx),
     }
     stores.show_toast(
-        Toast::success(format!("{} added", theme.label())).description(description),
+        Toast::success(t_with("{label} added", &[("label", theme.label())])).description(description),
         cx,
     );
 }
@@ -136,11 +137,12 @@ fn announce_many(themes: &[CustomTheme], updated: bool, cx: &mut App) {
     let Some(first) = themes.first() else {
         return;
     };
-    let title = match (themes.len(), updated) {
-        (1, false) => format!("{} added", first.label()),
-        (1, true) => format!("{} updated", first.label()),
-        (n, false) => format!("{n} themes added"),
-        (n, true) => format!("{n} themes updated"),
+    let count = crate::i18n::number(themes.len());
+    let args = [("count", count.as_str()), ("label", first.label())];
+    let title = if updated {
+        t_with("{count, plural, =1 {{label} updated} other {{count} themes updated}}", &args)
+    } else {
+        t_with("{count, plural, =1 {{label} added} other {{count} themes added}}", &args)
     };
     let labels: Vec<&str> = themes.iter().map(|t| t.label()).collect();
     Stores::get(cx).show_toast(Toast::success(title).description(labels.join(", ")), cx);
@@ -198,7 +200,7 @@ impl ImportDialog {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Choose files".into()),
+            prompt: Some(t("Choose files").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else {
@@ -229,8 +231,7 @@ impl ImportDialog {
                             self.error = None;
                         }
                         Err(_) => {
-                            self.error =
-                                Some("Could not read that file. Paste the JSON below instead.".into())
+                            self.error = Some(t("Could not read that file. Paste the JSON below instead."))
                         }
                     }
                 }
@@ -255,7 +256,7 @@ impl ImportDialog {
                 continue;
             }
             match std::fs::read_to_string(path)
-                .map_err(|_| "not a theme file".to_owned())
+                .map_err(|_| t("not a theme file"))
                 .and_then(|text| parse_import(&text))
             {
                 Ok(theme) => parsed.push(theme),
@@ -328,7 +329,7 @@ impl ImportDialog {
                 return Ok(candidate);
             }
         }
-        Err(format!("Too many copies of \"{}\".", theme.label()))
+        Err(t_with("Too many copies of \"{label}\".", &[("label", theme.label())]))
     }
 
     /// `resolveConflicts`.
@@ -384,7 +385,7 @@ impl ImportDialog {
 fn sm_button(
     id: &'static str,
     icon: Option<Lucide>,
-    label: &'static str,
+    label: impl Into<SharedString>,
     variant: Variant,
     enabled: bool,
     cx: &App,
@@ -410,7 +411,7 @@ impl Render for ImportDialog {
                         .border_color(theme.border.opacity(0.7))
                         .bg(theme.muted.opacity(0.2))
                         .p_3()
-                        .child(div().tw_sm().font_weight(FontWeight::MEDIUM).child("Already installed"))
+                        .child(div().tw_sm().font_weight(FontWeight::MEDIUM).child(t_jsx("Already installed")))
                         .child(div().mt_1().tw_xs().text_color(muted).child(labels.join(", "))),
                 )
                 .child(
@@ -418,22 +419,22 @@ impl Render for ImportDialog {
                         .flex_wrap()
                         .gap_2()
                         .child(
-                            sm_button("theme-update-existing", None, "Update existing", Variant::Primary, true, cx)
+                            sm_button("theme-update-existing", None, t_jsx("Update existing"), Variant::Primary, true, cx)
                                 .on_click(cx.listener(|this, _, window, cx| this.resolve(true, window, cx))),
                         )
                         .child(
-                            sm_button("theme-keep-both", None, "Keep both", Variant::Outline, true, cx)
+                            sm_button("theme-keep-both", None, t_jsx("Keep both"), Variant::Outline, true, cx)
                                 .on_click(cx.listener(|this, _, window, cx| this.resolve(false, window, cx))),
                         )
                         .child(
-                            sm_button("theme-conflict-back", None, "Back", Variant::Ghost, true, cx)
+                            sm_button("theme-conflict-back", None, t_jsx("Back"), Variant::Ghost, true, cx)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.conflicts = None;
                                     cx.notify();
                                 })),
                         )
                         .child(
-                            sm_button("theme-conflict-cancel", None, "Cancel", Variant::Ghost, true, cx)
+                            sm_button("theme-conflict-cancel", None, t_jsx("Cancel"), Variant::Ghost, true, cx)
                                 .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
                         ),
                 )
@@ -462,12 +463,12 @@ impl Render for ImportDialog {
                 .child(
                     v_flex()
                         .min_w_0()
-                        .child(div().tw_sm().font_weight(FontWeight::MEDIUM).child("Theme file"))
+                        .child(div().tw_sm().font_weight(FontWeight::MEDIUM).child(t_jsx("Theme file")))
                         .child(
                             div().truncate().tw_xs().text_color(muted).child(
                                 self.file_name
                                     .clone()
-                                    .unwrap_or_else(|| "Drop T3 Code or VS Code .json files".into()),
+                                    .unwrap_or_else(|| t("Drop T3 Code or VS Code .json files")),
                             ),
                         ),
                 )
@@ -475,7 +476,7 @@ impl Render for ImportDialog {
                     sm_button(
                         "theme-choose-files",
                         Some(Lucide::Download),
-                        if self.reading { "Reading…" } else { "Choose files" },
+                        if self.reading { t("Reading…") } else { t("Choose files") },
                         Variant::Outline,
                         !self.reading,
                         cx,
@@ -504,7 +505,7 @@ impl Render for ImportDialog {
                     .font_family(theme.mono_font_family.clone())
                     .text_size(px(12.))
                     .line_height(px(20.))
-                    .child(Textarea::new(&self.json).appearance(false).xsmall().h_full().aria_label("Theme JSON")),
+                    .child(Textarea::new(&self.json).appearance(false).xsmall().h_full().aria_label(t("Theme JSON"))),
             );
             let can_add = !self.json_text.trim().is_empty() && !self.reading;
             v_flex()
@@ -513,7 +514,7 @@ impl Render for ImportDialog {
                 .child(
                     v_flex()
                         .gap_2()
-                        .child(div().tw_sm().font_weight(FontWeight::MEDIUM).child("Theme JSON"))
+                        .child(div().tw_sm().font_weight(FontWeight::MEDIUM).child(t_jsx("Theme JSON")))
                         .child(editor),
                 )
                 .child(
@@ -521,14 +522,14 @@ impl Render for ImportDialog {
                         .justify_end()
                         .gap_2()
                         .child(
-                            dialog::button("theme-import-cancel", None, "Cancel", Variant::Ghost, cx)
+                            dialog::button("theme-import-cancel", None, t_jsx("Cancel"), Variant::Ghost, cx)
                                 .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
                         )
                         .child(
                             dialog::button_with(
                                 "theme-import-add",
                                 Some(Lucide::Plus),
-                                "Add theme",
+                                t_jsx("Add theme"),
                                 Variant::Primary,
                                 can_add,
                                 cx,
@@ -548,7 +549,7 @@ impl Render for ImportDialog {
                     .text_size(px(11.))
                     .line_height(px(16.))
                     .text_color(muted)
-                    .child(crate::ui::tracked::tracked("OR IMPORT A FILE", 0.05)),
+                    .child(crate::ui::tracked::tracked(t_jsx("or import a file").to_uppercase(), 0.05)),
             )
             .child(div().h_px().flex_1().bg(theme.border));
         let search = v_flex()
@@ -592,7 +593,7 @@ impl Render for ImportDialog {
             .child(
                 dialog::popup("theme-import-popup", 768., cx)
                     .overflow_hidden()
-                    .child(dialog::header("Add a theme", None, cx))
+                    .child(dialog::header(t_jsx("Add a theme"), None, cx))
                     .child(dialog::close_button("theme-import-close", cx).on_click(cx.listener(
                         |this, _, window, cx| this.close(window, cx),
                     )))
@@ -675,13 +676,16 @@ impl Render for RemoveDialog {
             .unwrap_or_else(|| self.theme.label().to_owned());
         let (title, description) = if collection {
             (
-                format!("Remove themes from “{collection_label}”?"),
-                "Select the variants you want to remove. You can restore them by importing the extension again.",
+                t_with(
+                    "Remove themes from “{removeDialogCollectionLabel}”?",
+                    &[("removeDialogCollectionLabel", &collection_label)],
+                ),
+                t("Select the variants you want to remove. You can restore them by importing the extension again."),
             )
         } else {
             (
-                format!("Remove “{}”?", self.theme.label()),
-                "You can bring it back anytime by importing its JSON file.",
+                t_with("Remove “{label}”?", &[("label", self.theme.label())]),
+                t("You can bring it back anytime by importing its JSON file."),
             )
         };
         let grid = collection.then(|| {
@@ -785,12 +789,12 @@ impl Render for RemoveDialog {
         let count = self.ids.len();
         let confirm_label: SharedString = if collection {
             if count > 0 {
-                format!("Remove selected ({count})").into()
+                t_with("Remove selected ({count})", &[("count", &crate::i18n::number(count))]).into()
             } else {
-                "Remove selected".into()
+                t("Remove selected").into()
             }
         } else {
-            "Remove theme".into()
+            t("Remove theme").into()
         };
         dialog::overlay("remove-theme-dialog", cx)
             .track_focus(&self.focus)
@@ -808,7 +812,7 @@ impl Render for RemoveDialog {
                     .child(
                         dialog::footer(cx)
                             .child(
-                                dialog::button("remove-theme-cancel", None, "Cancel", Variant::Outline, cx)
+                                dialog::button("remove-theme-cancel", None, t_jsx("Cancel"), Variant::Outline, cx)
                                     .on_click(|_, window, cx| overlay::close(window, cx)),
                             )
                             .child(

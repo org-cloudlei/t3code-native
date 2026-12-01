@@ -2,6 +2,8 @@
 //! CLIProxyAPI hubs and HTTP quota endpoints whose quotas Usage shows beside the providers.
 
 use super::form;
+use crate::i18n::t_jsx;
+use crate::i18n::{t, t_text, t_with};
 use super::secret_fields::{self, Key};
 use crate::model::str_field;
 use crate::ui::dialog::{self, Variant};
@@ -170,7 +172,7 @@ impl SettingsView {
             drafts,
             format!("{prefix}-label"),
             "",
-            "Defaults to the hub's host name",
+            &t("Defaults to the hub's host name"),
             false,
             window,
             cx,
@@ -226,7 +228,7 @@ impl SettingsView {
         let _ = self.usage_fields(window, cx);
         let sources = self.usage_sources(cx);
         let rows: Vec<AnyElement> = if sources.is_empty() {
-            vec![kit::row("usage-sources-empty", "No usage sources configured.").into_any_element()]
+            vec![kit::row("usage-sources-empty", t("No usage sources configured.")).into_any_element()]
         } else {
             sources
                 .iter()
@@ -238,15 +240,15 @@ impl SettingsView {
                         .unwrap_or(&url)
                         .to_owned();
                     let kind = if str_field(source, "kind") == Some("http") {
-                        "HTTP quota source"
+                        t("HTTP quota source")
                     } else {
-                        CLI_PROXY_NAME
+                        CLI_PROXY_NAME.to_owned()
                     };
                     let enabled = source.get("enabled").and_then(Value::as_bool) != Some(false);
                     let mut description = if enabled {
-                        kind.to_owned()
+                        kind
                     } else {
-                        format!("{kind} · Disabled")
+                        t_with("{name} · Disabled", &[("name", &kind)])
                     };
                     if label != url {
                         description.push_str(&format!(" · {url}"));
@@ -258,7 +260,7 @@ impl SettingsView {
                             xs_button(
                                 SharedString::from(format!("remove-usage-source-{id}")),
                                 None,
-                                "Remove",
+                                t_jsx("Remove"),
                                 Variant::Ghost,
                                 true,
                                 cx,
@@ -280,17 +282,17 @@ impl SettingsView {
                 })
                 .collect()
         };
-        let add = |id: &'static str, label: &'static str, http: bool, cx: &mut Context<Self>| {
+        let add = |id: &'static str, label: String, http: bool, cx: &mut Context<Self>| {
             xs_button(id, Some(Lucide::Plus), label, Variant::Outline, true, cx)
                 .on_click(cx.listener(move |this, _, window, cx| this.open_usage_dialog(http, window, cx)))
         };
         let header = gpui_kit::component::h_flex()
             .gap_2()
-            .child(add("add-usage-hub", "Add hub", false, cx))
-            .child(add("add-usage-http", "Add HTTP source", true, cx));
+            .child(add("add-usage-hub", t_jsx("Add hub"), false, cx))
+            .child(add("add-usage-http", t_jsx("Add HTTP source"), true, cx));
         let _ = theme;
         Some(
-            kit::section("Usage providers")
+            kit::section(t("Usage providers"))
                 .header_action(header)
                 .children(rows)
                 .into_any_element(),
@@ -306,12 +308,12 @@ impl SettingsView {
         if let Some((_, label)) = self.providers.usage.removing.clone() {
             let popup = secret_fields::alert(
                 "remove-usage-source",
-                format!("Remove {label}?"),
+                t_text("Remove {1}?", &[&label], None),
                 vec![secret_fields::alert_description(
-                    "The saved connection and its credentials are removed from this environment.",
+                    t_jsx("The saved connection and its credentials are removed from this environment."),
                     cx,
                 )],
-                "Remove",
+                t_jsx("Remove"),
                 close_removing,
                 confirm_removing,
                 cx,
@@ -351,18 +353,20 @@ impl SettingsView {
         let can_save = self.usage_draft(&fields, cx).is_some();
         let environment = self.environment_label(cx);
         let description = if http {
-            format!("Read quotas from an endpoint on {environment}.")
+            t_text("Read quotas from an endpoint on {1}.", &[&environment], None)
         } else {
-            format!(
-                "Show the quota of every Codex, Claude, and Grok account the hub pools, next to the providers on {environment}. The key stays on that server."
+            t_text(
+                "Show the quota of every Codex, Claude, and Grok account the hub pools, next to the providers on {1}. The key stays on that server.",
+                &[&environment],
+                None,
             )
         };
         let popup = dialog::popup("usage-source-popup", 448., cx)
             .child(secret_fields::header(
                 if http {
-                    "Add an HTTP quota source"
+                    t_jsx("Add an HTTP quota source")
                 } else {
-                    "Add a CLIProxyAPI hub"
+                    t_jsx("Add a CLIProxyAPI hub")
                 },
                 Some(div().child(description).into_any_element()),
                 None,
@@ -371,21 +375,21 @@ impl SettingsView {
             .child(
                 secret_fields::panel()
                     .child(secret_fields::field(
-                        if http { "Endpoint URL" } else { "Hub URL" },
+                        if http { t_jsx("Endpoint URL") } else { t_jsx("Hub URL") },
                         secret_fields::input(&fields.url, false, false, cx),
                         cx,
                     ))
                     .child(secret_fields::field(
                         if http {
-                            "Bearer token (optional)"
+                            t_jsx("Bearer token (optional)")
                         } else {
-                            "Management key"
+                            t_jsx("Management key")
                         },
                         fields.key.element,
                         cx,
                     ))
                     .child(secret_fields::field(
-                        "Label (optional)",
+                        t_jsx("Label (optional)"),
                         secret_fields::input(&fields.label, false, false, cx),
                         cx,
                     )),
@@ -393,14 +397,14 @@ impl SettingsView {
             .child(
                 secret_fields::bare_footer()
                     .child(
-                        dialog::button("usage-source-cancel", None, "Cancel", Variant::Outline, cx)
+                        dialog::button("usage-source-cancel", None, t_jsx("Cancel"), Variant::Outline, cx)
                             .on_click(cx.listener(|this, _, window, cx| close_adding(this, window, cx))),
                     )
                     .child(
                         dialog::button_with(
                             "usage-source-save",
                             None,
-                            if http { "Add source" } else { "Add hub" },
+                            if http { t_jsx("Add source") } else { t_jsx("Add hub") },
                             Variant::Primary,
                             can_save,
                             cx,

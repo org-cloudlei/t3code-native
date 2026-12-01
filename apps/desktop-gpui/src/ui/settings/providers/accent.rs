@@ -216,9 +216,9 @@ pub fn accent_picker(
                 .child(lucide(Lucide::Plus).size(px(16.))),
         })
         .tooltip(tip(if normalized.is_some() {
-            format!("Change accent color for {display_name}")
+            crate::i18n::t_with("Change accent color for {provider}", &[("provider", display_name)])
         } else {
-            format!("Add accent color for {display_name}")
+            crate::i18n::t_with("Add accent color for {provider}", &[("provider", display_name)])
         }));
     let has_color = normalized.is_some();
     let close_picker = picker.clone();
@@ -261,7 +261,7 @@ pub fn accent_picker(
                                         layout::compact_button(
                                             "accent-add",
                                             None,
-                                            "Add color",
+                                            crate::i18n::t_jsx("Add color"),
                                             Variant::Primary,
                                             true,
                                             cx,
@@ -282,7 +282,7 @@ pub fn accent_picker(
                             layout::compact_button(
                                 "accent-clear",
                                 Some(Lucide::X),
-                                "Clear color",
+                                crate::i18n::t_jsx("Clear color"),
                                 Variant::GhostMuted,
                                 true,
                                 cx,

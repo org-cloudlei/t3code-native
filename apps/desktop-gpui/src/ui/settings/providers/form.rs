@@ -8,7 +8,9 @@
 
 use super::drafts::{DraftOptions, Drafts};
 use super::drivers::{self, Control, Driver, EnvField, Field};
+use crate::i18n::t_jsx;
 use super::layout;
+use crate::i18n::{t, t_ctx, t_with};
 use crate::model::str_field;
 use crate::state::Stores;
 use crate::ui::popup;
@@ -231,14 +233,14 @@ fn secret_input(
     cx: &mut App,
 ) -> AnyElement {
     let placeholder = if configured {
-        "Stored secret, enter a new value to replace"
+        t("Stored secret, enter a new value to replace")
     } else {
-        placeholder.unwrap_or("Not set")
+        placeholder.map_or_else(|| t("Not set"), str::to_owned)
     };
     let state = drafts.input(
         key,
         "",
-        placeholder,
+        &placeholder,
         DraftOptions {
             masked: true,
             ..Default::default()
@@ -394,7 +396,10 @@ pub fn secret_source_input<T: 'static>(
                         div()
                             .tw_2xs()
                             .text_color(theme.danger)
-                            .child("Use a 1Password reference like op://vault/item/field."),
+                            .child(t_with(
+                                "Use a 1Password reference like {example}.",
+                                &[("example", "op://vault/item/field")],
+                            )),
                     )
                 })
                 .into_any_element()
@@ -440,7 +445,7 @@ fn source_select(
         }
     };
     let title = match &value {
-        None => "Value".to_owned(),
+        None => t_ctx("Value", "secret source: a value typed in directly"),
         Some(id) => sources
             .iter()
             .find(|s| &s.id == id)
@@ -476,7 +481,7 @@ fn source_select(
                 .size(px(14.))
                 .text_color(theme.muted_foreground.opacity(0.7)),
         );
-    let mut items: Vec<(Option<String>, String, u8)> = vec![(None, "Value".into(), 0)];
+    let mut items: Vec<(Option<String>, String, u8)> = vec![(None, t_ctx("Value", "secret source: a value typed in directly"), 0)];
     items.extend(sources.iter().map(|s| (Some(s.id.clone()), s.label.clone(), 1)));
     if !known && let Some(value) = &value {
         items.push((Some(value.clone()), value.clone(), 2));
@@ -539,9 +544,9 @@ fn check_button<T: 'static>(
         .filter(|(k, _)| *k == secret_key)
         .map(|(_, s)| s.clone());
     let description = match &state {
-        None => "Check that the secret resolves".to_owned(),
-        Some(Check::Checking) => "Checking the secret".into(),
-        Some(Check::Resolved) => "Secret resolved".into(),
+        None => t("Check that the secret resolves"),
+        Some(Check::Checking) => t("Checking the secret"),
+        Some(Check::Resolved) => t("Secret resolved"),
         Some(Check::Failed(detail)) => detail.clone(),
     };
     let icon: AnyElement = match &state {
@@ -600,7 +605,7 @@ fn check_button<T: 'static>(
                                     .unwrap_or("Could not resolve the secret")
                                     .to_owned(),
                             ),
-                            _ => Check::Failed("Could not reach the server".into()),
+                            _ => Check::Failed(t("Could not reach the server")),
                         };
                         cx.update(|cx| {
                             host.update(cx, |state| {
@@ -688,7 +693,7 @@ fn field_row<T: 'static>(
                 field
                     .options
                     .iter()
-                    .map(|(value, label)| kit::choice(*value, *label))
+                    .map(|(value, label)| kit::choice(*value, drivers::field_text(label)))
                     .collect(),
                 drivers::select_value(config, field),
                 move |next, _, cx| {
@@ -709,6 +714,7 @@ fn field_row<T: 'static>(
             let (commit_config, secret_config, clear_config) =
                 (owned_config.clone(), owned_config.clone(), owned_config.clone());
             let empty = Value::String(String::new());
+            let placeholder = field.placeholder.map(drivers::field_text);
             let parts = secret_source_input(
                 host,
                 drafts,
@@ -720,7 +726,7 @@ fn field_row<T: 'static>(
                     label: field.label,
                     value: if reference { &saved } else { &empty },
                     configured: !reference && configured,
-                    placeholder: field.placeholder,
+                    placeholder: placeholder.as_deref(),
                     mono: false,
                     on_commit: Rc::new(move |next, cx| {
                         commit_change(
@@ -760,7 +766,7 @@ fn field_row<T: 'static>(
                             14.,
                             cx,
                         )
-                        .tooltip(tip(format!("Clear {}", field_copy.label)))
+                        .tooltip(tip(t_with("Clear {field}", &[("field", &drivers::field_text(field_copy.label))])))
                         .on_click(move |_, _, cx| {
                             clear_change(
                                 drivers::config_with_text(clear_config.as_ref(), &field_copy, ""),
@@ -777,7 +783,7 @@ fn field_row<T: 'static>(
             let input = drafts.input(
                 id.clone(),
                 &value,
-                field.placeholder.unwrap_or_default(),
+                &field.placeholder.map(drivers::field_text).unwrap_or_default(),
                 DraftOptions {
                     masked: field.control == Control::Password,
                     ..Default::default()
@@ -803,15 +809,15 @@ fn field_row<T: 'static>(
                         div()
                             .tw_2xs()
                             .text_color(theme.danger)
-                            .child("Enter a valid value. It was not saved."),
+                            .child(t_jsx("Enter a valid value. It was not saved.")),
                     )
                 })
                 .into_any_element()
         }
     };
-    let mut row = kit::row(id, field.label).control(control);
+    let mut row = kit::row(id, drivers::field_text(field.label)).control(control);
     if let Some(description) = field.description {
-        row = row.desc(super::super::panes::pretty(description));
+        row = row.desc(super::super::panes::pretty(drivers::field_text(description)));
     }
     row.into_any_element()
 }
@@ -926,7 +932,7 @@ fn command_arguments<T: 'static>(
                         12.,
                         cx,
                     )
-                    .tooltip(tip(format!("Remove argument {}", index + 1)))
+                    .tooltip(tip(t_with("Remove argument {number}", &[("number", &crate::i18n::number(index + 1))])))
                     .on_click(move |_, _, cx| {
                         let rows = rows_remove
                             .iter()
@@ -939,13 +945,13 @@ fn command_arguments<T: 'static>(
                 .into_any_element(),
         );
     }
-    kit::row(format!("{prefix}-arguments"), "Arguments")
-        .desc("One literal argument per row, in launch order.")
+    kit::row(format!("{prefix}-arguments"), t("Arguments"))
+        .desc(t("One literal argument per row, in launch order."))
         .control(
             kit::outline_button(
                 SharedString::from(format!("{prefix}-add-argument")),
                 Some(Lucide::Plus),
-                "Add argument",
+                t_jsx("Add argument"),
                 true,
                 cx,
             )
@@ -1061,7 +1067,7 @@ pub fn env_field_rows<T: 'static>(
                     14.,
                     cx,
                 )
-                .tooltip(tip(format!("Clear {}", field.label)))
+                .tooltip(tip(t_with("Clear {field}", &[("field", field.label)])))
                 .on_click(move |_, _, cx| {
                     let env = clear_env
                         .iter()
@@ -1285,7 +1291,7 @@ pub fn env_section<T: 'static>(
             12.,
             cx,
         )
-        .tooltip(tip(format!("Remove environment variable {label}")))
+        .tooltip(tip(t_with("Remove environment variable {name}", &[("name", &label)])))
         .on_click(move |_, _, cx| {
             let next = remove_rows
                 .iter()
@@ -1307,9 +1313,9 @@ pub fn env_section<T: 'static>(
                 cx,
             )
             .tooltip(tip(if row.sensitive {
-                "Sensitive, stored separately"
+                t("Sensitive, stored separately")
             } else {
-                "Plain text"
+                t("Plain text")
             }))
             .when(locked, |d| d.opacity(0.64))
             .when(!locked, |d| {
@@ -1359,6 +1365,8 @@ pub fn env_section<T: 'static>(
             let (update_value, value_id) = (update.clone(), id.clone());
             let (secret_rows, secret_id, secret_publish) = (rows.clone(), id.clone(), publish.clone());
             let value = if locked { json!("") } else { row.value.clone() };
+            let label = t_with("Environment variable value {number}", &[("number", &crate::i18n::number(number))]);
+            let placeholder = t_ctx("value", "placeholder for an environment variable value");
             let parts = secret_source_input(
                 host,
                 drafts,
@@ -1367,10 +1375,10 @@ pub fn env_section<T: 'static>(
                 stores,
                 SecretSpec {
                     key: value_key,
-                    label: "Environment variable value",
+                    label: &label,
                     value: &value,
                     configured: locked,
-                    placeholder: Some("value"),
+                    placeholder: Some(&placeholder),
                     mono: true,
                     on_commit: Rc::new(move |next, cx| {
                         update_value(
@@ -1411,7 +1419,7 @@ pub fn env_section<T: 'static>(
             let input = drafts.input(
                 format!("{value_key}-plain"),
                 &shown,
-                "value",
+                &t_ctx("value", "placeholder for an environment variable value"),
                 DraftOptions::default(),
                 window,
                 cx,
@@ -1431,9 +1439,9 @@ pub fn env_section<T: 'static>(
         }
     }
     let note = if rows.iter().any(|(_, row)| row.redacted == Some(true)) {
-        "Sensitive values are stored separately and never returned to the app. Enter a new value to rename a saved one or make it plain text."
+        t("Sensitive values are stored separately and never returned to the app. Enter a new value to rename a saved one or make it plain text.")
     } else {
-        "Sensitive values are stored separately and never returned to the app."
+        t("Sensitive values are stored separately and never returned to the app.")
     };
     let add = {
         let (rows, set_rows) = (rows.clone(), set_rows.clone());
@@ -1452,8 +1460,8 @@ pub fn env_section<T: 'static>(
             set_rows(next, cx);
         }
     };
-    kit::row(format!("{key}-variables"), "Variables")
-        .desc("API keys, base URLs, and other per-instance CLI settings.")
+    kit::row(format!("{key}-variables"), t("Variables"))
+        .desc(t("API keys, base URLs, and other per-instance CLI settings."))
         .control(
             kit::outline_button(
                 SharedString::from(format!("{key}-add-variable")),
@@ -1463,7 +1471,7 @@ pub fn env_section<T: 'static>(
                 cx,
             )
             .child(lucide(Lucide::Plus).size(px(12.)).mx(px(-2.)).text_color(theme.muted_foreground))
-            .child("Add variable")
+            .child(t_jsx("Add variable"))
             .on_click(add),
         )
         .when(!rows.is_empty(), |row| {

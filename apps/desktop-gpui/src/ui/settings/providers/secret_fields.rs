@@ -7,7 +7,9 @@
 
 use super::drafts::{DraftOptions, Drafts};
 use super::form::{SecretSource, is_one_password_reference};
+use crate::i18n::t_jsx;
 use super::layout;
+use crate::i18n::{t, t_ctx, t_with};
 use crate::ui::dialog::{self, Variant};
 use crate::ui::popup;
 use crate::ui::settings::{SettingsView, kit};
@@ -259,10 +261,10 @@ pub fn key_field(
                 drafts,
                 format!("{prefix}-value"),
                 "",
-                if configured {
-                    "Stored secret, enter a new value to replace"
+                &if configured {
+                    t("Stored secret, enter a new value to replace")
                 } else {
-                    "Not set"
+                    t("Not set")
                 },
                 true,
                 window,
@@ -299,7 +301,10 @@ pub fn key_field(
                         div()
                             .tw_2xs()
                             .text_color(theme.danger)
-                            .child("Use a 1Password reference like op://vault/item/field."),
+                            .child(t_with(
+                                "Use a 1Password reference like {example}.",
+                                &[("example", "op://vault/item/field")],
+                            )),
                     )
                 })
                 .into_any_element();
@@ -350,7 +355,7 @@ fn source_select(
         }
     };
     let title = match &value {
-        None => "Value".to_owned(),
+        None => t_ctx("Value", "secret source: a value typed in directly"),
         Some(id) => sources
             .iter()
             .find(|s| &s.id == id)
@@ -386,7 +391,7 @@ fn source_select(
                 .size(px(14.))
                 .text_color(theme.muted_foreground.opacity(0.7)),
         );
-    let mut items: Vec<(Option<String>, String, u8)> = vec![(None, "Value".into(), 0)];
+    let mut items: Vec<(Option<String>, String, u8)> = vec![(None, t_ctx("Value", "secret source: a value typed in directly"), 0)];
     items.extend(
         sources
             .iter()
@@ -439,7 +444,7 @@ pub fn alert(
     id: &'static str,
     title: impl Into<SharedString>,
     body: Vec<AnyElement>,
-    confirm: &'static str,
+    confirm: impl Into<SharedString>,
     on_cancel: Close,
     on_confirm: Close,
     cx: &mut Context<SettingsView>,
@@ -460,7 +465,7 @@ pub fn alert(
         .child(
             dialog::footer(cx)
                 .child(
-                    dialog::button("alert-cancel", None, "Cancel", Variant::Outline, cx).on_click(
+                    dialog::button("alert-cancel", None, t_jsx("Cancel"), Variant::Outline, cx).on_click(
                         cx.listener(move |this, _, window, cx| on_cancel(this, window, cx)),
                     ),
                 )

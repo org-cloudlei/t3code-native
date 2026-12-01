@@ -5,6 +5,8 @@
 
 use super::drivers;
 use super::form;
+use crate::i18n::t_jsx;
+use crate::i18n::{t, t_ctx, t_text, t_with};
 use super::layout;
 use super::secret_fields::{self, Key};
 use crate::model::str_field;
@@ -34,6 +36,24 @@ const PRESETS: [(&str, &str, &str, &str); 4] = [
     ("anthropic", "Anthropic", "anthropic", "https://api.anthropic.com/v1"),
     ("custom", "Custom (OpenAI-compatible)", "openaiCompatible", ""),
 ];
+
+/// `resolve(preset.label)`: only the custom preset's label is a message; the others are names.
+fn preset_label(label: &str) -> String {
+    match label {
+        "Custom (OpenAI-compatible)" => t("Custom (OpenAI-compatible)"),
+        _ => label.to_owned(),
+    }
+}
+
+/// A text task's label in the UI language (`TASKS`).
+fn task_label(label: &str) -> String {
+    match label {
+        "Thread titles and other generated text" => t("Thread titles and other generated text"),
+        "Commit messages, pull requests, and branch names" => t("Commit messages, pull requests, and branch names"),
+        "Voice transcript cleanup" => t("Voice transcript cleanup"),
+        _ => label.to_owned(),
+    }
+}
 
 /// Text tasks a generator can write, in the order the settings pages show them.
 const TASKS: [(&str, &str); 3] = [
@@ -115,7 +135,7 @@ pub fn display_name(config: &Value) -> String {
         .iter()
         .find(|(_, _, k, url)| *url == base_url && *k == kind)
     {
-        return (*label).to_owned();
+        return preset_label(label);
     }
     match url::Url::parse(base_url) {
         Ok(url) => match (url.host_str(), url.port()) {
@@ -419,10 +439,10 @@ impl SettingsView {
         let mut rows: Vec<AnyElement> = Vec::new();
         if generators.is_empty() {
             rows.push(
-                kit::row("text-generators-empty", "No text generators yet")
-                    .desc(super::super::panes::pretty(
+                kit::row("text-generators-empty", t("No text generators yet"))
+                    .desc(super::super::panes::pretty(t(
                         "Add a model API to write thread titles, commit messages, and other short text without starting a coding agent.",
-                    ))
+                    )))
                     .into_any_element(),
             );
         }
@@ -434,7 +454,7 @@ impl SettingsView {
                 .strip_prefix("https://")
                 .or_else(|| base_url.strip_prefix("http://"))
                 .unwrap_or(base_url);
-            let description = format!("{}{shown_url}", if enabled { "" } else { "Off · " });
+            let description = if enabled { shown_url.to_owned() } else { format!("{}{shown_url}", t("Off · ")) };
             let (toggle_id, toggle_config, stores) = (id.clone(), config.clone(), self.stores.clone());
             let toggle = kit::switch(
                 SharedString::from(format!("enable-text-generator-{id}")),
@@ -469,14 +489,14 @@ impl SettingsView {
         let add = xs_button(
             "add-text-generator",
             Some(Lucide::Plus),
-            "Add generator",
+            t_jsx("Add generator"),
             Variant::Outline,
             true,
             cx,
         )
         .on_click(cx.listener(|this, _, window, cx| this.open_generator_wizard(None, window, cx)));
         Some(
-            kit::section("Text generators")
+            kit::section(t("Text generators"))
                 .header_action(add)
                 .children(rows)
                 .into_any_element(),
@@ -492,7 +512,7 @@ impl SettingsView {
             16.,
             cx,
         )
-        .tooltip(tip(format!("More actions for {name}")));
+        .tooltip(tip(t_with("More actions for {name}", &[("name", name)])));
         let view = cx.entity().downgrade();
         let (id, config) = (id.to_owned(), config.clone());
         let enabled = config.get("enabled").and_then(Value::as_bool) != Some(false);
@@ -504,7 +524,7 @@ impl SettingsView {
                 let popover = cx.entity();
                 let theme = cx.theme().clone();
                 let item = |key: &'static str,
-                            label: &'static str,
+                            label: String,
                             on: Option<secret_fields::Action>,
                             cx: &App| {
                     let (popover, view) = (popover.clone(), view.clone());
@@ -525,7 +545,7 @@ impl SettingsView {
                 popup::menu(cx)
                     .child(item(
                         "edit",
-                        "Edit",
+                        t_jsx("Edit"),
                         Some(Rc::new(move |this, window, cx| {
                             this.open_generator_wizard(Some((edit_id.clone(), edit_config.clone())), window, cx)
                         })),
@@ -533,7 +553,7 @@ impl SettingsView {
                     ))
                     .child(item(
                         "show-models",
-                        "Show models",
+                        t_jsx("Show models"),
                         enabled.then(|| {
                             Rc::new(move |this: &mut SettingsView, window: &mut Window, cx: &mut Context<SettingsView>| {
                                 let state = &mut this.providers.text_generators;
@@ -552,7 +572,7 @@ impl SettingsView {
                     .child(
                         item(
                             "remove",
-                            "Remove",
+                            t_jsx("Remove"),
                             Some(Rc::new(move |this, window, cx| {
                                 this.providers.text_generators.removing = Some(remove_id.clone());
                                 this.generator_focus(window, cx);
@@ -590,8 +610,8 @@ impl SettingsView {
             .to_owned();
         let label_placeholder = match &existing {
             Some(config) => display_name(config),
-            None if preset.0 == "custom" => "e.g. My local model".into(),
-            None => preset.1.to_owned(),
+            None if preset.0 == "custom" => t("e.g. My local model"),
+            None => preset_label(preset.1),
         };
         let sources = form::secret_sources(&self.stores, cx);
         let drafts = &mut self.providers.drafts;
@@ -779,7 +799,7 @@ impl SettingsView {
                 &mut self.providers.drafts,
                 format!("text-generator-models-{serial}-search"),
                 "",
-                "Search models",
+                &t("Search models"),
                 false,
                 window,
                 cx,
@@ -802,12 +822,16 @@ impl SettingsView {
             let environment = self.environment_label(cx);
             let popup = secret_fields::alert(
                 "remove-text-generator",
-                format!("Remove {name}?"),
+                t_text("Remove {1}?", &[&name], None),
                 vec![secret_fields::alert_description(
-                    format!("This deletes the API key stored on {environment}. Anything set to use this generator falls back to the text generation model."),
+                    t_text(
+                        "This deletes the API key stored on {1}. Anything set to use this generator falls back to the text generation model.",
+                        &[&environment],
+                        None,
+                    ),
                     cx,
                 )],
-                "Remove",
+                t_jsx("Remove"),
                 close_removing,
                 confirm_removing,
                 cx,
@@ -892,11 +916,11 @@ impl SettingsView {
         };
         let name = match &config {
             Some(config) => display_name(config),
-            None => PRESETS[preset_index].1.to_owned(),
+            None => preset_label(PRESETS[preset_index].1),
         };
         let title = match &existing {
-            Some((_, config)) => format!("Edit {}", display_name(config)),
-            None => "Add a text generator".into(),
+            Some((_, config)) => t_with("Edit {name}", &[("name", &display_name(config))]),
+            None => t("Add a text generator"),
         };
         let steps = wizard_steps(step, cx);
         let mut body = v_flex().gap_4();
@@ -944,7 +968,12 @@ impl SettingsView {
                             } else {
                                 generator_icon(brand(preset.2, preset.3), preset.1, 20., cx)
                             })
-                            .child(if preset.0 == "custom" { "Custom" } else { preset.1 })
+                            // A long label overflows into the padding, as the web's button lets it.
+                            .child(div().whitespace_nowrap().child(if preset.0 == "custom" {
+                                t("Custom")
+                            } else {
+                                preset.1.to_owned()
+                            }))
                             .when(!selected && !checking, |d| {
                                 d.on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(wizard) = &mut this.providers.text_generators.wizard {
@@ -959,25 +988,25 @@ impl SettingsView {
                     body = body.child(
                         v_flex()
                             .gap(px(6.))
-                            .child(div().tw_sm().font_weight(FontWeight::MEDIUM).child("Service"))
+                            .child(div().tw_sm().font_weight(FontWeight::MEDIUM).child(t_jsx("Service")))
                             .child(h_flex().gap_2().children(cells)),
                     );
                 }
                 if let Some(url) = &form.base_url {
                     body = body.child(secret_fields::field(
-                        "Base URL",
+                        t_jsx("Base URL"),
                         secret_fields::input(url, false, false, cx),
                         cx,
                     ));
                 }
                 body = body
                     .child(secret_fields::field(
-                        if key_required { "API key" } else { "API key (optional)" },
+                        if key_required { t("API key") } else { t("API key (optional)") },
                         form.key.element,
                         cx,
                     ))
                     .child(secret_fields::field(
-                        "Name (optional)",
+                        t_jsx("Name (optional)"),
                         secret_fields::input(&form.label, false, false, cx),
                         cx,
                     ))
@@ -986,10 +1015,10 @@ impl SettingsView {
                     }));
             }
             None => {
-                let models = if model_count == 1 { "model" } else { "models" };
                 body = body
-                    .child(div().tw_sm().text_color(theme.muted_foreground).child(format!(
-                        "{name} is connected and lists {model_count} {models}. Switch any of these to it, or keep what they use now."
+                    .child(div().tw_sm().text_color(theme.muted_foreground).child(t_with(
+                        "{count, plural, one {{name} is connected and lists {count} model. Switch any of these to it, or keep what they use now.} other {{name} is connected and lists {count} models. Switch any of these to it, or keep what they use now.}}",
+                        &[("name", &name), ("count", &crate::i18n::number(model_count))],
                     )))
                     .child(self.render_task_pickers(cx));
             }
@@ -1014,7 +1043,7 @@ impl SettingsView {
         let footer = if step == 0 {
             secret_fields::bare_footer()
                 .child(
-                    dialog::button("text-generator-cancel", None, "Cancel", Variant::Outline, cx)
+                    dialog::button("text-generator-cancel", None, t_jsx("Cancel"), Variant::Outline, cx)
                         .on_click(cx.listener(|this, _, window, cx| close_wizard(this, window, cx))),
                 )
                 .child(
@@ -1028,11 +1057,11 @@ impl SettingsView {
                     )
                     .when(checking, |b| b.child(secret_fields::button_spinner(cx)))
                     .child(if checking {
-                        "Connecting"
+                        t("Connecting")
                     } else if existing.is_some() {
-                        "Save and continue"
+                        t("Save and continue")
                     } else {
-                        "Connect"
+                        t("Connect")
                     })
                     .when(can_connect && !checking, |b| {
                         b.on_click(cx.listener(|this, _, window, cx| this.connect_generator(window, cx)))
@@ -1042,7 +1071,7 @@ impl SettingsView {
             secret_fields::bare_footer()
                 .justify_between()
                 .child(
-                    dialog::button("text-generator-back", None, "Back", Variant::Ghost, cx).on_click(
+                    dialog::button("text-generator-back", None, t_jsx("Back"), Variant::Ghost, cx).on_click(
                         cx.listener(|this, _, _, cx| {
                             if let Some(wizard) = &mut this.providers.text_generators.wizard {
                                 wizard.step = 0;
@@ -1052,7 +1081,7 @@ impl SettingsView {
                     ),
                 )
                 .child(
-                    dialog::button("text-generator-done", None, "Done", Variant::Primary, cx)
+                    dialog::button("text-generator-done", None, t_jsx("Done"), Variant::Primary, cx)
                         .on_click(cx.listener(|this, _, window, cx| close_wizard(this, window, cx))),
                 )
         };
@@ -1067,7 +1096,7 @@ impl SettingsView {
                             title,
                             Some(
                                 div()
-                                    .child("Writes thread titles, commit messages, and other short text without starting a coding agent. Your API key is stored on this environment.")
+                                    .child(t("Writes thread titles, commit messages, and other short text without starting a coding agent. Your API key is stored on this environment."))
                                     .into_any_element(),
                             ),
                             Some(steps),
@@ -1128,13 +1157,13 @@ impl SettingsView {
                     div()
                         .tw_xs()
                         .text_color(theme.muted_foreground)
-                        .child(format!("{model} answered. It works.")),
+                        .child(t_text("{1} answered. It works.", &[&model], None)),
                 ),
                 _ if follows => Some(
                     div()
                         .tw_xs()
                         .text_color(theme.muted_foreground)
-                        .child("Follows the text generation model"),
+                        .child(t_jsx("Follows the text generation model")),
                 ),
                 _ => None,
             };
@@ -1144,7 +1173,7 @@ impl SettingsView {
                 let (instance, model, test_key) = (instance.clone(), model.clone(), test_key.clone());
                 kit::outline_button_xs(SharedString::from(format!("test-{key}")), None, "", !running, cx)
                     .relative()
-                    .child(div().when(running, |d| d.text_color(transparent_black())).child("Test"))
+                    .child(div().when(running, |d| d.text_color(transparent_black())).child(t_jsx("Test")))
                     .when(running, |d| {
                         d.child(
                             div()
@@ -1170,7 +1199,7 @@ impl SettingsView {
                         .min_w_0()
                         .gap_0p5()
                         .pr_2()
-                        .child(div().tw_sm().child(label))
+                        .child(div().tw_sm().child(task_label(label)))
                         .children(status),
                 )
                 .child(self.task_picker(key, &selection, cx))
@@ -1360,14 +1389,11 @@ impl SettingsView {
             self.providers.text_generators.watched = watched;
         }
         let description = match &listing {
-            Listing::Loading => "Loading the model list.".to_owned(),
-            Listing::Failed(_) => "The model list couldn't load.".to_owned(),
-            Listing::Ready(models) if models.len() == 1 => {
-                "1 model available. Pick one in a text generation model picker.".to_owned()
-            }
-            Listing::Ready(models) => format!(
-                "{} models available. Pick one in a text generation model picker.",
-                models.len()
+            Listing::Loading => t("Loading the model list."),
+            Listing::Failed(_) => t("The model list couldn't load."),
+            Listing::Ready(models) => t_with(
+                "{count, plural, one {{count} model available. Pick one in a text generation model picker.} other {{count} models available. Pick one in a text generation model picker.}}",
+                &[("count", &crate::i18n::number(models.len()))],
             ),
         };
         let body: AnyElement = match listing {
@@ -1392,7 +1418,7 @@ impl SettingsView {
                         .py_2()
                         .tw_sm()
                         .text_color(theme.muted_foreground)
-                        .child("No models match.")
+                        .child(t_jsx("No models match."))
                         .into_any_element()]
                 } else {
                     shown
@@ -1441,7 +1467,7 @@ impl SettingsView {
         Some(
             dialog::popup("text-generator-models-popup", 448., cx)
                 .child(secret_fields::header(
-                    format!("{name} models"),
+                    t_with("{name} models", &[("name", &name)]),
                     Some(div().child(description).into_any_element()),
                     None,
                     cx,
@@ -1453,7 +1479,7 @@ impl SettingsView {
                             dialog::button_with(
                                 "text-generator-models-refresh",
                                 Some(Lucide::RefreshCw),
-                                "Refresh",
+                                t_jsx("Refresh"),
                                 Variant::Outline,
                                 !refreshing,
                                 cx,
@@ -1465,7 +1491,7 @@ impl SettingsView {
                             }),
                         )
                         .child(
-                            dialog::button("text-generator-models-done", None, "Done", Variant::Primary, cx)
+                            dialog::button("text-generator-models-done", None, t_jsx("Done"), Variant::Primary, cx)
                                 .on_click(cx.listener(|this, _, window, cx| close_viewing(this, window, cx))),
                         ),
                 )
@@ -1503,7 +1529,7 @@ impl SettingsView {
                 };
                 if let Some(error) = error {
                     this.stores.show_toast(
-                        crate::model::toast::Toast::error(format!("Couldn't load {name} models"))
+                        crate::model::toast::Toast::error(t_with("Couldn't load {name} models", &[("name", &name)]))
                             .description(error),
                         cx,
                     );
@@ -1526,7 +1552,7 @@ fn wizard_steps(current: usize, cx: &mut Context<SettingsView>) -> AnyElement {
     } else {
         black().opacity(0.05)
     };
-    let steps = ["Connect", "Use it"].into_iter().enumerate().map(|(index, label)| {
+    let steps = [t_ctx("Connect", "wizard step"), t("Use it")].into_iter().enumerate().map(|(index, label)| {
         let done = index < current;
         let active = index == current;
         let circle = div()

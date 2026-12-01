@@ -4,7 +4,9 @@
 
 use super::drivers::{self, Advisory};
 use super::form::{self, FormHost};
+use crate::i18n::t_jsx;
 use super::layout;
+use crate::i18n::{Rich, t, t_ctx, t_parts, t_with};
 use super::{InstanceRow, ProvidersState};
 use crate::model::str_field;
 use crate::model::toast::Toast;
@@ -61,7 +63,7 @@ impl CardModel {
             drivers::summary(effective.as_ref())
         } else {
             drivers::Summary {
-                headline: "Disabled".into(),
+                headline: t_ctx("Disabled", "provider status"),
                 detail: None,
             }
         };
@@ -75,9 +77,8 @@ impl CardModel {
         let reinstall = reinstall_command.is_some();
         let advisory = update_advisory.or_else(|| {
             reinstall_command.map(|command| Advisory {
-                title: "Reinstall needed".into(),
-                detail: "This installation is missing files it needs to start. Reinstall it to fix it."
-                    .into(),
+                title: t("Reinstall needed"),
+                detail: t("This installation is missing files it needs to start. Reinstall it to fix it."),
                 update_command: Some(command),
                 strong: true,
                 target_version: None,
@@ -92,9 +93,9 @@ impl CardModel {
             compatibility_status.is_some_and(|s| s != "supported" && s != "unknown");
         let inline_detail = if compatibility_warning {
             Some(match compatibility_status {
-                Some("broken") => "Incompatible".into(),
-                Some("unsupported") => "Unsupported".into(),
-                _ => "Limited support".into(),
+                Some("broken") => t("Incompatible"),
+                Some("unsupported") => t("Unsupported"),
+                _ => t("Limited support"),
             })
         } else {
             summary.detail.clone()
@@ -107,7 +108,7 @@ impl CardModel {
                 .then(|| update_state.and_then(|s| str_field(s, "message")))
                 .flatten()
                 .map(str::to_owned)
-                .unwrap_or_else(|| "Starting update".into())
+                .unwrap_or_else(|| t("Starting update"))
         });
         let problem = (!updating && matches!(state_status, Some("failed" | "unchanged")))
             .then(|| update_state.and_then(|s| str_field(s, "message")).map(str::to_owned))
@@ -254,7 +255,7 @@ impl SettingsView {
             .needs_attention()
             .then(|| layout::dot(layout::status_dot_color(model.status_key, cx)));
         let status_text = match &model.progress {
-            Some(progress) => format!("Updating · {progress}"),
+            Some(progress) => t_with("Updating · {progress}", &[("progress", progress)]),
             None => match (&model.inline_detail, model.needs_attention()) {
                 (Some(detail), true) => format!("{} · {detail}", model.summary.headline),
                 _ => model.summary.headline.clone(),
@@ -393,7 +394,7 @@ impl SettingsView {
             .hover(move |s| s.bg(accent).text_color(foreground))
             .child(icon);
         let label = if model.progress.is_some() {
-            "Updating".to_owned()
+            t("Updating")
         } else {
             advisory.title.clone()
         };
@@ -433,12 +434,15 @@ impl SettingsView {
                             )
                             .child(
                                 kit::ghost_icon_button("copy-update-command", Lucide::Copy, 24., 12., cx)
-                                    .tooltip(tip("Copy command"))
+                                    .tooltip(tip(t_jsx("Copy command")))
                                     .on_click(move |_, _, cx| {
                                         cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
                                         stores.show_toast(
-                                            Toast::success(format!("{name} update command copied"))
-                                                .description("Run it in a terminal when you are ready to update."),
+                                            Toast::success(t_with(
+                                                "{provider} update command copied",
+                                                &[("provider", &name)],
+                                            ))
+                                            .description(t("Run it in a terminal when you are ready to update.")),
                                             cx,
                                         );
                                     }),
@@ -484,7 +488,7 @@ impl SettingsView {
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(theme.muted_foreground)
                                             .child(div().h_px().flex_1().bg(theme.border))
-                                            .child("OR, UPDATE MANUALLY USING")
+                                            .child(t_jsx("or, update manually using").to_uppercase())
                                             .child(div().h_px().flex_1().bg(theme.border)),
                                     )
                                 })
@@ -554,9 +558,9 @@ impl SettingsView {
             let view = cx.entity().downgrade();
             let driver = row.driver.clone();
             kit::micro_button(SharedString::from(format!("{id}-reset")), Lucide::Undo2, cx)
-                .tooltip(tip(format!(
-                    "Reset {} provider settings to default",
-                    drivers::driver(&row.driver).map_or(row.driver.as_str(), |d| d.label)
+                .tooltip(tip(t_with(
+                    "Reset {provider} provider settings to default",
+                    &[("provider", drivers::driver(&row.driver).map_or(row.driver.as_str(), |d| d.label))],
                 )))
                 .on_click(move |_, window, cx| {
                     let _ = view.update(cx, |this, cx| this.reset_default_instance(&driver, window, cx));
@@ -566,7 +570,7 @@ impl SettingsView {
             let view = cx.entity().downgrade();
             let (instance_id, instance) = (id.clone(), model.instance.clone());
             layout::ghost_destructive_icon(SharedString::from(format!("{id}-delete")), layout::trash_2(), 24., 14., cx)
-                .tooltip(tip(format!("Delete instance {instance_id}")))
+                .tooltip(tip(t_with("Delete instance {instanceId}", &[("instanceId", &instance_id)])))
                 .on_click(move |_, window, cx| {
                     let _ = view.update(cx, |this, cx| this.delete_instance(&instance_id, &instance, window, cx));
                 })
@@ -608,7 +612,7 @@ impl SettingsView {
         let name_input = self.providers.drafts.input(
             format!("provider-instance-{id}-display-name"),
             str_field(&model.instance, "displayName").unwrap_or_default(),
-            driver.map_or("Instance label", |d| d.label),
+            &driver.map_or_else(|| t("Instance label"), |d| d.label.to_owned()),
             Default::default(),
             window,
             cx,
@@ -625,8 +629,8 @@ impl SettingsView {
             },
         );
         let mut identity = vec![
-            kit::row(format!("{id}-status"), "Status").status(status).into_any_element(),
-            kit::row(format!("{id}-display-name"), "Display name")
+            kit::row(format!("{id}-status"), t("Status")).status(status).into_any_element(),
+            kit::row(format!("{id}-display-name"), t("Display name"))
                 .control(
                     h_flex()
                         .gap_2()
@@ -639,7 +643,7 @@ impl SettingsView {
         if drivers::reads_usage(&row.driver) {
             let (usage_save, usage_instance) = (save.clone(), model.instance.clone());
             identity.push(
-                kit::row(format!("{id}-usage-access"), "Usage access")
+                kit::row(format!("{id}-usage-access"), t("Usage access"))
                     .desc(super::super::panes::pretty(drivers::usage_access_reads(&row.driver)))
                     .control(kit::switch(
                         SharedString::from(format!("{id}-usage-access")),
@@ -691,7 +695,7 @@ impl SettingsView {
             ));
         }
         if !setup.is_empty() {
-            sections.push(layout::flat_section("Setup", None, None, setup, cx));
+            sections.push(layout::flat_section(t("Setup"), None, None, setup, cx));
         }
 
         // Runtime: the driver's settings form, folded for ChatGPT-managed Codex.
@@ -715,13 +719,18 @@ impl SettingsView {
                 )
             }
             None => vec![
-                kit::row(format!("{id}-driver"), "Driver")
+                kit::row(format!("{id}-driver"), t("Driver"))
                     .desc(
-                        h_flex()
-                            .flex_wrap()
-                            .child("This instance uses\u{a0}")
-                            .child(layout::code(row.driver.clone(), cx).text_color(theme.foreground))
-                            .child(", which is not available in this build. Its configuration is preserved."),
+                        h_flex().flex_wrap().children(
+                            t_parts("This instance uses <code>{2}</code>, which is not available in this build. Its configuration is preserved.")
+                                .into_iter()
+                                .map(|part| match part {
+                                    Rich::Text(text) => div().child(text.replace(' ', "\u{a0}")).into_any_element(),
+                                    _ => layout::code(row.driver.clone(), cx)
+                                        .text_color(theme.foreground)
+                                        .into_any_element(),
+                                }),
+                        ),
                     )
                     .into_any_element(),
             ],
@@ -734,7 +743,7 @@ impl SettingsView {
                 .unwrap_or(runtime_fields);
             sections.push(self.runtime_fold(&id, runtime, cx));
         } else if driver.is_none_or(|d| !d.fields.is_empty()) {
-            sections.push(layout::flat_section("Runtime", None, None, runtime_fields, cx));
+            sections.push(layout::flat_section(t("Runtime"), None, None, runtime_fields, cx));
         }
 
         // Environment: the generic variables, without the driver's dedicated ones.
@@ -771,7 +780,7 @@ impl SettingsView {
                 cx,
             )
         };
-        sections.push(layout::flat_section("Environment", None, None, vec![variables], cx));
+        sections.push(layout::flat_section(t("Environment"), None, None, vec![variables], cx));
 
         if let Some(live) = model.live.as_ref().filter(|p| str_field(p, "driver") == Some("acpRegistry"))
             && let Some(acp) = self.render_acp_sessions(row, live, window, cx)
@@ -782,7 +791,7 @@ impl SettingsView {
         if driver.is_some() {
             let models = self.render_models_section(row, model.live.as_ref(), window, cx);
             sections.push(layout::flat_section(
-                "Models",
+                t("Models"),
                 None,
                 None,
                 vec![
@@ -794,9 +803,9 @@ impl SettingsView {
                                 .mb_3()
                                 .tw_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(super::super::panes::pretty(
+                                .child(super::super::panes::pretty(t_jsx(
                                     "Model preferences and custom models are saved on the selected environment and shared across connected devices.",
-                                )),
+                                ))),
                         )
                         .child(models)
                         .into_any_element(),
@@ -823,7 +832,7 @@ impl SettingsView {
                         .tw_sm()
                         .text_color(theme.foreground.opacity(0.7))
                         .cursor_pointer()
-                        .child("Runtime")
+                        .child(t("Runtime"))
                         .child(
                             lucide(if open {
                                 Lucide::ChevronDown
@@ -877,40 +886,41 @@ impl SettingsView {
             (Some(email), true) => {
                 let revealed = self.providers.revealed.contains(&id);
                 let reveal_id = id.clone();
+                let mut email_link = Some(
+                    div()
+                        .id(SharedString::from(format!("{id}-email")))
+                        .min_w_0()
+                        .truncate()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_size(px(11.))
+                        .text_color(theme.muted_foreground)
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(theme.foreground))
+                        .tooltip(tip(if revealed {
+                            t("Click to hide email")
+                        } else {
+                            t("Click to reveal email")
+                        }))
+                        .child(if revealed {
+                            email.clone()
+                        } else {
+                            drivers::redacted(email)
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.providers.revealed.remove(&reveal_id) {
+                                this.providers.revealed.insert(reveal_id.clone());
+                            }
+                            cx.notify();
+                        })),
+                );
                 line = line
                     .children(dot)
-                    .child(
-                        h_flex()
-                            .min_w_0()
-                            .child("Authenticated as\u{a0}")
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("{id}-email")))
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_family(theme.mono_font_family.clone())
-                                    .text_size(px(11.))
-                                    .text_color(theme.muted_foreground)
-                                    .cursor_pointer()
-                                    .hover(|s| s.text_color(theme.foreground))
-                                    .tooltip(tip(if revealed {
-                                        "Click to hide email"
-                                    } else {
-                                        "Click to reveal email"
-                                    }))
-                                    .child(if revealed {
-                                        email.clone()
-                                    } else {
-                                        drivers::redacted(email)
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if !this.providers.revealed.remove(&reveal_id) {
-                                            this.providers.revealed.insert(reveal_id.clone());
-                                        }
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
+                    .child(h_flex().min_w_0().children(t_parts("Authenticated as {1}").into_iter().map(
+                        |part| match part {
+                            Rich::Text(text) => div().flex_none().child(text.replace(' ', "\u{a0}")).into_any_element(),
+                            _ => email_link.take().map_or_else(|| div().into_any_element(), IntoElement::into_any_element),
+                        },
+                    )))
                     .children(auth_label.map(|label| div().child(format!("· {label}"))))
                     .children(model.inline_detail.clone().map(|d| div().min_w_0().child(format!("· {d}"))));
             }
@@ -943,7 +953,7 @@ impl SettingsView {
                 .child(div().text_color(theme.foreground).child(str_field(action, "message").unwrap_or_default().to_owned()))
                 .child(layout::code(url.clone(), cx).text_size(px(11.)))
                 .child(
-                    kit::outline_button_xs(SharedString::from(format!("{id}-continue-auth")), Some(Lucide::ExternalLink), "Continue authentication", true, cx)
+                    kit::outline_button_xs(SharedString::from(format!("{id}-continue-auth")), Some(Lucide::ExternalLink), t_jsx("Continue authentication"), true, cx)
                         .on_click(move |_, _, cx| {
                             cx.open_url(&url);
                             accept_url_auth(&stores, &instance_id, &elicitation, cx);
@@ -973,16 +983,16 @@ struct ActionSpec {
 impl ActionSpec {
     fn new(model: &CardModel, advisory: &Advisory, run: Run) -> Self {
         let label = if model.updating {
-            "Updating".to_owned()
+            t("Updating")
         } else if let Some(target) = &advisory.target_version {
-            format!(
-                "Install {}",
-                drivers::version_label(Some(target)).unwrap_or_else(|| target.clone())
+            t_with(
+                "Install {version}",
+                &[("version", &drivers::version_label(Some(target)).unwrap_or_else(|| target.clone()))],
             )
         } else if model.reinstall {
-            "Reinstall".into()
+            t("Reinstall")
         } else {
-            "Update now".into()
+            t("Update now")
         };
         let line = match (&model.progress, &model.problem) {
             (Some(progress), _) => Some((progress.clone(), false)),
@@ -1070,14 +1080,14 @@ fn accept_url_auth(stores: &crate::state::Stores, instance_id: &str, elicitation
         cx.update(|cx| match result {
             Ok(Ok(value)) if value.get("accepted").and_then(Value::as_bool) == Some(false) => {
                 stores.show_toast(
-                    Toast::warning("Authentication request expired")
-                        .description("Refresh the provider and start the authentication flow again."),
+                    Toast::warning(t("Authentication request expired"))
+                        .description(t("Refresh the provider and start the authentication flow again.")),
                     cx,
                 );
             }
             Ok(Err(error)) => {
                 stores.show_toast(
-                    Toast::error("Could not continue authentication").error_description(error),
+                    Toast::error(t("Could not continue authentication")).error_description(error),
                     cx,
                 );
             }

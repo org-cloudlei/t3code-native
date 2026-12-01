@@ -10,6 +10,9 @@ use super::codex::{AddCodexAccountDialog, CodexAccountEvent};
 use super::drafts::Drafts;
 use super::drivers::{self, DRIVERS, Driver};
 use super::form::{self, FormHost, FormState};
+use crate::i18n::t_jsx;
+use super::jsx::rich_runs;
+use crate::i18n::{t, t_ctx, t_text, t_with};
 use crate::model::str_field;
 use crate::model::toast::Toast;
 use crate::state::Stores;
@@ -153,23 +156,20 @@ fn derive_available(derive: impl Fn(&str) -> String, label: &str, existing: &Has
 /// `validateInstanceId`.
 fn validate_instance_id(id: &str, existing: &HashSet<String>) -> Option<String> {
     if id.is_empty() {
-        return Some("Instance ID is required.".into());
+        return Some(t("Instance ID is required."));
     }
     if id.len() > 64 {
-        return Some("Instance ID must be 64 characters or fewer.".into());
+        return Some(t("Instance ID must be 64 characters or fewer."));
     }
     let valid = id.starts_with(|c: char| c.is_ascii_alphabetic())
         && id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
     if !valid {
-        return Some(
-            "Instance ID must start with a letter and use only letters, digits, '-', or '_'."
-                .into(),
-        );
+        return Some(t("Instance ID must start with a letter and use only letters, digits, '-', or '_'."));
     }
     if existing.contains(id) {
-        return Some(format!("An instance named '{id}' already exists."));
+        return Some(t_with("An instance named ''{id}'' already exists.", &[("id", id)]));
     }
     None
 }
@@ -276,9 +276,9 @@ fn more() -> impl Iterator<Item = &'static Driver> {
 impl AddProviderDialog {
     pub fn new(start: AddStart, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
-        let label_input = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. Work"));
+        let label_input = cx.new(|cx| InputState::new(window, cx).placeholder(t("e.g. Work")));
         let id_input = cx.new(|cx| InputState::new(window, cx));
-        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search agents…"));
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder(t("Search agents…")));
         let subscriptions = vec![
             cx.subscribe_in(&label_input, window, |this, state, event: &InputEvent, window, cx| {
                 match event {
@@ -450,15 +450,15 @@ impl AddProviderDialog {
         self.is_acp() && self.manual_acp && str_field(&self.config_draft(), "source") == Some("local")
     }
 
-    fn acp_selection_error(&self) -> Option<&'static str> {
+    fn acp_selection_error(&self) -> Option<String> {
         let config = self.config_draft();
         if self.is_local_acp() {
             let path = str_field(&config, "commandPath").map(str::trim).unwrap_or_default();
-            return path.is_empty().then_some("Executable is required.");
+            return path.is_empty().then(|| t("Executable is required."));
         }
         let manual_agent = str_field(&config, "agentId").map(str::trim).unwrap_or_default();
         (self.selected_acp.is_none() && !(self.manual_acp && !manual_agent.is_empty()))
-            .then_some("Select an ACP or configure one manually.")
+            .then(|| t("Select an ACP or configure one manually."))
     }
 
     fn steps(&self) -> &'static [&'static str] {
@@ -611,7 +611,7 @@ impl AddProviderDialog {
         self.configs
             .insert(ACP.to_owned(), json!({"source": "local", "commandArgs": []}));
         let identity = self.identities.entry(ACP.to_owned()).or_default();
-        identity.label = "Local ACP".into();
+        identity.label = t("Local ACP");
         identity.id_override = None;
         self.local_environment.clear();
         self.attempted = false;
@@ -665,7 +665,7 @@ impl AddProviderDialog {
                 if let Ok(Err(error)) = result {
                     this.saving = false;
                     this.stores.show_toast(
-                        Toast::error("Could not add provider instance").error_description(error),
+                        Toast::error(t("Could not add provider instance")).error_description(error),
                         cx,
                     );
                     cx.notify();
@@ -680,8 +680,10 @@ impl AddProviderDialog {
                     return;
                 }
                 this.stores.show_toast(
-                    Toast::success("Provider instance added")
-                        .description(format!("{provider} instance '{instance_id}' was added.")),
+                    Toast::success(t("Provider instance added")).description(t_with(
+                        "{provider} instance ''{instanceId}'' was added.",
+                        &[("provider", provider), ("instanceId", &instance_id)],
+                    )),
                     cx,
                 );
                 this.close(cx);
@@ -809,7 +811,7 @@ impl AddProviderDialog {
                     Ok(Err(error)) => {
                         let error = error.trim();
                         this.registry.prepare_error = Some(if error.is_empty() {
-                            "The ACP could not be prepared.".into()
+                            t("The ACP could not be prepared.")
                         } else {
                             error.to_owned()
                         });
@@ -875,7 +877,7 @@ fn chatgpt_button(id: &'static str, cx: &App) -> Stateful<Div> {
                 .flex_none()
                 .text_color(theme.primary_foreground),
         )
-        .child(tracked("Continue with ChatGPT", 0.))
+        .child(tracked(t("Continue with ChatGPT"), 0.))
 }
 
 /// The ACP Registry logo as `AcpRegistryAgentIcon`'s fallback draws it.
@@ -972,7 +974,7 @@ impl AddProviderDialog {
                             } else {
                                 theme.muted_foreground
                             })
-                            .child(*step),
+                            .child(t_ctx(step, "wizard step")),
                     )
             }))
             .into_any_element()
@@ -1101,17 +1103,23 @@ impl AddProviderDialog {
                         .min_w_0()
                         .flex_wrap()
                         .text_color(theme.muted_foreground)
-                        .child(format!(
-                            "We do not recommend managing multiple {name} accounts in T3 Code.\u{a0}"
-                        ))
-                        .child(
-                            div()
-                                .id("multiple-accounts-faq")
-                                .underline()
-                                .cursor_pointer()
-                                .hover(move |s| s.text_color(foreground))
-                                .child("More info")
-                                .on_click(|_, _, cx| cx.open_url(MULTIPLE_ACCOUNTS_FAQ_URL)),
+                        .children(
+                            rich_runs("We do not recommend managing multiple {1} accounts in T3 Code. <a>More info</a>", &[name])
+                                .into_iter()
+                                .map(|(text, link)| {
+                                    if link {
+                                        div()
+                                            .id("multiple-accounts-faq")
+                                            .underline()
+                                            .cursor_pointer()
+                                            .hover(move |s| s.text_color(foreground))
+                                            .child(text)
+                                            .on_click(|_, _, cx| cx.open_url(MULTIPLE_ACCOUNTS_FAQ_URL))
+                                            .into_any_element()
+                                    } else {
+                                        div().child(text.replace(' ', "\u{a0}")).into_any_element()
+                                    }
+                                }),
                         ),
                 )
                 .into_any_element(),
@@ -1163,13 +1171,13 @@ impl AddProviderDialog {
             .gap_2()
             .child(search)
             .child(
-                sm_button("acp-enter-manually", "Enter manually", Variant::GhostMuted, !busy, cx)
+                sm_button("acp-enter-manually", t_jsx("Enter manually"), Variant::GhostMuted, !busy, cx)
                     .when(!busy, |b| {
                         b.on_click(cx.listener(|this, _, _, cx| this.manual_configuration(cx)))
                     }),
             )
             .child(
-                sm_button("acp-local-command", "Local ACP command", Variant::Outline, !busy, cx)
+                sm_button("acp-local-command", t_jsx("Local ACP command"), Variant::Outline, !busy, cx)
                     .when(!busy, |b| {
                         b.on_click(cx.listener(|this, _, _, cx| this.local_configuration(cx)))
                     }),
@@ -1227,14 +1235,14 @@ impl AddProviderDialog {
                         div()
                             .tw_sm()
                             .font_weight(FontWeight::MEDIUM)
-                            .child("No compatible agents found"),
+                            .child(t_jsx("No compatible agents found")),
                     )
                     .child(
                         div()
                             .mt_1()
                             .tw_xs()
                             .text_color(theme.muted_foreground)
-                            .child("Try a broader search."),
+                            .child(t_jsx("Try a broader search.")),
                     )
                     .into_any_element();
             }
@@ -1252,15 +1260,15 @@ impl AddProviderDialog {
                 let is_preparing = preparing.as_deref() == Some(id.as_str());
                 let can_add = preparing.is_none() && !added;
                 let label = if added {
-                    "Added"
+                    t("Added")
                 } else if is_preparing {
                     if str_field(&agent, "distribution") == Some("binary") {
-                        "Downloading"
+                        t("Downloading")
                     } else {
-                        "Preparing"
+                        t("Preparing")
                     }
                 } else {
-                    "Add"
+                    t_ctx("Add", "verb, adds an agent")
                 };
                 let add = if is_preparing {
                     let (fill, text) = (theme.secondary, theme.secondary_foreground);
@@ -1335,7 +1343,7 @@ impl AddProviderDialog {
                                         14.,
                                         cx,
                                     )
-                                    .tooltip(tip(format!("About {name}")))
+                                    .tooltip(tip(t_text("About {1}", &[&name], None)))
                                     .on_click(move |_, _, cx| cx.open_url(&url))
                                 }))
                                 .child(add),
@@ -1373,7 +1381,7 @@ impl AddProviderDialog {
                         .justify_center()
                         .tw_sm()
                         .text_color(theme.muted_foreground)
-                        .child("Searching the registry..."),
+                        .child(t_jsx("Searching the registry...")),
                 )
             })
             .children(list)
@@ -1448,14 +1456,13 @@ impl AddProviderDialog {
                                     .tw_sm()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.foreground)
-                                    .child(if local { "Local ACP command" } else { "Enter manually" }),
+                                    .child(if local { t("Local ACP command") } else { t("Enter manually") }),
                             )
                             .child(div().mt_0p5().tw_xs().text_color(theme.muted_foreground).child(
                                 if local {
-                                    format!("Run an installed ACP executable on {label}.")
+                                    t_with("Run an installed ACP executable on {environment}.", &[("environment", &label)])
                                 } else {
-                                    "Enter an official registry ID and any local executable or auth override."
-                                        .to_owned()
+                                    t("Enter an official registry ID and any local executable or auth override.")
                                 },
                             )),
                     )
@@ -1463,7 +1470,7 @@ impl AddProviderDialog {
                         crate::ui::settings::panes::xs_button(
                             "acp-search-registry",
                             None,
-                            "Search registry",
+                            t_jsx("Search registry"),
                             Variant::Ghost,
                             true,
                             cx,
@@ -1491,7 +1498,7 @@ impl AddProviderDialog {
                         .tw_sm()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.foreground)
-                        .child("Provider"),
+                        .child(t_ctx("Provider", "wizard step")),
                 )
                 .child(self.render_options(featured().collect(), window, cx))
                 .children(self.render_multiple_accounts(cx))
@@ -1501,7 +1508,7 @@ impl AddProviderDialog {
         let toggle = crate::ui::settings::panes::xs_button(
             "add-provider-show-more",
             None,
-            if open { "Show less" } else { "Show more" },
+            if open { t("Show less") } else { t("Show more") },
             Variant::GhostMuted,
             true,
             cx,
@@ -1541,7 +1548,7 @@ impl AddProviderDialog {
                             .tw_xs()
                             .text_color(theme.muted_foreground)
                             .child(divider(cx))
-                            .child("Or choose from ACP Registry")
+                            .child(t_jsx("Or choose from ACP Registry"))
                             .child(divider(cx)),
                     )
                     .child(acp),
@@ -1558,7 +1565,7 @@ impl AddProviderDialog {
         if self.is_acp()
             && let Some(agent) = self.selected_acp.clone()
         {
-            let link = |id: &'static str, label: &'static str, url: Option<String>, cx: &App| {
+            let link = |id: &'static str, label: String, url: Option<String>, cx: &App| {
                 let foreground = cx.theme().foreground;
                 url.filter(|u| !u.is_empty()).map(|url| {
                     div()
@@ -1601,10 +1608,10 @@ impl AddProviderDialog {
                             .flex_none()
                             .gap_2()
                             .tw_2xs()
-                            .children(link("acp-docs", "Docs", str_field(&agent, "website").map(str::to_owned), cx))
+                            .children(link("acp-docs", t_jsx("Docs"), str_field(&agent, "website").map(str::to_owned), cx))
                             .children(link(
                                 "acp-source",
-                                "Source",
+                                t_ctx("Source", "link to source code"),
                                 str_field(&agent, "repository").map(str::to_owned),
                                 cx,
                             )),
@@ -1650,8 +1657,8 @@ impl AddProviderDialog {
         let field = |input: &Entity<InputState>, invalid: bool, cx: &App| {
             h_flex().w(px(224.)).child(form::sm_input(input, false, invalid, cx))
         };
-        let mut id_row = kit::row("add-provider-instance-id", "Instance ID")
-            .desc("Letters, digits, '-', or '_'.")
+        let mut id_row = kit::row("add-provider-instance-id", t_jsx("Instance ID"))
+            .desc(t_jsx("Letters, digits, '-', or '_'."))
             .control(field(&self.id_input, show_error, cx));
         if show_error && let Some(error) = id_error {
             id_row = id_row.status(div().text_color(theme.danger).child(error));
@@ -1660,14 +1667,14 @@ impl AddProviderDialog {
             v_flex()
                 .gap_1()
                 .child(
-                    kit::row("add-provider-label", "Label")
-                        .desc("Shown in the provider list.")
+                    kit::row("add-provider-label", t_ctx("Label", "noun, display name"))
+                        .desc(t_jsx("Shown in the provider list."))
                         .control(field(&self.label_input, false, cx)),
                 )
                 .child(id_row)
                 .child(
-                    kit::row("add-provider-accent", "Accent color")
-                        .desc("Optional marker shown in the picker.")
+                    kit::row("add-provider-accent", t("Accent color"))
+                        .desc(t("Optional marker shown in the picker."))
                         .control(picker),
                 )
                 .into_any_element(),
@@ -1683,7 +1690,7 @@ impl AddProviderDialog {
                 div()
                     .tw_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child("This driver has no required configuration. You can add the instance now.")
+                    .child(t_jsx("This driver has no required configuration. You can add the instance now."))
                     .into_any_element(),
             ];
         }
@@ -1753,21 +1760,21 @@ impl AddProviderDialog {
                 .and_then(Value::as_str)
                 .map(str::to_owned);
             let description = if discovering {
-                "Discovering sign-in methods…".to_owned()
+                t("Discovering sign-in methods…")
             } else {
                 auth.as_ref()
                     .and_then(|a| str_field(a, "message"))
                     .map(str::to_owned)
                     .unwrap_or_else(|| {
-                        "No in-app sign-in advertised. Follow the provider's docs to finish setup.".into()
+                        t("No in-app sign-in advertised. Follow the provider's docs to finish setup.")
                     })
             };
-            let mut row = kit::row("add-provider-account", "Account").desc(description);
+            let mut row = kit::row("add-provider-account", t("Account")).desc(description);
             if discovering {
-                row = row.control(sm_button("add-provider-sign-in", "Sign in", Variant::Outline, false, cx));
+                row = row.control(sm_button("add-provider-sign-in", t_jsx("Sign in"), Variant::Outline, false, cx));
             } else if let Some(url) = docs {
                 row = row.control(
-                    sm_button("add-provider-docs", "Open docs", Variant::Outline, true, cx)
+                    sm_button("add-provider-docs", t_jsx("Open docs"), Variant::Outline, true, cx)
                         .on_click(move |_, _, cx| cx.open_url(&url)),
                 );
             }
@@ -1775,7 +1782,7 @@ impl AddProviderDialog {
         };
         let finish = sm_button(
             "add-provider-finish",
-            if signed_in { "Done" } else { "Skip for now" },
+            if signed_in { t("Done") } else { t("Skip for now") },
             if signed_in { Variant::Primary } else { Variant::Outline },
             !active,
             cx,
@@ -1797,7 +1804,7 @@ impl AddProviderDialog {
         let busy = self.saving || self.registry.preparing.is_some();
         let back = sm_button(
             "add-provider-back",
-            if self.step == 0 { "Cancel" } else { "Back" },
+            if self.step == 0 { t("Cancel") } else { t("Back") },
             if self.step == 0 { Variant::GhostMuted } else { Variant::Outline },
             !busy,
             cx,
@@ -1817,7 +1824,7 @@ impl AddProviderDialog {
         if self.step == 0 && self.driver == "codex" {
             footer = footer
                 .child(
-                    sm_button("add-provider-manual", "Configure manually", Variant::Outline, true, cx)
+                    sm_button("add-provider-manual", t_jsx("Configure manually"), Variant::Outline, true, cx)
                         .on_click(cx.listener(|this, _, _, cx| this.navigate_to(1, cx))),
                 )
                 .child(
@@ -1827,17 +1834,17 @@ impl AddProviderDialog {
         } else if self.step < if acp { 1 } else { 2 } {
             let preparing = self.registry.preparing.is_some();
             footer = footer.child(
-                sm_button("add-provider-next", "Next", Variant::Primary, !preparing, cx).when(!preparing, |b| {
+                sm_button("add-provider-next", t_jsx("Next"), Variant::Primary, !preparing, cx).when(!preparing, |b| {
                     b.on_click(cx.listener(|this, _, _, cx| this.navigate_to(this.step + 1, cx)))
                 }),
             );
         } else {
             let label = if self.saving {
-                "Adding..."
+                t("Adding...")
             } else if acp && !self.is_local_acp() {
-                "Continue to sign-in"
+                t("Continue to sign-in")
             } else {
-                "Add instance"
+                t("Add instance")
             };
             footer = footer.child(
                 sm_button("add-provider-save", label, Variant::Primary, !self.saving, cx)
@@ -1867,13 +1874,13 @@ impl Render for AddProviderDialog {
                 div()
                     .tw(20., 27.5)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Add provider"),
+                    .child(t("Add provider")),
             )
             .child(
                 div()
                     .tw_sm()
                     .text_color(theme.muted_foreground)
-                    .child(format!("Add an account or configure a provider on {label}.")),
+                    .child(t_text("Add an account or configure a provider on {1}.", &[&label], None)),
             )
             .child(self.render_steps(cx));
         let (body, footer) = match self.created.clone() {

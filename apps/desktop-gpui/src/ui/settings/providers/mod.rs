@@ -15,6 +15,7 @@ pub(crate) mod codex;
 pub(crate) mod drafts;
 pub(crate) mod drivers;
 pub(crate) mod form;
+pub(crate) mod jsx;
 pub(crate) mod layout;
 pub(crate) mod models;
 mod secret_fields;
@@ -26,6 +27,7 @@ use super::kit;
 use super::{Pane, SettingsView, server_default};
 use crate::model::str_field;
 use crate::model::toast::Toast;
+use crate::i18n::{t, t_parts, t_with};
 use crate::state::{Route, Stores};
 use crate::ui::widgets::{Typography, lucide, tip};
 use drafts::{DraftOptions, Drafts};
@@ -279,7 +281,7 @@ impl SettingsView {
             if let Ok(Err(error)) = reply.recv().await {
                 cx.update(|cx| {
                     stores.show_toast(
-                        Toast::error("Could not update provider instance").error_description(error),
+                        Toast::error(t("Could not update provider instance")).error_description(error),
                         cx,
                     )
                 });
@@ -304,15 +306,15 @@ impl SettingsView {
     /// `deleteInstance`: confirms, removes the instance, then cleans up a registry agent's
     /// managed binary.
     pub(crate) fn delete_instance(&self, instance_id: &str, instance: &Value, window: &mut Window, cx: &mut App) {
-        let question = format!(
-            "Remove the {} provider instance?",
-            drivers::instance_name(instance)
+        let question = t_with(
+            "Remove the {provider} provider instance?",
+            &[("provider", &drivers::instance_name(instance))],
         );
         let answer = window.prompt(
             PromptLevel::Warning,
             &question,
-            Some("Its saved settings, including any custom binary path, will be removed."),
-            &["Confirm", "Cancel"],
+            Some(&t("Its saved settings, including any custom binary path, will be removed.")),
+            &jsx::confirm_answers(),
             cx,
         );
         let stores = self.stores.clone();
@@ -337,7 +339,7 @@ impl SettingsView {
             if let Ok(Err(error)) = removed {
                 cx.update(|cx| {
                     stores.show_toast(
-                        Toast::error("Could not delete provider instance").error_description(error),
+                        Toast::error(t("Could not delete provider instance")).error_description(error),
                         cx,
                     )
                 });
@@ -355,7 +357,7 @@ impl SettingsView {
             if let Ok(Err(error)) = uninstalled {
                 cx.update(|cx| {
                     stores.show_toast(
-                        Toast::warning("Provider deleted, but managed files remain")
+                        Toast::warning(t("Provider deleted, but managed files remain"))
                             .error_description(error),
                         cx,
                     )
@@ -374,15 +376,15 @@ impl SettingsView {
             .unwrap_or_else(|| json!({"driver": driver}));
         let turns_off =
             drivers::instance_enabled(&instance) && !drivers::instance_enabled(&json!({"driver": driver}));
-        let question = format!(
-            "Reset the {} provider to its defaults?",
-            drivers::instance_name(&instance)
+        let question = t_with(
+            "Reset the {provider} provider to its defaults?",
+            &[("provider", &drivers::instance_name(&instance))],
         );
-        let detail = format!(
-            "Its saved settings, including any custom binary path, will be removed.{}",
-            if turns_off { " It will also be turned off." } else { "" }
-        );
-        let answer = window.prompt(PromptLevel::Warning, &question, Some(&detail), &["Confirm", "Cancel"], cx);
+        let mut detail = t("Its saved settings, including any custom binary path, will be removed.");
+        if turns_off {
+            detail = format!("{detail} {}", t("It will also be turned off."));
+        }
+        let answer = window.prompt(PromptLevel::Warning, &question, Some(&detail), &jsx::confirm_answers(), cx);
         let stores = self.stores.clone();
         let driver = driver.to_owned();
         cx.spawn(async move |cx| {
@@ -400,7 +402,7 @@ impl SettingsView {
             if let Ok(Err(error)) = reply {
                 cx.update(|cx| {
                     stores.show_toast(
-                        Toast::error("Could not reset provider instance").error_description(error),
+                        Toast::error(t("Could not reset provider instance")).error_description(error),
                         cx,
                     )
                 });
@@ -455,7 +457,8 @@ impl SettingsView {
                 this.providers.updating.remove(&instance_id);
                 if let Ok(Err(error)) = result {
                     this.stores.show_toast(
-                        Toast::error(format!("Could not update {name}")).error_description(error),
+                        Toast::error(t_with("Could not update {provider}", &[("provider", &name)]))
+                            .error_description(error),
                         cx,
                     );
                 }
@@ -476,6 +479,7 @@ impl SettingsView {
             return;
         }
         self.providers.updating_all = true;
+        let machine = self.environment_label(cx);
         let replies: Vec<_> = candidates
             .iter()
             .map(|(driver, instance)| {
@@ -486,19 +490,48 @@ impl SettingsView {
             })
             .collect();
         cx.spawn(async move |this, cx| {
-            let mut failures = Vec::new();
+            let (mut failures, mut settled) = (Vec::new(), 0);
             for (reply, (driver, _)) in replies.into_iter().zip(candidates) {
-                if let Ok(Err(error)) = reply.recv().await {
-                    failures.push(format!("{}: {error}", crate::model::config::driver_label(&driver)));
+                let Ok(result) = reply.recv().await else { continue };
+                settled += 1;
+                if let Err(error) = result {
+                    let name = crate::model::config::driver_label(&driver);
+                    failures.push(format!("{machine} · {name}: {error}"));
                 }
             }
             let _ = this.update(cx, |this, cx| {
                 this.providers.updating_all = false;
-                let toast = if failures.is_empty() {
-                    Toast::success("Provider updated")
-                        .description("New sessions will use the updated provider.")
-                } else {
-                    Toast::error("Could not update providers").description(failures.join("\n"))
+                let count = crate::i18n::number(settled);
+                let toast = match failures.len() {
+                    _ if settled == 0 => None,
+                    0 if settled == 1 => Some(
+                        Toast::success(t("Provider updated"))
+                            .description(t("New sessions will use the updated provider.")),
+                    ),
+                    0 => Some(
+                        Toast::success(t_with(
+                            "{count, plural, one {{count} providers updated} other {{count} providers updated}}",
+                            &[("count", &count)],
+                        ))
+                        .description(t("New sessions will use the updated providers.")),
+                    ),
+                    failed => {
+                        let title = if failed < settled {
+                            t_with(
+                                "{total, plural, one {{failed} of {total} provider updates failed} other {{failed} of {total} provider updates failed}}",
+                                &[("failed", &crate::i18n::number(failed)), ("total", &count)],
+                            )
+                        } else if settled == 1 {
+                            t("Provider update failed")
+                        } else {
+                            t("Provider updates failed")
+                        };
+                        Some(Toast::error(title).description(failures.join("\n")))
+                    }
+                };
+                let Some(toast) = toast else {
+                    cx.notify();
+                    return;
                 };
                 this.stores.show_toast(toast, cx);
                 cx.notify();
@@ -560,7 +593,7 @@ impl SettingsView {
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover).text_color(foreground))
                 .child(lucide(Lucide::Plus).size(px(16.)).flex_none())
-                .child("Add provider")
+                .child(crate::i18n::t_jsx("Add provider"))
                 .on_click(cx.listener(|this, _, window, cx| this.open_add_provider_dialog(window, cx)))
                 .into_any_element(),
         );
@@ -575,9 +608,9 @@ impl SettingsView {
                 .tw_sm()
                 .text_color(theme.muted_foreground)
                 .child(if target_missing {
-                    "This provider instance is no longer available on this device."
+                    t("This provider instance is no longer available on this device.")
                 } else {
-                    "No providers configured."
+                    t("No providers configured.")
                 })
                 .into_any_element(),
         };
@@ -638,14 +671,14 @@ impl SettingsView {
         let add = div()
             .child(
                 kit::ghost_icon_button("add-provider", Lucide::Plus, 24., 14., cx)
-                    .tooltip(tip("Add provider"))
+                    .tooltip(tip(crate::i18n::t_jsx("Add provider")))
                     .on_click(cx.listener(|this, _, window, cx| this.open_add_provider_dialog(window, cx))),
             )
             .into_any_element();
         v_flex()
             .gap(px(10.))
             .child(layout::section_header(
-                "Providers",
+                t("Providers"),
                 None,
                 Some(add),
                 Some(
@@ -678,26 +711,26 @@ impl SettingsView {
             .map(str::to_owned);
         let refreshing = self.providers.refreshing;
         let label: Option<AnyElement> = if refreshing {
-            Some(div().child("Refreshing providers").into_any_element())
+            Some(div().child(t("Refreshing providers")).into_any_element())
         } else {
             checked.map(|at| {
-                if chrono::DateTime::parse_from_rfc3339(&at).is_err() {
-                    return div().child("Checked unavailable").into_any_element();
+                let Some((time, suffix)) = super::diagnostics::elapsed(&at) else {
+                    return div().child(crate::i18n::t_jsx("Checked unavailable")).into_any_element();
+                };
+                if !suffix {
+                    return div().child(t_with("Checked {time}", &[("time", &time)])).into_any_element();
                 }
-                let ago = kit::ago(&at);
-                match ago.strip_suffix(" ago") {
-                    Some(time) => h_flex()
-                        .child("Checked\u{a0}")
-                        .child(layout::code(time.to_owned(), cx))
-                        .child("\u{a0}ago")
-                        .into_any_element(),
-                    None => div().child(format!("Checked {ago}")).into_any_element(),
-                }
+                h_flex()
+                    .children(t_parts("Checked <span>{2}</span> ago").into_iter().map(|part| match part {
+                        crate::i18n::Rich::Text(text) => div().child(text.replace(' ', "\u{a0}")).into_any_element(),
+                        _ => layout::code(time.clone(), cx).into_any_element(),
+                    }))
+                    .into_any_element()
             })
         };
         kit::ghost_button("refresh-providers", Some(Lucide::RefreshCw), 14., "", cx)
             .when(refreshing, |d| d.opacity(0.64))
-            .tooltip(tip("Refresh provider status"))
+            .tooltip(tip(crate::i18n::t_jsx("Refresh provider status")))
             .children(label.map(|label| div().min_w_0().truncate().child(label)))
             .text_color(theme.muted_foreground)
             .on_click(cx.listener(|this, _, _, cx| this.refresh_providers(cx)))
@@ -722,9 +755,9 @@ impl SettingsView {
                 None,
                 14.,
                 if self.providers.updating_all {
-                    "Updating…"
+                    crate::i18n::t_jsx("Updating…")
                 } else {
-                    "Update all"
+                    crate::i18n::t_jsx("Update all")
                 },
                 cx,
             )
@@ -784,14 +817,14 @@ impl SettingsView {
             "provider-health-check-interval",
             h_flex()
                 .gap(px(6.))
-                .child("Health check interval")
-                .child(super::panes::info_button(
+                .child(t("Health check interval"))
+                .child(layout::info_button(
                     "provider-health-policy",
-                    "This interval is configured here, then the shared Background activity policy decides whether provider probes may run when the timer fires. Custom intervals appear as Advanced in Maintenance settings.",
+                    t("This interval is configured here, then the shared Background activity policy decides whether provider probes may run when the timer fires. Custom intervals appear as Advanced in Maintenance settings."),
                     cx,
                 )),
         )
-        .desc("Refresh provider status, versions, and models in the background. Set to 0 to disable.")
+        .desc(t("Refresh provider status, versions, and models in the background. Set to 0 to disable."))
         .reset(seconds != default_seconds, move |_, _| {
             super::patch(
                 &reset_stores,
@@ -802,7 +835,7 @@ impl SettingsView {
             h_flex()
                 .gap_2()
                 .child(field)
-                .child(div().tw_xs().text_color(theme.muted_foreground).child("seconds")),
+                .child(div().tw_xs().text_color(theme.muted_foreground).child(crate::i18n::t_jsx("seconds"))),
         );
         let mode = settings
             .get("idleCompaction")
@@ -814,8 +847,8 @@ impl SettingsView {
                 _ => "onReturn".into(),
             });
         let (reset_stores, pick_stores) = (self.stores.clone(), self.stores.clone());
-        let compact = kit::row("compact-idle-threads", "Compact idle threads")
-            .desc("When to compact an idle Claude thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. Each Claude provider can override this.")
+        let compact = kit::row("compact-idle-threads", t("Compact idle threads"))
+            .desc(t("When to compact an idle Claude thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. Each Claude provider can override this."))
             .reset(mode != "onReturn", move |_, _| {
                 super::patch(
                     &reset_stores,
@@ -827,7 +860,7 @@ impl SettingsView {
                     "compact-idle-threads",
                     drivers::IDLE_COMPACTION_MODES
                         .iter()
-                        .map(|(value, label)| kit::choice(*value, *label))
+                        .map(|mode| kit::choice(*mode, drivers::idle_compaction_label(mode)))
                         .collect(),
                     mode,
                     move |value, _, _| {
@@ -839,7 +872,7 @@ impl SettingsView {
                 )
                 .width(224.),
             );
-        kit::section("Advanced")
+        kit::section(t("Advanced"))
             .child(health)
             .child(compact)
             .into_any_element()
