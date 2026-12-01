@@ -412,18 +412,22 @@ impl SidebarView {
                     .when(card_lines::status_in_slot(layout), |d| d.min_w(px(32.)))
                     .flex()
                     .justify_end()
+                    // On hover the controls take the slot's place in the row (the web makes them
+                    // `static`), so a longer label like "Erledigen" truncates the project name.
                     .child(
                         div()
-                            .group_hover(group.clone(), |d| d.invisible())
+                            .id(SharedString::from(format!("row-slot-{}", thread.id)))
+                            .group_hover(group.clone(), |d| d.invisible().absolute().right_0())
                             .children(slot_label),
                     )
                     .child(
                         h_flex()
+                            .id(SharedString::from(format!("row-controls-{}", thread.id)))
                             .absolute()
                             .top(px(-2.))
                             .right(px(-4.))
                             .invisible()
-                            .group_hover(group.clone(), |d| d.visible())
+                            .group_hover(group.clone(), |d| d.visible().relative())
                             .children(snooze_button)
                             .children(controls),
                     )
