@@ -277,6 +277,10 @@ impl Workspace {
                             composer.update(cx, |composer, cx| composer.attach_paths(paths, window, cx))
                         });
                     }
+                    SidebarEvent::FocusComposer => {
+                        let input = this.composer.read(cx).input();
+                        window.defer(cx, move |window, cx| input.update(cx, |state, cx| state.focus(window, cx)));
+                    }
                     SidebarEvent::Confirm(confirm) => {
                         this.confirm = Some(confirm.clone());
                         this.confirm_focus.focus(window, cx);

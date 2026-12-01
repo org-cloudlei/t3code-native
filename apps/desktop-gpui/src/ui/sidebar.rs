@@ -7,6 +7,7 @@ mod list;
 mod logic;
 pub(crate) mod card_lines;
 mod row;
+mod tree;
 
 pub use drag::ThreadDrag;
 
@@ -87,6 +88,9 @@ pub enum SidebarEvent {
         thread_id: String,
         paths: Vec<std::path::PathBuf>,
     },
+    /// A thread opened from the list: the keyboard moves on to its composer
+    /// (`useFocusComposerOnThreadOpen`).
+    FocusComposer,
 }
 
 impl EventEmitter<SidebarEvent> for SidebarView {}
@@ -185,6 +189,8 @@ pub struct SidebarView {
     hovered_folder: Option<String>,
     jump_hints: bool,
     jump_task: Option<Task<()>>,
+    /// Keyboard focus among the list's rows.
+    tree: tree::Tree,
     /// `useNowMinute`: row times, and sections that change with the clock, refresh each minute.
     _minute: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -244,6 +250,10 @@ impl SidebarView {
         ];
         Self::register_jumps(cx);
         let mut subscriptions = subscriptions;
+        let tree = tree::Tree::new(cx);
+        // Rings follow the keyboard; the cached list repaints when focus enters or leaves it.
+        subscriptions.push(cx.on_focus_in(&tree.list, window, |_, _, cx| cx.notify()));
+        subscriptions.push(cx.on_focus_out(&tree.list, window, |_, _, _, cx| cx.notify()));
         let view = cx.entity().downgrade();
         subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
             if event.keystroke.key != "escape" || event.keystroke.modifiers.modified() {
@@ -293,6 +303,7 @@ impl SidebarView {
             hovered_folder: None,
             jump_hints: false,
             jump_task: None,
+            tree,
             _minute: cx.spawn(async move |this, cx| {
                 loop {
                     let ms = 60_000 - chrono::Utc::now().timestamp_millis().rem_euclid(60_000);
@@ -319,6 +330,7 @@ impl SidebarView {
             cx.notify();
         }
         self.stores.navigate(Route::Thread(thread_id), cx);
+        cx.emit(SidebarEvent::FocusComposer);
     }
 
     /// `SharedTooltipProvider`: opens after 600ms, at once while a card shows or just closed, and
@@ -708,6 +720,10 @@ impl SidebarView {
             window,
             move |this, state, event: &InputEvent, _, cx| match event {
                 InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                    // Enter hands the keyboard back to the row, as its input unmounts.
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.tree.focus_after_render(&subscription_id);
+                    }
                     let title = state.read(cx).value().trim().to_string();
                     this.finish_rename(&subscription_id, title, cx);
                 }
@@ -1238,8 +1254,9 @@ impl SidebarView {
             list::Tone::Emphasized => theme.sidebar_foreground.opacity(0.8),
             list::Tone::Accent => theme.primary,
         };
-        h_flex()
+        let shelf = h_flex()
             .id(SharedString::from(format!("shelf-{}", section.label())))
+            .relative()
             .when(first, |h| h.mt_auto())
             .h(px(32.))
             .flex_none()
@@ -1265,7 +1282,10 @@ impl SidebarView {
                 })
                 .size(px(12.)),
             )
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_shelf(section, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_shelf(section, cx)));
+        // `focus-visible:ring-ring/70`.
+        let ring = Self::ring_color(cx).opacity(0.7);
+        self.tree.focusable(shelf, &tree::shelf_id(section), 6., ring)
     }
 
     fn row_context(&self, cx: &App) -> RowContext {

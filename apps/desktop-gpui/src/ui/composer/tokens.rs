@@ -87,7 +87,14 @@ impl ComposerView {
                         .map(|p| p.title.clone());
                     return Some((ChipIcon::Thread(project), title));
                 }
-                Some((ChipIcon::Unresolved, label.clone()))
+                match (kind.as_str(), self.thread_record(context_id)) {
+                    ("review-comment", Some(record)) => Some(review_chip(record)),
+                    ("environment", Some(record)) => {
+                        let (label, machine) = self.machine_chip(record, cx);
+                        Some((ChipIcon::Machine(machine), label))
+                    }
+                    _ => Some((ChipIcon::Unresolved, label.clone())),
+                }
             }
             TokenKind::Citation { href } => crate::ui::markdown::links::citation(href)
                 .map(|citation| (ChipIcon::Citation, citation.label())),
@@ -248,6 +255,9 @@ impl ComposerView {
                 model.name.hash(&mut hasher);
             }
         }
+        for view in self.stores.environment_views(cx) {
+            (view.label, view.machine).hash(&mut hasher);
+        }
         if let Some(records) = self.thread_contexts.get(&self.route_key) {
             let shell = &self.stores.shell.read(cx).shell;
             for record in records {
@@ -303,6 +313,16 @@ impl ComposerView {
         let Some(context_id) = chip::token_context_id(event.token().id()) else {
             return;
         };
+        if let Some(url) = self
+            .thread_record(context_id)
+            .and_then(|r| r.pointer("/pullRequest/url"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        {
+            let external = event.click().modifiers().secondary(cx);
+            self.open_pull_request_chip(&url, external, cx);
+            return;
+        }
         let Some(thread_id) = self
             .thread_record(context_id)
             .and_then(|r| r.get("threadId").and_then(Value::as_str))
@@ -319,6 +339,48 @@ impl ComposerView {
             .is_some()
         {
             self.stores.navigate(Route::Thread(thread_id), cx);
+        }
+    }
+
+    /// `useOpenPrLink`: a pull request chip opens in the right panel when a project here holds
+    /// its repository and links open in the app, else in the browser.
+    fn open_pull_request_chip(&self, url: &str, external: bool, cx: &mut Context<Self>) {
+        use crate::model::change_request::{Reference, parse_change_request_url};
+        let prefs = &self.stores.prefs.read(cx).prefs;
+        let in_app = crate::ui::settings::client_value(prefs, "pullRequestLinksOpenInApp")
+            .as_bool()
+            .unwrap_or(true);
+        let target = parse_change_request_url(url).and_then(|link| {
+            let shell = &self.stores.shell.read(cx).shell;
+            let own = match self.route(cx) {
+                Route::Thread(id) => shell.thread(&id).map(|t| t.project_id.clone()),
+                _ => self.draft_project(cx),
+            };
+            let env = self.stores.view_env(cx);
+            let mut projects: Vec<_> = shell.projects.iter().filter(|p| p.environment_id == env).collect();
+            projects.sort_by_key(|p| Some(&p.id) != own.as_ref());
+            let project = projects.into_iter().find(|p| {
+                p.repository_identity
+                    .as_ref()
+                    .and_then(super::pull_requests::repository_selector)
+                    .is_some_and(|r| r.eq_ignore_ascii_case(&link.repository))
+            })?;
+            Some(Reference {
+                project_id: project.id.clone(),
+                host: Some(link.host),
+                repository: link.repository,
+                number: link.number,
+            })
+        });
+        let key = crate::ui::right_panel::panel_key(&self.stores, cx);
+        match (target, key) {
+            (Some(reference), Some(key)) if in_app && !external => {
+                let url = url.to_owned();
+                crate::ui::right_panel::update(&self.stores, &key, cx, |panel| {
+                    panel.open_pull_request(&reference, Some(&url))
+                });
+            }
+            _ => cx.open_url(url),
         }
     }
 
@@ -339,5 +401,95 @@ impl ComposerView {
                     .collect()
             })
             .unwrap_or_default()
+    }
+}
+
+/// A review comment record's chip: a pull request summary as its state glyph and `#N`, any
+/// other comment as its file and lines (`reviewCommentContextLabel`).
+fn review_chip(record: &Value) -> (ChipIcon, String) {
+    let text = |key| record.get(key).and_then(Value::as_str).unwrap_or_default();
+    let legacy_number = text("filePath")
+        .strip_prefix("PR #")
+        .filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+    let summary = record.get("pullRequest").is_some_and(Value::is_object)
+        || (text("sectionId").starts_with("pull-request:")
+            && text("diff").trim().is_empty()
+            && legacy_number.is_some());
+    if summary {
+        let state = match record.get("pullRequest") {
+            Some(pr) if pr.is_object() => crate::model::change_request::state_key(
+                pr.get("state").and_then(Value::as_str).unwrap_or_default(),
+                pr.get("isDraft").and_then(Value::as_bool) == Some(true),
+            ),
+            _ => "unknown",
+        };
+        let number = record
+            .pointer("/pullRequest/number")
+            .and_then(Value::as_u64)
+            .map(|n| n.to_string())
+            .or(legacy_number.map(str::to_owned));
+        if let Some(number) = number {
+            return (ChipIcon::PullRequest(state.to_owned()), format!("#{number}"));
+        }
+    }
+    let path = text("filePath");
+    let base = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let prefix = text("sectionId")
+        .strip_prefix("pull-request:")
+        .filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+        .map(|n| format!("#{n} "))
+        .unwrap_or_default();
+    let icon = if summary { ChipIcon::PullRequest("unknown".into()) } else { ChipIcon::ReviewComment };
+    (icon, format!("{prefix}{base} {}", diff_range_label(text("rangeLabel"))))
+}
+
+/// `diffRangeLabel` for `+12`, `+12 to +15` and `-3`: line numbers, the old side marked.
+fn diff_range_label(range: &str) -> String {
+    let Some(sign) = range.chars().next().filter(|c| matches!(c, '+' | '-')) else {
+        return range.to_owned();
+    };
+    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    let rest = &range[1..];
+    let (start, end) = match rest.split_once(" to ") {
+        Some((start, end)) => match end.strip_prefix(sign) {
+            Some(end) if digits(start) && digits(end) => (start, Some(end)),
+            _ => return range.to_owned(),
+        },
+        None if digits(rest) => (rest, None),
+        None => return range.to_owned(),
+    };
+    let before = sign == '-';
+    match (end, before) {
+        (None, false) => format!("L{start}"),
+        (None, true) => crate::i18n::t_with("L{start} (before)", &[("start", start)]),
+        (Some(end), false) => crate::i18n::t_with("L{start} to L{end}", &[("start", start), ("end", end)]),
+        (Some(end), true) => crate::i18n::t_with(
+            "L{start} to L{end} (before)",
+            &[("start", start), ("end", end)],
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ChipIcon, diff_range_label, review_chip};
+    use serde_json::json;
+
+    #[test]
+    fn review_chips_follow_the_web_labels() {
+        let pr = json!({
+            "kind": "review-comment", "sectionId": "pull-request:42", "filePath": "PR #42",
+            "diff": "", "rangeLabel": "Fix it",
+            "pullRequest": {"number": 42, "state": "open", "isDraft": true}
+        });
+        assert_eq!(review_chip(&pr), (ChipIcon::PullRequest("draft".into()), "#42".into()));
+        let legacy = json!({"sectionId": "pull-request:9", "filePath": "PR #9", "diff": " ", "rangeLabel": "x"});
+        assert_eq!(review_chip(&legacy), (ChipIcon::PullRequest("unknown".into()), "#9".into()));
+        let comment = json!({"sectionId": "pull-request:9", "filePath": "src/a/b.rs", "diff": "@@", "rangeLabel": "+3 to +5"});
+        assert_eq!(review_chip(&comment), (ChipIcon::ReviewComment, "#9 b.rs L3 to L5".into()));
+        assert_eq!(diff_range_label("-7"), "L7 (before)");
+        assert_eq!(diff_range_label("+7"), "L7");
+        assert_eq!(diff_range_label("+7 to -9"), "+7 to -9");
+        assert_eq!(diff_range_label("comment"), "comment");
     }
 }

@@ -53,6 +53,8 @@ jiff = { version = "1", default-features = false, features = [
 markdown = "1.0.0"
 unicode-linebreak = "0.1.5"
 unicode-segmentation = "1.13"
+# `\p{L}`, `\p{M}`, `\p{N}` and `\p{Ps}` in the composer's `#` trigger; rustybuzz builds it.
+unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
 # The decoders GPUI already builds, for small composer thumbnails.
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 # Thread notification sounds: the web's mp3 alerts, decoded by symphonia and played through
@@ -88,6 +90,16 @@ linux-webview = ["dep:wry", "dep:webkit2gtk", "dep:gtk", "dep:gdkx11", "dep:x11-
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 wry = { version = "0.58", default-features = false, features = ["devtools"] }
 
+[target.'cfg(target_os = "windows")'.dependencies]
+# The unread badge's taskbar overlay icon; the version and features GPUI's Windows backend builds.
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_System_Com",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 # The dock badge for unread thread notifications; the AppKit bindings GPUI already builds.
@@ -100,6 +112,8 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# The unread badge's launcher entry signal on the session bus; the version GPUI's portals build.
+zbus = { version = "5", default-features = false, features = ["async-io"] }
 wry = { version = "0.58", optional = true, default-features = false, features = [
   "os-webview",
   "x11",

@@ -7859,14 +7859,17 @@ dependencies = [
  "tokio-tungstenite",
  "tree-sitter",
  "unicode-linebreak",
+ "unicode-properties",
  "unicode-segmentation",
  "url",
  "uuid",
  "vt100",
  "wasmi",
  "webkit2gtk",
+ "windows 0.62.2",
  "wry",
  "x11-dl",
+ "zbus 5.19.0",
 ]
 
 [[package]]

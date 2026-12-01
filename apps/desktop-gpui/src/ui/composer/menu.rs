@@ -1,8 +1,10 @@
-//! The composer's `/`, `$` and `@` menu: `ComposerCommandMenu.tsx` attached above the composer as
+//! The composer's `/`, `$`, `#` and `@` menu: `ComposerCommandMenu.tsx` attached above the composer as
 //! `ComposerCommandMenuLayer.tsx` places it, its items as `useComposerMenuItems.ts` builds them,
 //! and selection as `onSelectComposerItem` in `ChatComposer.tsx` applies it.
 
 use super::ComposerView;
+use super::machines::Machine;
+use super::pull_requests::Candidate;
 use super::search::{
     self, Builtin, Skill, SlashCommand, SlashItem, Trigger, TriggerKind, detect_trigger,
 };
@@ -40,6 +42,11 @@ pub(super) enum MenuItem {
     Skill(Skill),
     Thread(MentionThread),
     Model(MentionModel),
+    PullRequest {
+        candidate: Candidate,
+        description: String,
+    },
+    Machine(Machine),
 }
 
 impl MenuItem {
@@ -59,6 +66,10 @@ impl MenuItem {
             MenuItem::Skill(skill) => format!("skill:{}", skill.name),
             MenuItem::Thread(thread) => format!("thread:{}", thread.id),
             MenuItem::Model(model) => format!("model:{}:{}", model.instance, model.slug),
+            MenuItem::PullRequest { candidate, .. } => {
+                format!("pull-request:{}:{}", candidate.project_id, candidate.key())
+            }
+            MenuItem::Machine(machine) => format!("environment:{}", machine.environment_id),
         }
     }
 
@@ -72,6 +83,8 @@ impl MenuItem {
             MenuItem::Skill(skill) => skill.menu_description("Run provider skill"),
             MenuItem::Thread(thread) => thread.description.to_owned(),
             MenuItem::Model(model) => model.description.clone(),
+            MenuItem::PullRequest { description, .. } => description.clone(),
+            MenuItem::Machine(_) => "Machine".into(),
         }
     }
 }
@@ -83,6 +96,8 @@ pub(super) struct Menu {
     /// The highlighted item and the search it was highlighted under.
     highlighted: Option<(String, String)>,
     loading: bool,
+    /// What an empty `#` list says (`emptyState`).
+    empty: Option<String>,
 }
 
 /// `@` search results, the target they answer (`ComposerPathSearchTarget`) and the one in flight.
@@ -369,8 +384,7 @@ impl ComposerView {
                     self.paths.pending = target;
                     self.search_paths(cwd.clone(), query, cx);
                 }
-                // Threads, then models, then files (`useComposerMenuItems`); this client pairs
-                // with one machine, so no machines are offered.
+                // Threads, then machines, then models, then files (`useComposerMenuItems`).
                 let current_thread = match self.route(cx) {
                     Route::Thread(id) => Some(id),
                     _ => None,
@@ -389,6 +403,7 @@ impl ComposerView {
                     .into_iter()
                     .map(MenuItem::Thread)
                     .collect();
+                items.extend(self.machine_items(&trigger, cx).into_iter().map(MenuItem::Machine));
                 items.extend(
                     mention_models(&self.stores.view_config(cx).read(cx).config, &trigger.query)
                         .into_iter()
@@ -399,6 +414,21 @@ impl ComposerView {
                     directory: *directory,
                 }));
                 (items, !current && !cwd.is_empty())
+            }
+            TriggerKind::PullRequest => {
+                let shown = self.pull_request_items(&trigger, cx);
+                if let Some(menu) = self.menu.as_mut() {
+                    menu.empty = Some(shown.empty);
+                }
+                let items = shown
+                    .items
+                    .into_iter()
+                    .map(|(candidate, description)| MenuItem::PullRequest {
+                        candidate,
+                        description,
+                    })
+                    .collect();
+                (items, shown.loading)
             }
             TriggerKind::SlashCommand => {
                 self.refresh_snapshot(cx);
@@ -495,6 +525,7 @@ impl ComposerView {
                     items: Vec::new(),
                     highlighted: None,
                     loading: false,
+                    empty: None,
                 })
             }
         }
@@ -524,6 +555,7 @@ impl ComposerView {
         self.menu = None;
         self.path_task = None;
         self.paths.pending = None;
+        self.close_pull_requests();
     }
 
     /// `resolveComposerMenuActiveItemId`: the highlighted row while its search stands, else the
@@ -689,6 +721,10 @@ impl ComposerView {
                 let mention = prompt::model_mention(&model.instance, &model.slug);
                 insert(self, format!("{mention} "), window, cx);
             }
+            MenuItem::PullRequest { candidate, .. } => {
+                self.insert_pull_request(&trigger, &candidate, window, cx)
+            }
+            MenuItem::Machine(machine) => self.insert_machine(&trigger, &machine, window, cx),
             MenuItem::Slash(SlashItem {
                 command: SlashCommand::Builtin(builtin),
                 ..
@@ -738,14 +774,16 @@ impl ComposerView {
         let kind = menu.trigger.kind;
         let active = self.active_index();
         let body = if menu.items.is_empty() {
-            let text = match (kind, menu.loading) {
-                (TriggerKind::Path, true) => "Searching workspace files...",
-                (_, true) => "Searching workspace skills...",
+            let text: String = match (kind, menu.loading) {
+                (TriggerKind::Path, true) => "Searching workspace files...".into(),
+                (TriggerKind::PullRequest, true) => "Finding pull request...".into(),
+                (_, true) => "Searching workspace skills...".into(),
                 (TriggerKind::Skill, false) => {
-                    "No skills found. Try / to browse provider commands."
+                    "No skills found. Try / to browse provider commands.".into()
                 }
-                (TriggerKind::Path, false) => "No matching files or folders.",
-                (TriggerKind::SlashCommand, false) => "No matching command.",
+                (TriggerKind::Path, false) => "No matching files or folders.".into(),
+                (TriggerKind::PullRequest, false) => menu.empty.clone().unwrap_or_default(),
+                (TriggerKind::SlashCommand, false) => "No matching command.".into(),
             };
             // `px-5 pt-3.5 pb-7`, less the surface's 1px border.
             div()
@@ -820,6 +858,8 @@ impl ComposerView {
             MenuItem::Skill(skill) => skill.label().to_owned(),
             MenuItem::Thread(thread) => thread.title.clone(),
             MenuItem::Model(model) => model.label.clone(),
+            MenuItem::PullRequest { candidate, .. } => format!("#{}", candidate.number),
+            MenuItem::Machine(machine) => machine.label.clone(),
         };
         let slash_skill = matches!(
             item,
@@ -864,6 +904,17 @@ impl ComposerView {
                             .child(provider_logo(&model.driver, 16., cx))
                             .into_any_element(),
                     ),
+                    MenuItem::Machine(machine) => Some(
+                        lucide(crate::environment::machine_icon(&machine.machine))
+                            .size(px(16.))
+                            .flex_none()
+                            .text_color(extra.secondary_label)
+                            .into_any_element(),
+                    ),
+                    MenuItem::PullRequest { candidate, .. } => {
+                        let (icon, tone) = crate::ui::pull_request::parts::state_glyph(candidate.state_key(), cx);
+                        Some(icon.size(px(16.)).flex_none().text_color(tone).into_any_element())
+                    }
                     _ => None,
                 },
                 |row, icon| row.child(icon),

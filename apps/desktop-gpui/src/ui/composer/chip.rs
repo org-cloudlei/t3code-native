@@ -26,6 +26,12 @@ pub enum Accent {
     Thread,
     Environment,
     Citation,
+    ReviewComment,
+    PullRequest,
+    PrOpen,
+    PrDraft,
+    PrMerged,
+    PrClosed,
     DocPdf,
     DocWord,
     DocSpreadsheet,
@@ -33,13 +39,19 @@ pub enum Accent {
     DocEpub,
 }
 
-const ACCENTS: [(Accent, f64, f64, f64); 11] = [
+const ACCENTS: [(Accent, f64, f64, f64); 17] = [
     (Accent::Mention, 0.62, 0.11, 215.),
     (Accent::Skill, 0.62, 0.16, 322.),
     (Accent::Model, 0.62, 0.13, 105.),
     (Accent::Thread, 0.62, 0.12, 190.),
     (Accent::Environment, 0.62, 0.11, 145.),
     (Accent::Citation, 0.62, 0.16, 259.),
+    (Accent::ReviewComment, 0.62, 0.16, 292.),
+    (Accent::PullRequest, 0.62, 0.16, 277.),
+    (Accent::PrOpen, 0.62, 0.134, 163.),
+    (Accent::PrDraft, 0.62, 0.02, 259.),
+    (Accent::PrMerged, 0.62, 0.16, 292.),
+    (Accent::PrClosed, 0.62, 0.16, 16.),
     (Accent::DocPdf, 0.62, 0.16, 24.),
     (Accent::DocWord, 0.62, 0.136, 248.),
     (Accent::DocSpreadsheet, 0.62, 0.134, 148.),
@@ -257,6 +269,13 @@ pub enum ChipIcon {
     Model(String),
     /// A quoted passage of a response (`AssistantCitationChip`).
     Citation,
+    /// A pull request (`PullRequestChip`), by its display state: `open`, `draft`, `merged`,
+    /// `closed`, or `unknown` for a summary that carries no metadata.
+    PullRequest(String),
+    /// A review comment (`ReviewCommentContextChip`).
+    ReviewComment,
+    /// A machine (`EnvironmentContextChip`), by its kind.
+    Machine(String),
     /// A web link's favicon (`MarkdownLinkFavicon`), by the link's host. Not a chip: the link's
     /// text follows in its own color.
     Favicon(String),
@@ -272,6 +291,15 @@ impl ChipIcon {
             ChipIcon::Thread(_) => Some(Accent::Thread),
             ChipIcon::Model(_) => Some(Accent::Model),
             ChipIcon::Citation => Some(Accent::Citation),
+            ChipIcon::PullRequest(state) => Some(match state.as_str() {
+                "open" => Accent::PrOpen,
+                "draft" => Accent::PrDraft,
+                "merged" => Accent::PrMerged,
+                "closed" => Accent::PrClosed,
+                _ => Accent::PullRequest,
+            }),
+            ChipIcon::ReviewComment => Some(Accent::ReviewComment),
+            ChipIcon::Machine(_) => Some(Accent::Environment),
             ChipIcon::Unresolved | ChipIcon::Favicon(_) => None,
         }
     }
@@ -297,6 +325,30 @@ impl ChipIcon {
                 .size(px(size))
                 .flex_none()
                 .text_color(accent(Accent::Citation, cx))
+                .into_any_element(),
+            ChipIcon::PullRequest(state) => {
+                let icon = match state.as_str() {
+                    "draft" => Lucide::GitPullRequestDraft,
+                    "merged" => Lucide::GitMerge,
+                    "closed" => Lucide::GitPullRequestClosed,
+                    _ => Lucide::GitPullRequestArrow,
+                };
+                let color = self.accent().map_or(cx.theme().foreground, |a| accent(a, cx));
+                lucide(icon)
+                    .size(px(size))
+                    .flex_none()
+                    .text_color(color)
+                    .into_any_element()
+            }
+            ChipIcon::ReviewComment => lucide(Lucide::MessageCircle)
+                .size(px(size))
+                .flex_none()
+                .text_color(accent(Accent::ReviewComment, cx))
+                .into_any_element(),
+            ChipIcon::Machine(kind) => lucide(crate::environment::machine_icon(kind))
+                .size(px(size))
+                .flex_none()
+                .text_color(accent(Accent::Environment, cx))
                 .into_any_element(),
             ChipIcon::Favicon(_) => lucide(Lucide::Globe)
                 .size(px(size))
@@ -324,8 +376,12 @@ pub fn token(kind: &TokenKind, source: &str, icon: &ChipIcon, label: &str) -> In
         TokenKind::Context {
             kind, context_id, ..
         } => {
+            // What else the icon needs: a thread's project, a pull request's state, a
+            // machine's kind.
             let project = match icon {
                 ChipIcon::Thread(Some(project)) => project.as_str(),
+                ChipIcon::PullRequest(state) => state.as_str(),
+                ChipIcon::Machine(kind) => kind.as_str(),
                 _ => "",
             };
             let drawn = if matches!(icon, ChipIcon::Unresolved) {
@@ -350,6 +406,9 @@ pub fn token_icon(id: &str) -> ChipIcon {
         (Some("ctx"), Some("thread"), Some(project)) => {
             ChipIcon::Thread((!project.is_empty()).then(|| project.to_owned()))
         }
+        (Some("ctx"), Some("review-comment"), Some("")) => ChipIcon::ReviewComment,
+        (Some("ctx"), Some("review-comment"), Some(state)) => ChipIcon::PullRequest(state.to_owned()),
+        (Some("ctx"), Some("environment"), Some(kind)) => ChipIcon::Machine(kind.to_owned()),
         (Some("cite"), ..) => ChipIcon::Citation,
         _ => ChipIcon::Unresolved,
     }
@@ -477,5 +536,19 @@ mod tests {
         let chip = token(&thread, "[T](t3-context://v1/thread/thread_1)", &icon, "T");
         assert_eq!(token_icon(chip.id()), icon);
         assert_eq!(token_context_id(chip.id()), Some("thread_1"));
+        for (kind, icon) in [
+            ("review-comment", ChipIcon::PullRequest("merged".into())),
+            ("review-comment", ChipIcon::ReviewComment),
+            ("environment", ChipIcon::Machine("cloud".into())),
+        ] {
+            let context = TokenKind::Context {
+                kind: kind.into(),
+                context_id: "ctx_1".into(),
+                label: "#7".into(),
+            };
+            let chip = token(&context, "[#7](t3-context://v1/x/ctx_1)", &icon, "#7");
+            assert_eq!(token_icon(chip.id()), icon);
+            assert_eq!(token_context_id(chip.id()), Some("ctx_1"));
+        }
     }
 }

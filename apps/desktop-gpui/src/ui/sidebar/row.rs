@@ -212,7 +212,11 @@ impl SidebarView {
                 },
             );
         }
-        row
+        // The list's rows take the keyboard; search results leave it in the search box.
+        if in_search {
+            return row;
+        }
+        self.tree.focusable(row, &thread.id, 6., Self::ring_color(cx))
     }
 
     /// The Settle, Un-settle or Wake button; pressing it and dragging sweeps it over rows.

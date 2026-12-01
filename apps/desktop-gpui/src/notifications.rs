@@ -1,7 +1,9 @@
 //! Thread notifications (`apps/web/src/components/ThreadNotificationCoordinator.tsx`, its
 //! `.logic.ts`, and `threadNotifications.ts`): thread status changes from the shell stream turn
 //! into sounds, in-app toasts for other threads while the window has focus, and system
-//! notifications while it does not, with the dock badge counting the unread ones.
+//! notifications while it does not, with the dock or taskbar badge counting the unread ones.
+
+mod badge;
 
 use crate::model::ThreadShell;
 use crate::model::shell::ThreadStatus;
@@ -433,6 +435,7 @@ pub struct ThreadNotifications {
     toasts: HashMap<String, Vec<ToastId>>,
     /// System notifications on screen, by tag, with their thread.
     pending: HashMap<String, String>,
+    badge: badge::Badge,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -473,6 +476,7 @@ impl ThreadNotifications {
             releases: HashMap::new(),
             toasts: HashMap::new(),
             pending: HashMap::new(),
+            badge: badge::Badge::new(window),
             _subscriptions: subscriptions,
         };
         this.settings_changed(cx);
@@ -636,7 +640,7 @@ impl ThreadNotifications {
             actions: Vec::new(),
         });
         self.pending.insert(tag, thread_id.to_owned());
-        set_badge(self.pending.len());
+        self.badge.set(self.pending.len(), cx);
     }
 
     fn show_toast(
@@ -718,7 +722,7 @@ impl ThreadNotifications {
             cx.dismiss_system_notification(tag).detach();
         }
         self.pending.clear();
-        set_badge(0);
+        self.badge.set(0, cx);
     }
 
     /// A system notification's click opens its thread in the raised window.
@@ -727,31 +731,12 @@ impl ThreadNotifications {
         let Some(thread_id) = self.pending.remove(tag) else {
             return;
         };
-        set_badge(self.pending.len());
+        self.badge.set(self.pending.len(), cx);
         let _ = self
             .window
             .update(cx, |_, window, _| window.activate_window());
         self.stores.navigate(Route::Thread(thread_id), cx);
     }
-}
-
-/// `setNotificationBadge`: the dock badge on macOS (`app.setBadgeCount`). Linux shells without
-/// the Unity launcher API and Windows' taskbar overlay icon are not reached from here.
-fn set_badge(count: usize) {
-    #[cfg(target_os = "macos")]
-    {
-        use objc2_app_kit::NSApplication;
-        use objc2_foundation::{MainThreadMarker, NSString};
-        let Some(main_thread) = MainThreadMarker::new() else {
-            return;
-        };
-        let label = (count > 0).then(|| NSString::from_str(&count.to_string()));
-        NSApplication::sharedApplication(main_thread)
-            .dockTile()
-            .setBadgeLabel(label.as_deref());
-    }
-    #[cfg(not(target_os = "macos"))]
-    let _ = count;
 }
 
 #[cfg(test)]

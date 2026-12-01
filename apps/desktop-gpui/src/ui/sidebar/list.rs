@@ -4,6 +4,7 @@
 
 use super::logic::{self, Item, Marker};
 use super::row::{RowLook, Variant};
+use super::tree::{self, NavRow, RowKind};
 use super::*;
 use crate::model::shell::{ActiveSort, sort_section};
 use std::cell::RefCell;
@@ -379,6 +380,8 @@ impl SidebarView {
         let ctx = self.row_context(cx);
         let extra = theme::extra(cx);
         let muted = cx.theme().muted_foreground;
+        let ring = Self::ring_color(cx);
+        self.tree.begin(window);
 
         if !self.query.is_empty() {
             let ids = self.search_results(cx);
@@ -436,6 +439,7 @@ impl SidebarView {
             let list = list.when_some(empty, |list, text| {
                 list.child(div().px_2().py_3().tw_sm().text_color(muted).child(text))
             });
+            self.tree.finish(window, cx);
             return self.track_list(list, ids, cx).into_any_element();
         }
 
@@ -477,6 +481,10 @@ impl SidebarView {
                     if model.folders.is_some() && *section == Section::Active {
                         continue;
                     }
+                    let own = model.section_of(key).unwrap_or(*section);
+                    if model.thread(key).is_some() {
+                        self.declare_thread(key, own, None, cx);
+                    }
                     if drag.as_ref().is_some_and(|d| d.floating.is_some() && d.key == *key) {
                         // The dragged row's slot, sized for where it lands.
                         let height = if projected {
@@ -496,7 +504,6 @@ impl SidebarView {
                         continue;
                     };
                     // A row keeps the look of the section it is in, even projected elsewhere.
-                    let own = model.section_of(key).unwrap_or(*section);
                     ids.push(Some(item.clone()));
                     list = list.child(self.render_list_row(&thread, own, None, &model, now, &ctx, cx));
                 }
@@ -505,8 +512,19 @@ impl SidebarView {
                     list = list.child(div().h_0().mb(px(-1.)));
                     for folder in model.folders.iter().flatten() {
                         ids.push(None);
+                        let folder_row = tree::folder_id(&folder.project.id);
+                        self.tree.declare(
+                            NavRow {
+                                id: folder_row.clone(),
+                                parent: None,
+                                expanded: Some(!folder.collapsed),
+                                kind: RowKind::Folder(folder.project.id.clone()),
+                            },
+                            cx,
+                        );
                         list = list.child(self.render_folder_header(folder, cx));
                         for thread in &folder.rows {
+                            self.declare_thread(&thread.id, Section::Active, Some(&folder_row), cx);
                             ids.push(Some(Item::Thread {
                                 key: thread.id.clone(),
                                 section: Section::Active,
@@ -535,25 +553,45 @@ impl SidebarView {
                             } else {
                                 "Show less".to_owned()
                             };
-                            list = list.child(
-                                reveal_row(
-                                    SharedString::from(format!("folder-more-{id}")),
-                                    label,
-                                    !show_more,
-                                    cx,
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if !this.show_all_folders.remove(&id) {
-                                        this.show_all_folders.insert(id.clone());
-                                    }
-                                    cx.notify();
-                                })),
+                            let more = format!("{folder_row}:more");
+                            self.tree.declare(
+                                NavRow {
+                                    id: more.clone(),
+                                    parent: Some(folder_row.clone()),
+                                    expanded: None,
+                                    kind: RowKind::Other,
+                                },
+                                cx,
                             );
+                            let row = reveal_row(
+                                SharedString::from(format!("folder-more-{id}")),
+                                label,
+                                !show_more,
+                                cx,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.show_all_folders.remove(&id) {
+                                    this.show_all_folders.insert(id.clone());
+                                }
+                                cx.notify();
+                            }));
+                            list = list.child(self.tree.focusable(row, &more, 6., ring.opacity(0.5)));
                         }
                     }
                 }
                 Item::Marker(marker) => {
                     let shelf = logic::is_shelf_header(item);
+                    if let Some(section) = shelf_of(*marker) {
+                        self.tree.declare(
+                            NavRow {
+                                id: tree::shelf_id(section),
+                                parent: None,
+                                expanded: Some(self.expanded_shelves.contains(&section)),
+                                kind: RowKind::Other,
+                            },
+                            cx,
+                        );
+                    }
                     let element = self.render_marker(
                         *marker,
                         &model,
@@ -583,18 +621,26 @@ impl SidebarView {
                 "Show more".to_owned()
             };
             ids.push(None);
-            list = list.child(
-                reveal_row("show-more-settled", label, false, cx).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        if remaining > 0 {
-                            this.settled_visible += SETTLED_PAGE;
-                            cx.notify();
-                        } else {
-                            this.load_older_settled(cx);
-                        }
-                    },
-                )),
+            self.tree.declare(
+                NavRow {
+                    id: "settled:more".into(),
+                    parent: Some(tree::shelf_id(Section::Settled)),
+                    expanded: None,
+                    kind: RowKind::Other,
+                },
+                cx,
             );
+            let row = reveal_row("show-more-settled", label, false, cx).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    if remaining > 0 {
+                        this.settled_visible += SETTLED_PAGE;
+                        cx.notify();
+                    } else {
+                        this.load_older_settled(cx);
+                    }
+                },
+            ));
+            list = list.child(self.tree.focusable(row, "settled:more", 6., ring.opacity(0.5)));
         }
         if let Some(DragLayout {
             floating: Some(top),
@@ -623,7 +669,11 @@ impl SidebarView {
                     .child(row),
             );
         }
-        let _ = window;
+        self.tree.finish(window, cx);
+        let list = list
+            .track_focus(&self.tree.list)
+            .capture_key_down(cx.listener(Self::tree_key_down))
+            .capture_key_up(cx.listener(Self::tree_key_up));
         let list = self.track_list(list, ids, cx);
         if drag.is_none() {
             return list.into_any_element();
@@ -635,6 +685,23 @@ impl SidebarView {
             .child(list.min_h(viewport))
             .child(div().flex_none().h(px(120.)))
             .into_any_element()
+    }
+
+    /// A thread row the keys reach, in its shelf or folder.
+    fn declare_thread(&mut self, key: &str, section: Section, folder: Option<&str>, cx: &App) {
+        let parent = folder.map(str::to_owned).or_else(|| {
+            matches!(section, Section::Working | Section::Snoozed | Section::Settled)
+                .then(|| tree::shelf_id(section))
+        });
+        self.tree.declare(
+            NavRow {
+                id: key.to_owned(),
+                parent,
+                expanded: None,
+                kind: RowKind::Thread,
+            },
+            cx,
+        );
     }
 
     /// One row of the main list, with what the sidebar's state says about it.
@@ -897,6 +964,7 @@ impl SidebarView {
         let hover_id = id.clone();
         let header = h_flex()
             .id(SharedString::from(format!("folder-row-{id}")))
+            .relative()
             .h(px(32.))
             .w_full()
             .px(px(10.))
@@ -950,6 +1018,8 @@ impl SidebarView {
                     this.show_project_menu(&menu_id, event.position, window, cx);
                 }),
             );
+        // `rounded-(--control-radius)`, ringed while the keyboard is on it.
+        let header = self.tree.focusable(header, &tree::folder_id(&id), 8., Self::ring_color(cx));
         let new_thread = h_flex()
             .absolute()
             .top_0()
@@ -994,6 +1064,16 @@ impl SidebarView {
             },
             cx,
         );
+    }
+}
+
+/// The shelf a marker heads.
+fn shelf_of(marker: Marker) -> Option<Section> {
+    match marker {
+        Marker::WorkingHeader => Some(Section::Working),
+        Marker::SnoozedHeader => Some(Section::Snoozed),
+        Marker::SettledHeader => Some(Section::Settled),
+        _ => None,
     }
 }
 

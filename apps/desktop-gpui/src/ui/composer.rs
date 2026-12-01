@@ -4,9 +4,11 @@
 mod attachments;
 pub(crate) mod chip;
 mod history;
+mod machines;
 mod menu;
 mod notices;
 mod citation;
+mod pull_requests;
 mod reply;
 mod resume;
 mod search;
@@ -74,6 +76,9 @@ pub struct ComposerView {
     menu_scroll: ScrollHandle,
     paths: menu::PathResults,
     path_task: Option<Task<()>>,
+    /// `#` reads, and the machines the composer's environment links to for `@`.
+    pull_requests: pull_requests::Lookup,
+    linked_names: machines::LinkedNames,
     /// Workspace skill scans by provider instance and folder.
     snapshots: HashMap<String, menu::Snapshot>,
     snapshot_task: Option<Task<()>>,
@@ -273,6 +278,8 @@ impl ComposerView {
             menu_scroll: ScrollHandle::new(),
             paths: menu::PathResults::default(),
             path_task: None,
+            pull_requests: Default::default(),
+            linked_names: Default::default(),
             snapshots: HashMap::new(),
             snapshot_task: None,
             open_model_picker: false,

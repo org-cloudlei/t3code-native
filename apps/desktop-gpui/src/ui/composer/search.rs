@@ -7,6 +7,7 @@ use serde_json::Value;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TriggerKind {
     Path,
+    PullRequest,
     SlashCommand,
     Skill,
 }
@@ -61,7 +62,44 @@ fn is_path_word(text: &str, word_start: usize, cursor: usize) -> bool {
     text[word_start + 1..word_end].contains(['/', '\\'])
 }
 
-/// `detectComposerTrigger` for `/`, `$` and `@`.
+/// `detectComposerPullRequestTrigger`: `#` at the token's start or after an opening bracket,
+/// with a query that starts with a letter or digit. The range covers the `#` and query only.
+fn pull_request_trigger(token: &str, cursor: usize) -> Option<Trigger> {
+    use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
+    if token.starts_with(|c: char| c == '@' || is_currency_symbol(c)) {
+        return None;
+    }
+    let hash = token.rfind('#')?;
+    let opens = |c: char| c.general_category() == GeneralCategory::OpenPunctuation;
+    if token[..hash].chars().next_back().is_some_and(|c| !opens(c)) {
+        return None;
+    }
+    let query = &token[hash + 1..];
+    let group = |c: char| c.general_category_group();
+    let mut chars = query.chars();
+    if let Some(first) = chars.next() {
+        let starts = matches!(group(first), GeneralCategoryGroup::Letter | GeneralCategoryGroup::Number);
+        let continues = |c: char| {
+            c == '_'
+                || c == '-'
+                || matches!(
+                    group(c),
+                    GeneralCategoryGroup::Letter | GeneralCategoryGroup::Mark | GeneralCategoryGroup::Number
+                )
+        };
+        if !starts || !chars.all(continues) {
+            return None;
+        }
+    }
+    Some(Trigger {
+        kind: TriggerKind::PullRequest,
+        query: query.to_owned(),
+        start: cursor - query.len() - 1,
+        end: cursor,
+    })
+}
+
+/// `detectComposerTrigger` for `/`, `#`, `$` and `@`.
 pub fn detect_trigger(text: &str, cursor: usize) -> Option<Trigger> {
     let mut cursor = cursor.min(text.len());
     while !text.is_char_boundary(cursor) {
@@ -87,6 +125,9 @@ pub fn detect_trigger(text: &str, cursor: usize) -> Option<Trigger> {
             return None;
         }
         return trigger(TriggerKind::SlashCommand, &token[1..]);
+    }
+    if let Some(pull_request) = pull_request_trigger(token, cursor) {
+        return Some(pull_request);
     }
     if is_currency_symbol(first) {
         let query = &token[first.len_utf8()..];
@@ -554,6 +595,68 @@ mod tests {
         assert_eq!(kind("hello"), None);
         assert_eq!(kind("hello "), None);
         assert_eq!(kind("@src "), None);
+    }
+
+    fn pr(text: &str) -> Option<(String, usize, usize)> {
+        detect_trigger(text, text.len())
+            .filter(|t| t.kind == TriggerKind::PullRequest)
+            .map(|t| (t.query, t.start, t.end))
+    }
+
+    #[test]
+    fn detects_pull_request_triggers_after_unicode_spaces() {
+        for space in ["\u{3000}", "\u{a0}"] {
+            let prefix = format!("日本語{space}");
+            let text = format!("{prefix}#123");
+            assert_eq!(pr(&text), Some(("123".into(), prefix.len(), text.len())));
+        }
+    }
+
+    #[test]
+    fn keeps_brackets_outside_the_pull_request_range() {
+        for (prefix, query, suffix) in [
+            ("", "", ""),
+            ("Compare ", "8737", ""),
+            ("Compare (", "", ")"),
+            ("Compare(", "fix-name", ")"),
+            ("((", "fix_name", "))"),
+            ("[", "8737", "]"),
+            ("{", "8737", "}"),
+            ("【", "修正", "】"),
+        ] {
+            let text = format!("{prefix}#{query}");
+            let trigger = detect_trigger(&format!("{text}{suffix}"), text.len()).unwrap();
+            assert_eq!(trigger.kind, TriggerKind::PullRequest, "{text}");
+            assert_eq!(
+                (trigger.query.as_str(), trigger.start, trigger.end),
+                (query, prefix.len(), text.len())
+            );
+        }
+    }
+
+    #[test]
+    fn pull_request_queries_keep_combining_marks() {
+        assert_eq!(pr("#cafe\u{301}"), Some(("cafe\u{301}".into(), 0, 7)));
+        let hindi = "#नमस्ते";
+        assert_eq!(pr(hindi), Some(("नमस्ते".into(), 0, hindi.len())));
+    }
+
+    #[test]
+    fn pull_requests_need_a_hash_at_a_word_start() {
+        for text in [
+            "# Heading",
+            "#\u{301}",
+            "issue#123",
+            "https://example.com/#123",
+            "(#123)",
+            "[issue#123",
+            "[#_fix",
+            "]#123",
+        ] {
+            assert_eq!(detect_trigger(text, text.len()), None, "{text}");
+        }
+        assert_eq!(kind("Use @src/(#1"), Some((TriggerKind::Path, "src/(#1".into(), 4)));
+        assert_eq!(kind("Use $review(#1"), Some((TriggerKind::Skill, "review(#1".into(), 4)));
     }
 
     #[test]
