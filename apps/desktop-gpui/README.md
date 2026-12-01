@@ -111,9 +111,7 @@ manifest) and an empty `stitched_shaders.metal` in gpui-pre-apple's `OUT_DIR`.
 
 ## Not yet ported
 
-- **Environments:** T3 Connect account pages, linking several environments at once or through
-  another one, the map's link edges and drag-to-link, pull request routing, and SSH's
-  ControlMaster fallback.
+- **Environments:** Clerk's own Account and Security profile pages (they need Clerk's web SDK).
 - **Browser and devices:** the key and mouse press overlays of recordings, the device panel's 3D
   phone view, device tools and host settings, its "Float device over chat" item, and WebRTC-only
   device streams (Expo simulators).

@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::time::Duration;
 
+mod cloud_link;
 mod connect_devices;
 
 pub(super) const STREAM_KEY: &str = "settings:auth-access";
@@ -158,7 +159,7 @@ fn strings(value: Option<&Value>) -> Option<Vec<String>> {
 }
 
 /// `sessionGrantsScope`.
-fn grants(session: &Value, scope: &str) -> bool {
+pub(super) fn grants(session: &Value, scope: &str) -> bool {
     if session.get("authenticated") != Some(&json!(true)) {
         return false;
     }
@@ -289,9 +290,21 @@ pub(super) struct AccessState {
     pub connect_busy: Option<String>,
     /// Re-renders every second while a link counts down (`useNowSecond`).
     tick: Option<Task<()>>,
+    /// T3 Connect for this machine.
+    pub cloud: cloud_link::CloudLink,
+    /// The environment picked in "Showing access for".
+    pub environment: Option<crate::environment::EnvId>,
 }
 
 impl AccessState {
+    /// A fresh page for `environment`.
+    pub(super) fn for_environment(environment: crate::environment::EnvId) -> Self {
+        Self {
+            environment: Some(environment),
+            ..Default::default()
+        }
+    }
+
     pub fn fold(&mut self, event: &Value) {
         let payload = event.get("payload").cloned().unwrap_or(Value::Null);
         let upsert = |snapshot: &mut Value, list: &str, key: &str| {
@@ -414,6 +427,9 @@ impl SettingsView {
                 .unwrap_or_else(|_| Err("Not connected".into()));
             let _ = this.update(cx, |this, cx| {
                 this.panes.access.session = Some(result);
+                if this.pane == super::Pane::Access {
+                    this.load_cloud_link(cx);
+                }
                 cx.notify();
             });
         })
@@ -657,7 +673,10 @@ impl SettingsView {
         .flatten()
         .collect::<Vec<_>>()
         .join(" · ");
-        let mut rows: Vec<AnyElement> = vec![
+        // This app's own server: its version, network and MCP URL are this machine's.
+        let primary = self.access_environment(cx).is_none_or(|env| env.is_primary());
+        let mut rows: Vec<AnyElement> = Vec::new();
+        rows.extend(primary.then(|| {
             kit::row("access-version", t("Version"))
                 .desc(pretty(if version_text.is_empty() {
                     t("Loading…")
@@ -672,21 +691,42 @@ impl SettingsView {
                             .child(t("Up to date")),
                     )
                 })
-                .into_any_element(),
-        ];
-        if self.manages_local_backend() {
+                .into_any_element()
+        }));
+        if primary && self.manages_local_backend() {
             rows.extend(self.render_network_rows(cx));
         }
-        if let Some(base) = &base {
-            let url = format!("{base}/mcp");
+        rows.extend(self.render_cloud_link(cx));
+        // `LocalEnvironmentMcpUrlRow`: the tunnel's address when T3 Connect has one.
+        let link_state = self.panes.access.cloud.state.as_ref().and_then(|s| s.as_ref().ok());
+        let tunnel_url = link_state
+            .and_then(|s| s.get("tunnelHostname"))
+            .and_then(Value::as_str)
+            .filter(|host| {
+                let labels: Vec<&str> = host.split('.').collect();
+                labels.len() > 1 && labels.iter().all(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+            })
+            .map(|host| format!("https://{}/mcp", host.to_lowercase()));
+        let tunnel_reachability = tunnel_url
+            .as_ref()
+            .and_then(|_| link_state?.pointer("/reachability/status").and_then(Value::as_str));
+        if let Some(url) = tunnel_url.clone().or_else(|| base.as_ref().map(|base| format!("{base}/mcp"))).filter(|_| primary) {
+            let loopback = crate::environment::pr_routing::is_loopback(Some(&url));
+            let description = match tunnel_reachability {
+                Some("reachable") => t_with("Tunnel connected. Give this URL to a hosted agent, such as ChatGPT: {url}", &[("url", &url)]),
+                Some("unreachable") => t_with(
+                    "T3 Connect is unreachable right now, so a hosted agent can use this URL after the tunnel recovers: {url}",
+                    &[("url", &url)],
+                ),
+                _ if tunnel_url.is_some() => t_with("Give this URL to a hosted agent, such as ChatGPT: {url}", &[("url", &url)]),
+                _ if loopback => t_with("Give this URL to an agent running on this machine: {url}", &[("url", &url)]),
+                _ => t_with("Give this URL to an agent that can reach this environment: {url}", &[("url", &url)]),
+            };
             let stores = self.stores.clone();
             let copied = url.clone();
             rows.push(
                 kit::row("access-mcp-url", t("MCP URL"))
-                    .desc(pretty(t_with(
-                        "Give this URL to an agent running on this machine: {url}",
-                        &[("url", &url)],
-                    )))
+                    .desc(pretty(description))
                     .control(
                         sm_outline("access-mcp-copy", t("Copy"), true, cx).on_click(
                             move |_, _, cx| {
@@ -729,7 +769,8 @@ impl SettingsView {
             .header_action(self.render_machine_menu(&kind, detected, cx))
             .children(rows)
             .into_any_element();
-        let mut sections = vec![machine];
+        let mut sections: Vec<AnyElement> = self.access_picker(cx).into_iter().collect();
+        sections.push(machine);
         let access = &self.panes.access;
         let (can_read, can_write) = (access.can("access:read"), access.can("access:write"));
         let links = access.pairing_links();
@@ -1733,7 +1774,7 @@ impl SettingsView {
 }
 
 /// `ui/checkbox.tsx`: a 16px box in the input border, filled with a check while checked.
-fn checkbox(checked: bool, cx: &App) -> Div {
+pub(super) fn checkbox(checked: bool, cx: &App) -> Div {
     let theme = cx.theme();
     div()
         .size_4()

@@ -57,6 +57,17 @@ pub(crate) fn open_add_environment(
     overlay::open(dialog.into(), &focus, window, cx);
 }
 
+/// `openAddEnvironment(host)`: the dialog with its address filled in.
+pub(crate) fn open_add_environment_at(stores: &Stores, host: Option<&str>, window: &mut Window, cx: &mut App) {
+    let dialog = cx.new(|cx| AddEnvironmentDialog::new(stores, None, window, cx));
+    let input = dialog.read(cx).host.clone();
+    if let Some(host) = host {
+        input.update(cx, |state, cx| state.set_value(host.to_owned(), window, cx));
+    }
+    let focus = input.read(cx).focus_handle(cx);
+    overlay::open(dialog.into(), &focus, window, cx);
+}
+
 impl AddEnvironmentDialog {
     fn new(
         stores: &Stores,
@@ -255,6 +266,23 @@ impl AddEnvironmentDialog {
                     return;
                 }
                 this.adding = false;
+                let result = match result {
+                    Ok(saved) if this.route_target.is_none() => {
+                        match this.stores.environments.read(cx).catalog.assert_known_address(&saved) {
+                            Ok(()) => Ok(saved),
+                            Err(message) => {
+                                // Not registered, so the forward it opened is not kept.
+                                for route in saved.routes {
+                                    if let crate::environment::catalog::SavedRoute::Ssh { target, .. } = route {
+                                        this.stores.client.spawn(async move { ssh::disconnect(&target).await });
+                                    }
+                                }
+                                Err(message)
+                            }
+                        }
+                    }
+                    other => other,
+                };
                 match result {
                     Ok(saved) => {
                         this.stores.register_environment(saved, cx);
@@ -330,10 +358,17 @@ impl AddEnvironmentDialog {
                     return;
                 }
                 this.adding = false;
+                let unknown = match &result {
+                    Ok(saved) if this.route_target.is_none() => {
+                        this.stores.environments.read(cx).catalog.assert_known_address(saved).err()
+                    }
+                    _ => None,
+                };
                 match result {
                     Ok(saved) if primary.as_deref() == Some(saved.environment_id.as_str()) => {
                         this.fail("That address reaches this device's own environment.".into(), cx);
                     }
+                    Ok(_) if unknown.is_some() => this.fail(unknown.clone().unwrap_or_default(), cx),
                     Ok(saved) => {
                         let label = saved.label.clone();
                         this.stores.register_environment(saved, cx);
@@ -520,6 +555,12 @@ impl AddEnvironmentDialog {
                             } else {
                                 div().flex_1()
                             })
+                            .children(
+                                (index < 9)
+                                    .then(|| crate::ui::keys::thread_jump_label(index, cx))
+                                    .flatten()
+                                    .map(|label| crate::ui::keys::menu_shortcut(label, cx)),
+                            )
                             // Picks on press: releasing over a closed list would miss it.
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -721,6 +762,20 @@ impl Render for AddEnvironmentDialog {
                     this.close(window, cx);
                 },
             ))
+            // The thread jump chords pick the Nth host while the list shows.
+            .capture_action(cx.listener(|this, jump: &crate::ui::keys::ThreadJump, window, cx| {
+                if this.mode != Mode::Ssh
+                    || !this.suggestions_open
+                    || !this.ssh_host.read(cx).focus_handle(cx).is_focused(window)
+                {
+                    return;
+                }
+                if let Some(host) = this.suggestions(cx).get(jump.index).cloned() {
+                    cx.stop_propagation();
+                    this.suggestions_open = false;
+                    this.pick_host(host, window, cx);
+                }
+            }))
             .capture_action(cx.listener(|this, _: &gpui_kit::component::input::MoveDown, _, cx| {
                 if this.mode == Mode::Ssh && this.suggestions_open {
                     let count = this.suggestions(cx).len();

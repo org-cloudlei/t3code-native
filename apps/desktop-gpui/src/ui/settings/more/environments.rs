@@ -54,6 +54,7 @@ pub struct EnvironmentsPane {
     pub(super) closed: HashSet<(EnvId, Fold)>,
     pub(super) sessions: HashMap<EnvId, Session>,
     pub(super) load_balancing_open: bool,
+    pub(super) pull_request_routing_open: bool,
     /// T3 Connect machines being added.
     pub(super) connecting: HashSet<EnvId>,
     /// Each link host's `peerLinks.list`.
@@ -173,6 +174,9 @@ pub(super) fn transport_label(view: &EnvironmentView) -> String {
     if view.saved.as_ref().is_some_and(|s| s.relay_managed()) {
         return t("T3 Connect");
     }
+    if let [crate::environment::catalog::SavedRoute::Ssh { target, .. }] = routes {
+        return format!("SSH {}", crate::environment::ssh::format_target(target));
+    }
     routes
         .first()
         .and_then(|r| r.http_base_url())
@@ -209,6 +213,7 @@ impl EnvironmentsPane {
             closed: HashSet::new(),
             sessions: HashMap::new(),
             load_balancing_open: false,
+            pull_request_routing_open: false,
             connecting: HashSet::new(),
             peer_links: HashMap::new(),
             forgetting: None,
@@ -288,7 +293,7 @@ impl EnvironmentsPane {
     }
 
     /// `useEnvironmentSessionState`: asked when the permissions open, and again on reconnect.
-    fn load_session(&mut self, env: &EnvId, cx: &mut Context<Self>) {
+    pub(super) fn load_session(&mut self, env: &EnvId, cx: &mut Context<Self>) {
         if !self.stores.environments.read(cx).phase(env).eq(&Phase::Connected) {
             self.sessions.remove(env);
             return;
@@ -1241,6 +1246,7 @@ impl EnvironmentsPane {
                         })
                     },
                 )
+                .xs()
                 .width(128.)
                 .enabled(enabled);
                 let _ = label;
@@ -1299,6 +1305,7 @@ impl Render for EnvironmentsPane {
             .child(environments)
             .children(linked)
             .children(self.render_load_balancing(&views, cx))
+            .children(self.render_pull_request_routing(&views, cx))
     }
 }
 

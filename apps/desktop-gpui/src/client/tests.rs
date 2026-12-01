@@ -184,6 +184,10 @@ async fn fake(id: &'static str, label: &'static str, project: &'static str, thre
                             {"kind": "synchronized"},
                             {"kind": "event", "sequence": 8, "event": {"type": "plan.updated", "payload": {"id": "p"}}},
                         ]}),
+                        "pullRequests.routing" | "pullRequests.routingIdentity" => json!({"_tag": "Exit", "requestId": request_id, "exit": {"_tag": "Success", "value": {
+                            "host": "github.com", "provider": "github", "viewer": "maria", "accountId": "123",
+                            "projectTitle": project, "workspaceRoot": format!("/srv/{project}"),
+                        }}}),
                         _ => json!({"_tag": "Exit", "requestId": request_id, "exit": {"_tag": "Success", "value": {"from": id}}}),
                     };
                     if sink.send(Message::text(reply.to_string())).await.is_err() {
@@ -510,5 +514,39 @@ fn a_thread_opens_on_a_bounded_window_and_resumes_where_it_was() {
             "2".to_owned()
         )
     );
+    drop(rt);
+}
+
+#[test]
+fn a_trusted_machine_on_the_same_account_takes_a_pull_request_action() {
+    use crate::environment::pr_routing::{Permission, Trust};
+    let rt = runtime();
+    let a = rt.block_on(fake("env-a", "A", "pa", vec![]));
+    let b = rt.block_on(fake("env-b", "B", "pb", vec![]));
+    let client = start_with(false, EnvId::new("env-a"));
+    client.connect(&saved(&a, "env-a", "tok-1"));
+    client.connect(&saved(&b, "env-b", "tok-1"));
+    expect_each(&client, &["env-a", "env-b"], |e| matches!(e, Event::State(s) if s.phase == SupervisorPhase::Connected));
+    let action = json!({"projectId": "pa", "repository": "acme/web", "number": 7, "action": "merge"});
+    let tags = |fake: &Fake, tag: &str| fake.calls.lock().unwrap().iter().filter(|(t, _)| t == tag).count();
+    // Untrusted, the action stays on the project's own machine.
+    let reply = client.call_with_reply("pullRequests.runAction", action.clone());
+    assert_eq!(reply.recv_blocking().unwrap().unwrap()["from"], "env-a");
+    let trust = |permission, local| Trust { permission, local };
+    client.set_pull_request_routing(vec![
+        (EnvId::new("env-a"), trust(Permission::ReadWrite, false)),
+        (EnvId::new("env-b"), trust(Permission::ReadWrite, true)),
+    ]);
+    let reply = client.call_with_reply("pullRequests.runAction", action);
+    assert_eq!(reply.recv_blocking().unwrap().unwrap()["from"], "env-b", "the local machine acts");
+    assert_eq!((tags(&a, "pullRequests.runAction"), tags(&b, "pullRequests.runAction")), (1, 1));
+    assert_eq!(tags(&a, "pullRequests.routing"), 1);
+    assert_eq!(tags(&b, "pullRequests.routingIdentity"), 1);
+    let sent = b.calls.lock().unwrap().iter().find(|(t, _)| t == "pullRequests.runAction").unwrap().1.clone();
+    assert_eq!(sent["expectedAccountId"], "123");
+    // A switched-off machine takes nothing.
+    client.disconnect(&EnvId::new("env-b"));
+    let reply = client.call_with_reply("pullRequests.runAction", json!({"projectId": "pa", "repository": "acme/web", "number": 7}));
+    assert_eq!(reply.recv_blocking().unwrap().unwrap()["from"], "env-a");
     drop(rt);
 }

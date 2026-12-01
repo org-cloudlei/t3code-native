@@ -503,6 +503,8 @@ pub struct Select {
     menu_width: Option<Pixels>,
     check: bool,
     enabled: bool,
+    /// `size="xs"`: 24px tall, 12px text.
+    xs: bool,
     on_pick: Pick,
 }
 
@@ -525,6 +527,7 @@ pub fn select(
         menu_width: None,
         check: false,
         enabled: true,
+        xs: false,
         on_pick: Rc::new(on_pick),
     }
 }
@@ -575,6 +578,11 @@ impl Select {
         self.enabled = enabled;
         self
     }
+
+    pub fn xs(mut self) -> Self {
+        self.xs = true;
+        self
+    }
 }
 
 impl RenderOnce for Select {
@@ -595,24 +603,25 @@ impl RenderOnce for Select {
             })
         });
         let width = self.width.unwrap_or(px(160.));
+        let xs = self.xs;
         let trigger = h_flex()
             .id(SharedString::from(format!("{}-trigger", self.id)))
-            .h(px(28.))
+            .h(px(if xs { 24. } else { 28. }))
             .map(|d| match self.width {
                 Some(width) => d.w(width),
                 None if self.fit => d.flex_none(),
                 None => d.min_w(px(160.)),
             })
-            .pl(px(9.))
+            .pl(px(if xs { 7. } else { 9. }))
             // A composer control (`TraitsPicker`) has no chevron, so it pads both sides alike.
-            .pr(px(if self.fit { 9. } else { 5. }))
-            .gap(px(6.))
-            .rounded(px(8.))
+            .pr(px(if self.fit { 9. } else if xs { 3. } else { 5. }))
+            .gap(px(if xs { 4. } else { 6. }))
+            .rounded(px(if xs { 6. } else { 8. }))
             .border_1()
             .border_color(theme.input)
             .bg(control_bg(cx))
             .shadow(shadow_xs())
-            .tw_sm()
+            .map(|d| if xs { d.tw_xs() } else { d.tw_sm() })
             .text_color(theme.foreground)
             .children(leading)
             .child(div().flex_1().min_w_0().truncate().child(label))

@@ -194,8 +194,14 @@ const OWNER_KEYS: [&str; 4] = ["threadId", "projectId", "parentThreadId", "sourc
 impl Routing {
     fn owner(&self, payload: &Value) -> Option<&EnvId> {
         let mut named = false;
+        // A pull request refresh names its project inside the reference.
+        let nested = payload.get("reference").filter(|r| r.is_object());
         for key in OWNER_KEYS {
-            if let Some(id) = payload.get(key).and_then(Value::as_str) {
+            if let Some(id) = payload
+                .get(key)
+                .or_else(|| nested.and_then(|r| r.get(key)))
+                .and_then(Value::as_str)
+            {
                 if let Some(env) = self.owners.get(id) {
                     return Some(env);
                 }
@@ -230,6 +236,38 @@ pub struct ClientHandle {
     live: bool,
     /// T3 Connect on this device: the sign-in and the key relay routes are authorized with.
     connect: Arc<Connect>,
+    /// Pull request reads and actions another trusted environment may answer.
+    pr: Arc<pr_routing::Router>,
+}
+
+/// The router's way to one environment: a unary call on its channel, looked up when sent.
+struct Channels(Arc<RwLock<Routing>>);
+
+impl pr_routing::Transport for Channels {
+    fn request(
+        &self,
+        env: &EnvId,
+        tag: &'static str,
+        payload: Value,
+    ) -> futures_util::future::BoxFuture<'static, Result<Value, String>> {
+        let (routing, env) = (self.0.clone(), env.clone());
+        Box::pin(async move {
+            let sender = routing.read().unwrap_or_else(|e| e.into_inner()).envs.get(&env).cloned();
+            let Some(sender) = sender else {
+                return Err(crate::i18n::t("The environment was removed."));
+            };
+            let (reply, result) = async_channel::bounded(1);
+            let call = Command::Call {
+                tag,
+                payload,
+                reply: Some(reply),
+            };
+            if sender.send(call).await.is_err() {
+                return Err("Not connected".into());
+            }
+            result.recv().await.unwrap_or_else(|_| Err("Not connected".into()))
+        })
+    }
 }
 
 impl ClientHandle {
@@ -239,6 +277,16 @@ impl ClientHandle {
             pinned: Some(env.clone()),
             ..self.clone()
         }
+    }
+
+    /// Whether this handle speaks to one environment only (`on`).
+    pub fn is_pinned(&self) -> bool {
+        self.pinned.is_some()
+    }
+
+    /// The environments with a live session now.
+    pub fn live_envs(&self) -> Vec<EnvId> {
+        self.pr.live_envs()
     }
 
     /// The environment a command with `payload` goes to.
@@ -319,6 +367,16 @@ impl ClientHandle {
     ) -> async_channel::Receiver<Result<Value, String>> {
         self.adopt(&payload);
         let (reply, result) = async_channel::bounded(1);
+        if pr_routing::routes(tag) {
+            let origin = self.route(Some(&payload));
+            if self.pr.engaged(&origin) {
+                let (router, channels) = (self.pr.clone(), Arc::new(Channels(self.routing.clone())));
+                self.runtime.spawn(async move {
+                    let _ = reply.send(router.route(channels, origin, tag, payload).await).await;
+                });
+                return result;
+            }
+        }
         let route = payload.clone();
         self.send(
             Some(&route),
@@ -390,6 +448,17 @@ impl ClientHandle {
     /// A long-running JSON POST, such as a pull request's whole diff.
     pub fn post(&self, path: &'static str, body: Value) -> async_channel::Receiver<Result<Value, String>> {
         self.request("POST", path.into(), Some(body), Duration::from_secs(2 * 60))
+    }
+
+    /// An authenticated request that may take `timeout`, such as T3 Connect's link steps.
+    pub fn http_with_timeout(
+        &self,
+        method: &'static str,
+        path: impl Into<String>,
+        body: Option<Value>,
+        timeout: Duration,
+    ) -> async_channel::Receiver<Result<Value, String>> {
+        self.request(method, path.into(), body, timeout)
     }
 
     pub fn http(
@@ -508,6 +577,7 @@ impl ClientHandle {
         let events = Emitter {
             env: env.clone(),
             tx: self.events_tx.clone(),
+            router: self.pr.clone(),
         };
         let context = remote::Context {
             env,
@@ -520,6 +590,11 @@ impl ClientHandle {
             .spawn(remote::supervise(context, saved.routes.clone(), receiver));
     }
 
+    /// Pull request sharing as this device trusts each usable environment.
+    pub fn set_pull_request_routing(&self, trust: Vec<(EnvId, crate::environment::pr_routing::Trust)>) {
+        self.pr.set_trust(trust);
+    }
+
     /// T3 Connect on this device.
     pub fn connect_state(&self) -> Arc<Connect> {
         self.connect.clone()
@@ -528,6 +603,7 @@ impl ClientHandle {
     /// Stops supervising `env` (switched off); its socket closes. Its threads stay its own, so
     /// commands for them are refused instead of reaching another machine.
     pub fn disconnect(&self, env: &EnvId) {
+        self.pr.session_down(env);
         let mut routing = self.routing.write().unwrap();
         routing.envs.remove(env);
         if routing.view.as_ref() == Some(env) {
@@ -644,9 +720,11 @@ pub fn start_with(local: bool, default: EnvId) -> ClientHandle {
     let (command_tx, command_rx) = async_channel::unbounded();
     let (event_tx, event_rx) = async_channel::unbounded();
     let (runtime_tx, runtime_rx) = std::sync::mpsc::channel();
+    let router: Arc<pr_routing::Router> = Arc::default();
     let primary_events = Emitter {
         env: EnvId::primary(),
         tx: event_tx.clone(),
+        router: router.clone(),
     };
     std::thread::Builder::new()
         .name("t3-client".into())
@@ -683,6 +761,7 @@ pub fn start_with(local: bool, default: EnvId) -> ClientHandle {
         pinned: None,
         live: true,
         connect: Connect::global(),
+        pr: router,
     }
 }
 
@@ -714,6 +793,7 @@ pub fn fake(
         pinned: None,
         live: false,
         connect: Connect::in_memory(crate::environment::connect::config().cloned()),
+        pr: Arc::default(),
     }
 }
 
@@ -746,10 +826,20 @@ async fn idle_primary(commands: async_channel::Receiver<Command>) {
 struct Emitter {
     env: EnvId,
     tx: Events,
+    router: Arc<pr_routing::Router>,
 }
 
 impl Emitter {
     async fn send(&self, event: Event) -> bool {
+        match &event {
+            Event::Config(item) if item.get("type").and_then(Value::as_str) == Some("snapshot") => {
+                self.router.session_up(&self.env, item);
+            }
+            Event::State(state) if state.phase != SupervisorPhase::Connected => {
+                self.router.session_down(&self.env);
+            }
+            _ => {}
+        }
         self.tx.send((self.env.clone(), event)).await.is_ok()
     }
 }
@@ -1562,6 +1652,7 @@ pub fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
+mod pr_routing;
 mod remote;
 #[cfg(test)]
 mod relay_tests;

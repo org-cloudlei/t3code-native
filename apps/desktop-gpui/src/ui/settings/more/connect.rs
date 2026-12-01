@@ -102,6 +102,17 @@ pub(crate) fn render_sidebar(cx: &App) -> Option<AnyElement> {
                                     .min_w(px(224.))
                                     .child(popup::label(label.clone(), cx))
                                     .child(popup::separator(cx))
+                                    .child({
+                                        let (stores, popover) = (stores.clone(), popover.clone());
+                                        // Clerk's own words: its user button is not translated.
+                                        popup::item("t3-connect-manage-account", cx)
+                                            .child(lucide(Lucide::Settings).size(px(16.)))
+                                            .child("Manage account")
+                                            .on_click(move |_, window, cx| {
+                                                popover.update(cx, |state, cx| state.dismiss(window, cx));
+                                                super::account::AccountDialog::open(&stores, super::account::Page::T3Connect, window, cx);
+                                            })
+                                    })
                                     .child(
                                         popup::item("t3-connect-sign-out", cx)
                                             .child(lucide(Lucide::LogOut).size(px(16.)))

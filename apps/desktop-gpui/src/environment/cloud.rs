@@ -99,6 +99,7 @@ impl Stores {
                 generation: store.cloud.discovery.generation + 1,
                 ..Default::default()
             };
+            store.account = Default::default();
             cx.notify();
         });
         if switched {
@@ -406,6 +407,7 @@ mod tests {
             http_base_url: format!("https://{id}.t3.codes/"),
             ws_base_url: format!("wss://{id}.t3.codes/"),
             provider_kind: "cloudflare".into(),
+            linked_at: String::new(),
         }
     }
 

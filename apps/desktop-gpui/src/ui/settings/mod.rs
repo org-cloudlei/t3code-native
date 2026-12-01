@@ -26,6 +26,7 @@ mod projects;
 pub(crate) mod providers;
 mod qr;
 mod row_layout;
+mod scope;
 pub(crate) mod scheduled;
 pub mod theme_editor;
 mod threads;
@@ -42,7 +43,6 @@ use crate::theme;
 use crate::ui::widgets::{Typography, icon_button, lucide, tip};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -233,6 +233,13 @@ pub struct SettingsView {
     query: String,
     /// The environment menu picked this machine: "on t3-server" instead of "across".
     on_environment: bool,
+    /// The environment the scope picked; `stores` then reads and writes it.
+    scope_env: Option<crate::environment::EnvId>,
+    /// The app's own stores, which a scope narrows.
+    base_stores: Stores,
+    scope_subscription: Option<Subscription>,
+    /// The environment `stores` was last pointed at (`None` for the app's own).
+    applied_scope: Option<Option<crate::environment::EnvId>>,
     folds: HashSet<&'static str>,
     stream: Option<(&'static str, &'static str)>,
     /// Whether Settings is on screen; reopening refetches the lists the page shows.
@@ -341,6 +348,10 @@ impl SettingsView {
             tasks: scheduled::TasksState::default(),
             devices: devices::DevicesState::default(),
             body_scroll: ScrollHandle::new(),
+            base_stores: stores.clone(),
+            scope_env: None,
+            scope_subscription: None,
+            applied_scope: None,
             stores,
             pane: Pane::General,
             search,
@@ -388,6 +399,7 @@ impl SettingsView {
 
     pub fn select(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
         self.pane = pane;
+        self.apply_scope(cx);
         self.load(window, cx);
         self.sync_streams(cx);
         cx.notify();
@@ -692,82 +704,9 @@ impl SettingsView {
     /// "Applying settings for [All projects] across [All environments]" (`SettingsScopeSentence`).
     fn scope_sentence(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let environment = self.environment_label(cx);
-        let on_environment = self.on_environment || self.pane == Pane::Providers;
+        let on_environment = self.on_environment || self.scope_environment().is_some() || self.pane == Pane::Providers;
         let projects = self.project_scope_menu(cx);
-        let view = cx.entity().downgrade();
-        let scope_menu = |id: &'static str,
-                          icon: Option<Lucide>,
-                          label: SharedString,
-                          items: Vec<(SharedString, bool, Option<bool>)>| {
-            let view = view.clone();
-            let trigger = kit::outline_button(id, None, "", true, cx)
-                .pl(px(9.))
-                .pr(px(7.))
-                .gap_1()
-                .children(icon.map(|icon| {
-                    lucide(icon)
-                        .size(px(14.))
-                        .ml(px(-2.))
-                        .mr_0p5()
-                        .text_color(theme.muted_foreground)
-                }))
-                .child(label)
-                .child(
-                    lucide(Lucide::ChevronDown)
-                        .size(px(14.))
-                        .text_color(theme.muted_foreground),
-                );
-            let items = std::rc::Rc::new(items);
-            Popover::new(SharedString::from(format!("{id}-menu")))
-                .anchor(Anchor::TopLeft)
-                .appearance(false)
-                .trigger(crate::ui::popup::trigger(trigger))
-                .content(move |_, _, cx| {
-                    let popover = cx.entity();
-                    let muted = cx.theme().muted_foreground;
-                    crate::ui::popup::menu(cx).children(items.iter().enumerate().map(
-                        |(index, (label, checked, pick))| {
-                            let (view, popover, pick) = (view.clone(), popover.clone(), *pick);
-                            match pick {
-                                None => crate::ui::popup::label(label.clone(), cx)
-                                    .max_w(px(240.))
-                                    .text_color(muted)
-                                    .into_any_element(),
-                                Some(on) => crate::ui::popup::item(
-                                    SharedString::from(format!("scope-{index}")),
-                                    cx,
-                                )
-                                .child(div().size(px(16.)).flex_none().when(*checked, |d| {
-                                    d.child(lucide(Lucide::Check).size(px(16.)))
-                                }))
-                                .child(label.clone())
-                                .on_click(move |_, window, cx| {
-                                    popover.update(cx, |state, cx| state.dismiss(window, cx));
-                                    let _ = view.update(cx, |this, cx| {
-                                        this.on_environment = on;
-                                        cx.notify();
-                                    });
-                                })
-                                .into_any_element(),
-                            }
-                        },
-                    ))
-                })
-        };
-        let environments = scope_menu(
-            "scope-environment",
-            on_environment.then_some(Lucide::Cloud),
-            if on_environment {
-                environment.clone().into()
-            } else {
-                t("All environments").into()
-            },
-            vec![
-                (t("All environments").into(), !on_environment, Some(false)),
-                (environment.into(), on_environment, Some(true)),
-            ],
-        );
+        let environments = self.environment_scope_menu(on_environment, cx);
         let key = if on_environment {
             "<span><span>Applying settings for</span>{3}</span><span><span>on</span>{6}</span>"
         } else {
@@ -1298,10 +1237,18 @@ fn set_client(stores: &Stores, key: &'static str, value: Value, cx: &mut App) {
     });
 }
 
+/// `useUpdateScopedSettings` for server settings: across all environments, each connected one
+/// takes the change.
 fn patch(stores: &Stores, patch: Value) {
-    stores
-        .client
-        .call("server.updateSettings", json!({ "patch": patch }));
+    let payload = json!({ "patch": patch });
+    let targets = scope::write_targets(stores);
+    if targets.len() < 2 {
+        stores.client.call("server.updateSettings", payload);
+        return;
+    }
+    for env in targets {
+        stores.client.on(&env).call("server.updateSettings", payload.clone());
+    }
 }
 
 /// A setting value as a select key: strings as themselves, anything else as JSON.

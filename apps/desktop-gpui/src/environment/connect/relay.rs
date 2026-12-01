@@ -350,6 +350,7 @@ pub struct RelayEnvironment {
     pub http_base_url: String,
     pub ws_base_url: String,
     pub provider_kind: String,
+    pub linked_at: String,
 }
 
 impl RelayEnvironment {
@@ -361,6 +362,7 @@ impl RelayEnvironment {
             http_base_url: field(endpoint, "httpBaseUrl")?.to_owned(),
             ws_base_url: field(endpoint, "wsBaseUrl")?.to_owned(),
             provider_kind: field(endpoint, "providerKind").unwrap_or_default().to_owned(),
+            linked_at: field(value, "linkedAt").unwrap_or_default().to_owned(),
         })
     }
 }
@@ -623,6 +625,66 @@ impl Relay<'_> {
     }
 }
 
+/// The account calls (`ManagedRelayClient`), each with the account's Clerk token.
+impl Relay<'_> {
+    /// `listDevicesV2`.
+    pub async fn list_devices(&self, clerk_token: &str) -> Result<Vec<Value>, RelayError> {
+        let body = send(self.http.get(self.url("/v2/client/devices")).bearer_auth(clerk_token)).await?;
+        Ok(body.get("devices").and_then(Value::as_array).cloned().unwrap_or_default())
+    }
+
+    /// `getT3ChatLink`.
+    pub async fn t3chat_link(&self, clerk_token: &str) -> Result<Value, RelayError> {
+        send(self.http.get(self.url("/v1/client/t3chat-link")).bearer_auth(clerk_token)).await
+    }
+
+    /// `createT3ChatLinkRequest`: the t3.chat page where the user confirms the link.
+    pub async fn create_t3chat_link_request(&self, clerk_token: &str) -> Result<String, RelayError> {
+        let body = send(self.http.post(self.url("/v1/client/t3chat-link-requests")).bearer_auth(clerk_token)).await?;
+        field(&body, "url")
+            .map(str::to_owned)
+            .ok_or_else(|| RelayError::Device(t("Try again.")))
+    }
+
+    /// `unlinkT3Chat`.
+    pub async fn unlink_t3chat(&self, clerk_token: &str) -> Result<(), RelayError> {
+        send(self.http.delete(self.url("/v1/client/t3chat-link")).bearer_auth(clerk_token)).await.map(|_| ())
+    }
+
+    /// `unlinkEnvironment`: removes the environment from the account, with its tunnel.
+    pub async fn unlink_environment(&self, clerk_token: &str, environment_id: &str) -> Result<(), RelayError> {
+        let path = format!("/v1/client/environment-links/{}", encode_path(environment_id));
+        send(self.http.delete(self.url(&path)).bearer_auth(clerk_token)).await.map(|_| ())
+    }
+
+    /// `createEnvironmentLinkChallenge`.
+    pub async fn create_link_challenge(&self, clerk_token: &str, managed_tunnels: bool) -> Result<Value, RelayError> {
+        let payload = json!({
+            "notificationsEnabled": true,
+            "liveActivitiesEnabled": true,
+            "managedTunnelsEnabled": managed_tunnels,
+        });
+        send(
+            self.http
+                .post(self.url("/v1/client/environment-link-challenges"))
+                .bearer_auth(clerk_token)
+                .json(&payload),
+        )
+        .await
+    }
+
+    /// `linkEnvironment`: the environment's signed proof for the challenge links it.
+    pub async fn link_environment(&self, clerk_token: &str, proof: Value, managed_tunnels: bool) -> Result<Value, RelayError> {
+        let payload = json!({
+            "proof": proof,
+            "notificationsEnabled": true,
+            "liveActivitiesEnabled": true,
+            "managedTunnelsEnabled": managed_tunnels,
+        });
+        send(self.http.post(self.url("/v1/client/environment-links")).bearer_auth(clerk_token).json(&payload)).await
+    }
+}
+
 fn encode_path(segment: &str) -> String {
     url::form_urlencoded::byte_serialize(segment.as_bytes())
         .collect::<String>()
@@ -702,6 +764,7 @@ mod tests {
             http_base_url: "https://a.t3.codes/".into(),
             ws_base_url: "wss://a.t3.codes/".into(),
             provider_kind: "cloudflare".into(),
+            linked_at: String::new(),
         };
         let endpoint = json!({"httpBaseUrl": "https://a.t3.codes/", "wsBaseUrl": "wss://a.t3.codes/", "providerKind": "cloudflare"});
         let status = parse_status(

@@ -265,8 +265,15 @@ fn ssh_command() -> &'static str {
 /// `ASKPASS_POSIX_SCRIPT`: answers ssh's prompt with the password the user typed in the app.
 const ASKPASS_SCRIPT: &str = "#!/bin/sh\n# Invoked by ssh via SSH_ASKPASS when T3 Code re-runs ssh with a cached password\n# from the app's prompt. If T3_SSH_AUTH_SECRET is missing, that's a caller bug.\nif [ \"${T3_SSH_AUTH_SECRET+x}\" = \"x\" ]; then\n  printf \"%s\\n\" \"$T3_SSH_AUTH_SECRET\"\n  exit 0\nfi\nprintf 'T3 Code ssh-askpass invoked without T3_SSH_AUTH_SECRET.\\n' >&2\nexit 1\n";
 
+/// `ASKPASS_WINDOWS_NODE_SCRIPT`: Win32-OpenSSH starts a command, not a shell script. It never
+/// reads its arguments, where ssh appends the prompt.
+const ASKPASS_WINDOWS_NODE_SCRIPT: &str = "// Invoked by ssh via SSH_ASKPASS when T3 Code re-runs ssh with a cached password\n// from the app's prompt. Answers from T3_SSH_AUTH_SECRET only and never reads its\n// arguments; if the secret is missing, that's a caller bug and we fail loudly.\nif (\"T3_SSH_AUTH_SECRET\" in process.env) {\n  process.stdout.write((process.env.T3_SSH_AUTH_SECRET || \"\") + \"\\n\");\n  process.exit(0);\n}\nprocess.stderr.write(\"T3 Code ssh-askpass invoked without T3_SSH_AUTH_SECRET.\\n\");\nprocess.exit(1);\n";
+
+/// The askpass helpers' folder: the shell helper everywhere, and on Windows the node one too.
 static ASKPASS: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
-    let dir = std::env::temp_dir().join(format!("t3code-ssh-runtime-{}", std::process::id()));
+    let dir = std::env::temp_dir()
+        .join(format!("t3code-ssh-runtime-{}", std::process::id()))
+        .join("t3code-ssh-askpass");
     std::fs::create_dir_all(&dir).ok()?;
     let path = dir.join("ssh-askpass.sh");
     std::fs::write(&path, ASKPASS_SCRIPT).ok()?;
@@ -275,18 +282,48 @@ static ASKPASS: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).ok()?;
     }
+    if cfg!(windows) {
+        std::fs::write(dir.join("ssh-askpass.cjs"), ASKPASS_WINDOWS_NODE_SCRIPT).ok()?;
+    }
     Some(path)
 });
+
+/// `isWin32OpenSsh`: anything else (Git for Windows' MSYS ssh) runs the shell helper itself.
+#[cfg(windows)]
+static WIN32_OPENSSH: LazyLock<bool> = LazyLock::new(|| {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::process::Command::new("ssh.exe")
+        .arg("-V")
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .output()
+        .is_ok_and(|output| String::from_utf8_lossy(&output.stderr).contains("OpenSSH_for_Windows"))
+});
+
+/// `SSH_ASKPASS` for `shell_helper`: Win32-OpenSSH runs a value that starts with a quote as
+/// the command line it is, so node is named with the helper.
+fn askpass_command(shell_helper: &Path, win32_openssh: bool) -> std::ffi::OsString {
+    if !win32_openssh {
+        return shell_helper.as_os_str().to_owned();
+    }
+    let node = std::env::var("T3CODE_NODE").unwrap_or_else(|_| "node".into());
+    format!("\"{node}\" \"{}\"", shell_helper.with_extension("cjs").display()).into()
+}
 
 /// `buildSshChildEnvironment`: with a password, ssh asks the askpass helper for it.
 fn auth_env(command: &mut tokio::process::Command, secret: Option<&str>) {
     let Some(secret) = secret else { return };
     if let Some(askpass) = ASKPASS.as_ref() {
+        #[cfg(windows)]
+        let win32 = *WIN32_OPENSSH;
+        #[cfg(not(windows))]
+        let win32 = false;
         command
-            .env("SSH_ASKPASS", askpass)
+            .env("SSH_ASKPASS", askpass_command(askpass, win32))
             .env("SSH_ASKPASS_REQUIRE", "force")
             .env("T3_SSH_AUTH_SECRET", secret);
-        if std::env::var_os("DISPLAY").is_none() {
+        if !cfg!(windows) && std::env::var_os("DISPLAY").is_none() {
             command.env("DISPLAY", "t3code");
         }
     }
@@ -582,6 +619,64 @@ struct Tunnel {
     target: SshTarget,
     local_port: u16,
     server_kind: String,
+    /// The user's signed-in ControlMaster carrying the forward, which outlives this client.
+    control: Option<Control>,
+}
+
+struct Control {
+    path: String,
+    forward: String,
+    /// Held open: the mux client exits, ending the tunnel, once its stdin closes.
+    _stdin: Option<tokio::process::ChildStdin>,
+}
+
+/// `controlMasterArgs`: `-F none` keeps the user's configured forwards out of these requests,
+/// and `ProxyCommand=false` fails closed instead of dialling the host once the master is gone.
+fn control_master_args(path: &str) -> Vec<String> {
+    vec![
+        "-F".into(),
+        "none".into(),
+        "-o".into(),
+        format!("ControlPath={path}"),
+        "-o".into(),
+        "ProxyCommand=false".into(),
+    ]
+}
+
+/// `ssh -G`'s value for `key` (`parseSshConfigOutput`).
+fn config_value(stdout: &str, key: &str) -> Option<String> {
+    stdout.lines().find_map(|line| {
+        let mut parts = line.trim().splitn(2, char::is_whitespace);
+        let name = parts.next()?;
+        name.eq_ignore_ascii_case(key).then(|| parts.next().unwrap_or("").trim().to_owned())
+    })
+}
+
+/// `findLiveControlPath`: the control path of the user's signed-in ControlMaster for `target`,
+/// when one is live.
+async fn find_live_control_path(target: &SshTarget) -> Option<String> {
+    let resolved = run(target, &["-G".into()], &[], None, DEFAULT_SSH_COMMAND_TIMEOUT, None).await.ok()?;
+    let path = config_value(&resolved, "controlpath").filter(|p| !p.is_empty() && p != "none")?;
+    let mut check = control_master_args(&path);
+    check.extend(["-O".into(), "check".into()]);
+    run(target, &check, &[], None, DEFAULT_SSH_COMMAND_TIMEOUT, None).await.ok()?;
+    Some(path)
+}
+
+/// The master keeps a forward after the mux client that asked for it exits.
+async fn cancel_forward(target: &SshTarget, control: &Control) {
+    let mut args = control_master_args(&control.path);
+    args.extend(["-O".into(), "cancel".into(), "-L".into(), control.forward.clone()]);
+    let _ = run(target, &args, &[], None, DEFAULT_SSH_COMMAND_TIMEOUT, None).await;
+}
+
+/// Ends a tunnel: its ssh, and a forward it asked a ControlMaster for.
+async fn close_tunnel(mut tunnel: Tunnel) -> Tunnel {
+    let _ = tunnel.child.kill().await;
+    if let Some(control) = &tunnel.control {
+        cancel_forward(&tunnel.target, control).await;
+    }
+    tunnel
 }
 
 static TUNNELS: LazyLock<tokio::sync::Mutex<HashMap<String, Tunnel>>> = LazyLock::new(Default::default);
@@ -599,29 +694,20 @@ async fn descriptor_answers(http: &reqwest::Client, base: &str, timeout: Duratio
 
 /// `startSshTunnel`: `ssh -N -L` to the host's server, up once the forward listens and the
 /// server answers through it.
-async fn start_tunnel(target: &SshTarget, remote_port: u16, http: &reqwest::Client, secret: Option<&str>) -> Result<Tunnel, Failure> {
+async fn start_tunnel(
+    target: &SshTarget,
+    remote_port: u16,
+    http: &reqwest::Client,
+    secret: Option<&str>,
+    control_path: Option<&str>,
+) -> Result<Tunnel, Failure> {
     let spec = host_spec(target)?;
     let local_port = free_loopback_port()?;
-    let mut args = base_args(target, secret.is_none());
-    args.extend(
-        [
-            "-o", "ExitOnForwardFailure=yes",
-            "-o", "ControlMaster=no",
-            "-o", "ControlPath=none",
-            "-o", "ControlPersist=no",
-            "-o", "ServerAliveInterval=15",
-            "-o", "ServerAliveCountMax=3",
-            "-n", "-N", "-L",
-        ]
-        .map(str::to_owned),
-    );
-    args.push(format!("{local_port}:127.0.0.1:{remote_port}"));
-    args.push("--".into());
-    args.push(spec.clone());
+    let args = tunnel_args(target, &spec, local_port, remote_port, secret.is_none(), control_path);
     let mut command = tokio::process::Command::new(ssh_command());
     command
         .args(&args)
-        .stdin(Stdio::null())
+        .stdin(if control_path.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -629,6 +715,11 @@ async fn start_tunnel(target: &SshTarget, remote_port: u16, http: &reqwest::Clie
     let mut child = command
         .spawn()
         .map_err(|error| ssh_failure(format!("Failed to spawn SSH tunnel for {}: {error}", target.alias)))?;
+    let control = control_path.map(|path| Control {
+        path: path.to_owned(),
+        forward: format!("127.0.0.1:{local_port}:127.0.0.1:{remote_port}"),
+        _stdin: child.stdin.take(),
+    });
     let base = format!("http://127.0.0.1:{local_port}/");
     let ready = async {
         // ssh binds the forward only after it connects.
@@ -665,11 +756,17 @@ async fn start_tunnel(target: &SshTarget, remote_port: u16, http: &reqwest::Clie
     };
     tokio::select! {
         result = ready => {
-            result?;
-            Ok(Tunnel { child, target: target.clone(), local_port, server_kind: String::new() })
+            if let Err(failure) = result {
+                close_tunnel(Tunnel { child, target: target.clone(), local_port, server_kind: String::new(), control }).await;
+                return Err(failure);
+            }
+            Ok(Tunnel { child, target: target.clone(), local_port, server_kind: String::new(), control })
         }
         tail = exited => {
             let _ = child.kill().await;
+            if let Some(control) = &control {
+                cancel_forward(target, control).await;
+            }
             let tail = tail.trim();
             Err(ssh_failure(if tail.is_empty() {
                 format!("SSH tunnel exited unexpectedly for {}.", target.alias)
@@ -678,6 +775,53 @@ async fn start_tunnel(target: &SshTarget, remote_port: u16, http: &reqwest::Clie
             }))
         }
     }
+}
+
+/// `startSshTunnel`'s command: a plain `ssh -N -L`, or, through a live ControlMaster, a mux
+/// client that holds a session open on stdin so its exit means the tunnel is gone.
+fn tunnel_args(
+    target: &SshTarget,
+    spec: &str,
+    local_port: u16,
+    remote_port: u16,
+    batch: bool,
+    control_path: Option<&str>,
+) -> Vec<String> {
+    let Some(path) = control_path else {
+        let mut args = base_args(target, batch);
+        args.extend(
+            [
+                "-o", "ExitOnForwardFailure=yes",
+                "-o", "ControlMaster=no",
+                "-o", "ControlPath=none",
+                "-o", "ControlPersist=no",
+                "-o", "ServerAliveInterval=15",
+                "-o", "ServerAliveCountMax=3",
+                "-n", "-N", "-L",
+            ]
+            .map(str::to_owned),
+        );
+        args.extend([format!("{local_port}:127.0.0.1:{remote_port}"), "--".into(), spec.to_owned()]);
+        return args;
+    };
+    let mut args = base_args(target, true);
+    args.extend(control_master_args(path));
+    // The master's own GatewayPorts would otherwise decide the bind address.
+    args.extend(
+        [
+            "-o".to_owned(),
+            "ExitOnForwardFailure=yes".into(),
+            "-o".into(),
+            "ControlMaster=no".into(),
+            "-T".into(),
+            "-L".into(),
+            format!("127.0.0.1:{local_port}:127.0.0.1:{remote_port}"),
+            "--".into(),
+            spec.to_owned(),
+            "sh -c 'exec cat >/dev/null'".into(),
+        ],
+    );
+    args
 }
 
 /// `DesktopSshEnvironmentBootstrap`.
@@ -707,14 +851,24 @@ pub async fn ensure(http: &reqwest::Client, target: &SshTarget, pairing: bool) -
         None => false,
     };
     if !reusable {
-        if let Some(mut stale) = tunnels.remove(&key) {
-            let _ = stale.child.kill().await;
+        if let Some(stale) = tunnels.remove(&key) {
+            close_tunnel(stale).await;
         }
         let target = &resolved;
         let (remote_port, kind) =
             with_auth(target, |secret| Box::pin(async move { launch(target, secret.as_deref()).await })).await?;
+        // A fresh login cannot answer a second factor such as Duo, but the user's signed-in
+        // ControlMaster already has. Without one, the auth failure goes on to the password prompt.
         let mut tunnel = with_auth(target, |secret| {
-            Box::pin(async move { start_tunnel(target, remote_port, http, secret.as_deref()).await })
+            Box::pin(async move {
+                match start_tunnel(target, remote_port, http, secret.as_deref(), None).await {
+                    Err(failure) if is_auth_failure(&failure.detail) => match find_live_control_path(target).await {
+                        Some(path) => start_tunnel(target, remote_port, http, secret.as_deref(), Some(&path)).await,
+                        None => Err(failure),
+                    },
+                    other => other,
+                }
+            })
         })
         .await?;
         tunnel.server_kind = kind;
@@ -756,10 +910,10 @@ pub async fn disconnect(target: &SshTarget) {
         },
         Err(_) => target.clone(),
     };
-    let Some(mut tunnel) = TUNNELS.lock().await.remove(&connection_key(&base)) else {
+    let Some(tunnel) = TUNNELS.lock().await.remove(&connection_key(&base)) else {
         return;
     };
-    let _ = tunnel.child.kill().await;
+    let tunnel = close_tunnel(tunnel).await;
     if tunnel.server_kind == "external" {
         return;
     }
@@ -777,6 +931,18 @@ pub fn close_all() {
     if let Ok(mut tunnels) = TUNNELS.try_lock() {
         for tunnel in tunnels.values_mut() {
             let _ = tunnel.child.start_kill();
+            // The app is quitting: the master drops the forward without waiting on us.
+            if let (Some(control), Ok(spec)) = (&tunnel.control, host_spec(&tunnel.target)) {
+                let mut args = base_args(&tunnel.target, true);
+                args.extend(control_master_args(&control.path));
+                args.extend(["-O".into(), "cancel".into(), "-L".into(), control.forward.clone(), "--".into(), spec]);
+                let _ = std::process::Command::new(ssh_command())
+                    .args(args)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn();
+            }
         }
         tunnels.clear();
     }
@@ -1261,6 +1427,36 @@ mod tests {
             username: user.map(str::to_owned),
             port,
         }
+    }
+
+    #[test]
+    fn a_live_control_master_carries_the_forward_on_loopback() {
+        let host = target("devbox", Some("me"), Some(2222));
+        let direct = tunnel_args(&host, "me@devbox", 41000, 3773, true, None);
+        assert!(direct.windows(2).any(|w| w == ["-o", "ControlPath=none"]));
+        assert_eq!(&direct[direct.len() - 3..], ["41000:127.0.0.1:3773", "--", "me@devbox"]);
+        let mux = tunnel_args(&host, "me@devbox", 41000, 3773, false, Some("/tmp/cm-%C"));
+        assert!(mux.windows(2).any(|w| w == ["-o", "BatchMode=yes"]), "a mux client never prompts");
+        assert!(mux.windows(2).any(|w| w == ["-F", "none"]));
+        assert!(mux.windows(2).any(|w| w == ["-o", "ControlPath=/tmp/cm-%C"]));
+        assert!(mux.windows(2).any(|w| w == ["-o", "ProxyCommand=false"]));
+        assert!(mux.windows(2).any(|w| w == ["-L", "127.0.0.1:41000:127.0.0.1:3773"]));
+        assert_eq!(mux.last().unwrap(), "sh -c 'exec cat >/dev/null'");
+        assert!(!mux.contains(&"-N".to_owned()), "a session holds the mux client open");
+        let resolved = "user me\nhostname devbox.lan\ncontrolpath /home/me/.ssh/cm-abc\nport 2222\n";
+        assert_eq!(config_value(resolved, "controlpath").as_deref(), Some("/home/me/.ssh/cm-abc"));
+        assert_eq!(config_value("controlpath none\n", "controlpath").as_deref(), Some("none"));
+        assert_eq!(config_value("user me\n", "controlpath"), None);
+    }
+
+    #[test]
+    fn askpass_starts_node_for_win32_openssh_and_the_shell_helper_otherwise() {
+        let helper = Path::new("C:/Temp/t3code-ssh-askpass/ssh-askpass.sh");
+        assert_eq!(askpass_command(helper, false), helper.as_os_str());
+        let node = askpass_command(helper, true).to_string_lossy().into_owned();
+        assert!(node.starts_with('"'), "quoted, so Win32-OpenSSH runs it as written");
+        assert!(node.ends_with("ssh-askpass.cjs\""));
+        assert!(ASKPASS_WINDOWS_NODE_SCRIPT.contains("T3_SSH_AUTH_SECRET\" in process.env"));
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! them: the bundled local server (the primary) and saved remote ones, each reached over one of
 //! its saved routes and supervised on its own.
 
+pub mod account;
 pub mod approvals;
 pub mod catalog;
 pub mod cloud;
@@ -10,7 +11,9 @@ pub mod diagnosis;
 pub mod dial;
 pub mod fleet;
 pub mod grouping;
+pub mod link_batch;
 pub mod pairing;
+pub mod pr_routing;
 pub mod routes;
 pub mod search;
 pub mod ssh;

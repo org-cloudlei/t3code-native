@@ -34,6 +34,8 @@ pub struct EnvironmentsStore {
     pub cloud: super::cloud::CloudState,
     /// T3 Connect devices waiting on the connected environments.
     pub approvals: super::approvals::Approvals,
+    /// The T3 Connect account's pages: its environments, mobile clients and T3 Chat link.
+    pub account: super::account::Account,
 }
 
 /// One environment as a list or map shows it.
@@ -134,6 +136,7 @@ impl EnvironmentsStore {
             auto_balance: false,
             cloud: Default::default(),
             approvals: Default::default(),
+            account: Default::default(),
         }
     }
 
@@ -375,12 +378,17 @@ impl Stores {
                         }
                     });
                 }
-                self.environments.update(cx, |store, cx| {
-                    if store.states.get(&env) != Some(&state) {
+                let changed = self.environments.update(cx, |store, cx| {
+                    let changed = store.states.get(&env) != Some(&state);
+                    if changed {
                         store.states.insert(env, state);
                         cx.notify();
                     }
+                    changed
                 });
+                if changed {
+                    self.sync_pull_request_routing(cx);
+                }
                 None
             }
             Event::Descriptor(descriptor) => {
@@ -473,6 +481,7 @@ impl Stores {
             cx.notify();
             store.catalog.get(&id).is_some()
         });
+        self.sync_pull_request_routing(cx);
         if twin {
             let env = EnvId::new(&id);
             self.client.disconnect(&env);
@@ -536,14 +545,87 @@ impl Stores {
     // Commands (`environmentCatalog.*`).
 
     fn save_catalog(&self, cx: &mut App, change: impl FnOnce(&mut Catalog) -> bool) -> bool {
-        self.environments.update(cx, |store, cx| {
+        let changed = self.environments.update(cx, |store, cx| {
             let changed = change(&mut store.catalog);
             if changed {
                 store.catalog.save();
                 cx.notify();
             }
             changed
-        })
+        });
+        if changed {
+            self.sync_pull_request_routing(cx);
+        }
+        changed
+    }
+
+    /// The primary's pull request sharing key: its own id at its address, once it named itself.
+    fn primary_routing_key(store: &EnvironmentsStore) -> Option<(String, String)> {
+        let id = store.primary_id.clone()?;
+        let key = super::pr_routing::primary_key(&id, &crate::backend::http_base()?)?;
+        Some((id, key))
+    }
+
+    /// `pullRequestRoutingPermissionFor` and whether the environment has a key to trust at all.
+    pub fn pull_request_routing(&self, env: &EnvId, cx: &App) -> (super::pr_routing::Permission, bool) {
+        let store = self.environments.read(cx);
+        let catalog = &store.catalog;
+        let key = if env.is_primary() {
+            Self::primary_routing_key(store).map(|(_, key)| key)
+        } else {
+            catalog
+                .get(env.as_str())
+                .and_then(|saved| super::pr_routing::connection_key(env.as_str(), &saved.routes))
+        };
+        (
+            super::pr_routing::permission_for(key.as_deref(), &catalog.pull_request_routing),
+            key.is_some(),
+        )
+    }
+
+    /// `setPullRequestRoutingPermission`.
+    pub fn set_pull_request_routing(&self, env: &EnvId, permission: super::pr_routing::Permission, cx: &mut App) {
+        let primary = env
+            .is_primary()
+            .then(|| Self::primary_routing_key(self.environments.read(cx)))
+            .flatten();
+        self.save_catalog(cx, |catalog| match &primary {
+            Some((id, key)) => super::pr_routing::set(&mut catalog.pull_request_routing, id, key, permission),
+            None => catalog.set_pull_request_routing(env.as_str(), permission),
+        });
+    }
+
+    /// Hands the client which environments may answer each other's pull request requests.
+    pub(crate) fn sync_pull_request_routing(&self, cx: &App) {
+        use super::pr_routing::{Trust, is_loopback, permission_for};
+        let store = self.environments.read(cx);
+        let catalog = &store.catalog;
+        let mut trust = Vec::new();
+        let primary = EnvId::primary();
+        if store.local_running && store.phase(&primary) != Phase::Unsupported {
+            let key = Self::primary_routing_key(store).map(|(_, key)| key);
+            trust.push((
+                primary,
+                Trust {
+                    permission: permission_for(key.as_deref(), &catalog.pull_request_routing),
+                    local: true,
+                },
+            ));
+        }
+        for saved in &catalog.environments {
+            let env = EnvId::new(&saved.environment_id);
+            if !saved.enabled || store.is_primary_twin(&saved.environment_id) || store.phase(&env) == Phase::Unsupported {
+                continue;
+            }
+            trust.push((
+                env,
+                Trust {
+                    permission: catalog.pull_request_routing(&saved.environment_id),
+                    local: is_loopback(saved.routes.first().and_then(SavedRoute::http_base_url)),
+                },
+            ));
+        }
+        self.client.set_pull_request_routing(trust);
     }
 
     /// `environmentCatalog.register`: saves a paired environment and connects it. Pairing an

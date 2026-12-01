@@ -11,13 +11,28 @@ use gpui_kit::component::{ActiveTheme, h_flex};
 use gpui_kit::*;
 use serde_json::{Value, json};
 
+mod account;
 mod add;
 mod connect;
 mod environments;
+mod link_several;
 mod linked;
 mod map;
+mod map_details;
+mod pull_requests;
 
 pub(crate) use environments::EnvironmentsPane;
+pub(super) use account::{Page as AccountPage, T3CHAT_SUBSCRIPTION_URL, tunnel_meter};
+
+/// The T3 Connect account pages, from outside this pane.
+pub(super) fn open_account_page(stores: &crate::state::Stores, page: AccountPage, window: &mut Window, cx: &mut App) {
+    account::AccountDialog::open(stores, page, window, cx);
+}
+
+/// The T3 Connect sign-in, from outside this pane.
+pub(super) fn connect_sign_in(stores: &crate::state::Stores, window: &mut Window, cx: &mut App) {
+    connect::SignInDialog::open(stores, window, cx);
+}
 
 /// One Environments page per window: it keeps its view, map and folds while Settings is open.
 struct Panes(std::collections::HashMap<WindowId, Entity<EnvironmentsPane>>);

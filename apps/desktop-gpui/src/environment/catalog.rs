@@ -118,6 +118,18 @@ impl SavedRoute {
     }
 }
 
+/// `routeAddressKey`: what makes two routes the same address.
+fn route_address_key(route: &SavedRoute) -> Option<String> {
+    match route {
+        SavedRoute::Bearer { http_base_url, .. } => Some(format!("bearer:{}", http_base_url.trim_end_matches('/'))),
+        SavedRoute::Ssh { target, .. } => Some(format!(
+            "ssh:{}",
+            serde_json::json!([target.alias, target.hostname, target.username, target.port])
+        )),
+        SavedRoute::Relay => None,
+    }
+}
+
 fn yes() -> bool {
     true
 }
@@ -159,6 +171,9 @@ pub struct Catalog {
     pub local_environment_enabled: bool,
     #[serde(default)]
     pub environments: Vec<SavedEnvironment>,
+    /// Pull request sharing, on this device only (`githubRoutingPermissions`).
+    #[serde(default, rename = "githubRoutingPermissions", skip_serializing_if = "Vec::is_empty")]
+    pub pull_request_routing: Vec<super::pr_routing::Stored>,
 }
 
 impl Default for Catalog {
@@ -166,6 +181,7 @@ impl Default for Catalog {
         Self {
             local_environment_enabled: true,
             environments: Vec::new(),
+            pull_request_routing: Vec::new(),
         }
     }
 }
@@ -234,28 +250,75 @@ impl Catalog {
     /// `registry.register`: a new environment goes last; a known one gains the route (replacing
     /// the one with its id) and keeps its place, label and switch.
     pub fn register(&mut self, environment: SavedEnvironment) -> bool {
-        match self.get_mut(&environment.environment_id) {
-            Some(existing) => {
-                for route in environment.routes {
-                    super::routes::upsert_route(&mut existing.routes, route);
-                }
-                if environment.descriptor.is_some() {
-                    existing.descriptor = environment.descriptor;
-                }
-                existing.enabled = true;
-                false
-            }
-            None => {
-                self.environments.push(environment);
-                true
-            }
+        let id = environment.environment_id.clone();
+        let Some(existing) = self.get_mut(&id) else {
+            self.environments.push(environment);
+            return true;
+        };
+        let mut routes = existing.routes.clone();
+        for route in environment.routes {
+            super::routes::upsert_route(&mut routes, route);
         }
+        if environment.descriptor.is_some() {
+            existing.descriptor = environment.descriptor;
+        }
+        existing.enabled = true;
+        self.replace_routes(&id, routes);
+        false
+    }
+
+    /// `assertKnownAddress`: pairing a new environment whose server claims a saved one's id must
+    /// come through an address that environment already uses; another address is added as a
+    /// route from that environment instead.
+    pub fn assert_known_address(&self, incoming: &SavedEnvironment) -> Result<(), String> {
+        let Some(saved) = self.get(&incoming.environment_id) else {
+            return Ok(());
+        };
+        let address = incoming.routes.first().and_then(route_address_key);
+        if address.is_some() && saved.routes.iter().any(|route| route_address_key(route) == address) {
+            return Ok(());
+        }
+        Err(crate::i18n::t_with(
+            "That address claims to be {host}, which is already saved. Add it as a route from that environment's settings instead.",
+            &[("host", &saved.label)],
+        ))
     }
 
     /// `removeConnectionFromCatalog`: the environment and its credentials go together.
     pub fn remove(&mut self, environment_id: &str) {
         self.environments
             .retain(|e| e.environment_id != environment_id);
+        super::pr_routing::forget(&mut self.pull_request_routing, environment_id);
+    }
+
+    /// `withRoutes`: a changed address set may reach another server, so its pull request
+    /// sharing trust goes.
+    fn replace_routes(&mut self, environment_id: &str, routes: Vec<SavedRoute>) {
+        let Some(environment) = self.get_mut(environment_id) else { return };
+        let before = super::pr_routing::connection_key(environment_id, &environment.routes);
+        environment.routes = routes;
+        if super::pr_routing::connection_key(environment_id, &environment.routes) != before {
+            super::pr_routing::forget(&mut self.pull_request_routing, environment_id);
+        }
+    }
+
+    /// `setPullRequestRoutingPermission` for a saved environment; false when it has no key.
+    pub fn set_pull_request_routing(&mut self, environment_id: &str, permission: super::pr_routing::Permission) -> bool {
+        let Some(key) = self
+            .get(environment_id)
+            .and_then(|e| super::pr_routing::connection_key(environment_id, &e.routes))
+        else {
+            return false;
+        };
+        super::pr_routing::set(&mut self.pull_request_routing, environment_id, &key, permission)
+    }
+
+    /// The saved environment's pull request sharing.
+    pub fn pull_request_routing(&self, environment_id: &str) -> super::pr_routing::Permission {
+        let key = self
+            .get(environment_id)
+            .and_then(|e| super::pr_routing::connection_key(environment_id, &e.routes));
+        super::pr_routing::permission_for(key.as_deref(), &self.pull_request_routing)
     }
 
     pub fn set_enabled(&mut self, environment_id: &str, enabled: bool) -> bool {
@@ -289,15 +352,15 @@ impl Catalog {
         if next.is_empty() || next.len() == environment.routes.len() {
             return false;
         }
-        environment.routes = next;
+        self.replace_routes(environment_id, next);
         true
     }
 
     /// `learnRoutes`: saves the routes `mergeLearnedRoutes` returned.
     pub fn set_routes(&mut self, environment_id: &str, routes: Vec<SavedRoute>) -> bool {
-        match self.get_mut(environment_id) {
+        match self.get(environment_id) {
             Some(environment) if !routes.is_empty() && environment.routes != routes => {
-                environment.routes = routes;
+                self.replace_routes(environment_id, routes);
                 true
             }
             _ => false,
@@ -372,6 +435,39 @@ mod tests {
         assert!(catalog.remove_route("env", "b"));
         assert!(!catalog.remove_route("env", "a"));
         assert_eq!(catalog.get("env").unwrap().routes.len(), 1);
+    }
+
+    #[test]
+    fn a_new_pairing_that_claims_a_saved_id_must_use_a_saved_address() {
+        let mut catalog = Catalog::default();
+        catalog.register(environment(vec![bearer("a", "http://192.168.1.2/")]));
+        assert!(catalog.assert_known_address(&environment(vec![bearer("x", "http://192.168.1.2")])).is_ok());
+        let other = catalog.assert_known_address(&environment(vec![bearer("b", "https://box.example.com/")]));
+        assert_eq!(
+            other.unwrap_err(),
+            "That address claims to be Box, which is already saved. Add it as a route from that environment's settings instead."
+        );
+        let new = SavedEnvironment { environment_id: "env-2".into(), ..environment(vec![bearer("b", "https://b/")]) };
+        assert!(catalog.assert_known_address(&new).is_ok());
+    }
+
+    #[test]
+    fn changing_the_addresses_forgets_pull_request_sharing() {
+        use crate::environment::pr_routing::Permission;
+        let mut catalog = Catalog::default();
+        catalog.register(environment(vec![bearer("a", "http://192.168.1.2/"), bearer("b", "https://box.example.com/")]));
+        assert!(catalog.set_pull_request_routing("env", Permission::Read));
+        assert!(catalog.reorder_routes("env", &["b".into(), "a".into()]));
+        assert_eq!(catalog.pull_request_routing("env"), Permission::Read, "reordering keeps trust");
+        assert!(catalog.remove_route("env", "b"));
+        assert_eq!(catalog.pull_request_routing("env"), Permission::Off);
+        assert!(catalog.pull_request_routing.is_empty());
+        catalog.set_pull_request_routing("env", Permission::ReadWrite);
+        catalog.register(environment(vec![bearer("c", "http://10.0.0.9/")]));
+        assert!(catalog.pull_request_routing.is_empty(), "pairing another address revokes it");
+        catalog.set_pull_request_routing("env", Permission::ReadWrite);
+        catalog.remove("env");
+        assert!(catalog.pull_request_routing.is_empty());
     }
 
     #[test]
