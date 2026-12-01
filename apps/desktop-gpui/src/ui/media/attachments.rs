@@ -186,7 +186,7 @@ pub fn block(
             let mut image_index = 0;
             for (index, attachment) in media.iter().enumerate() {
                 let cell = if attachment.video {
-                    video_cell(turn_id, index, attachment, cx)
+                    video_cell(turn_id, index, attachment, window, cx)
                 } else if attachment.snapshot.is_some() {
                     let element = snapshot_cell(turn_id, index, attachment, above_text && single, dark, window, cx)
                         .on_click(open(image_index));
@@ -548,11 +548,15 @@ fn snapshot_strip(source: &Value, round: Round, window: &mut Window, cx: &mut Ap
         .into_any_element()
 }
 
-/// `UserVideoAttachment`: the frame and its play button, which opens the viewer.
-fn video_cell(turn_id: &str, index: usize, attachment: &Attachment, _: &App) -> AnyElement {
+/// `UserVideoAttachment`: the video's first frame, muted and without controls, and a play
+/// button that opens it in the viewer.
+fn video_cell(turn_id: &str, index: usize, attachment: &Attachment, window: &mut Window, cx: &mut App) -> AnyElement {
+    use super::video::{self, Layout, Options};
     let item = attachment.item();
+    let key = SharedString::from(format!("user-video-player-{turn_id}-{index}"));
+    let player = video::player(key, attachment.source(), attachment.name.clone(), Options::new(Layout::Thumbnail), window, cx);
+    let border = cx.theme().border.opacity(0.8);
     div()
-        .id(SharedString::from(format!("user-video-{turn_id}-{index}")))
         .relative()
         .w_full()
         .map(|mut d| {
@@ -560,31 +564,22 @@ fn video_cell(turn_id: &str, index: usize, attachment: &Attachment, _: &App) -> 
             d
         })
         .overflow_hidden()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(border)
         .bg(black())
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
         .child(
-            div()
-                .size(px(32.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(black().opacity(0.5))
-                .child(svg().path("app-icons/PlayFilled.svg").size(px(16.)).text_color(white())),
+            video::thumbnail(player, &attachment.name, move |window, cx| {
+                super::viewer::open(
+                    Preview {
+                        items: vec![item.clone()],
+                        index: 0,
+                    },
+                    window,
+                    cx,
+                )
+            }),
         )
-        .on_click(move |_, window, cx| {
-            super::viewer::open(
-                Preview {
-                    items: vec![item.clone()],
-                    index: 0,
-                },
-                window,
-                cx,
-            )
-        })
         .into_any_element()
 }
 

@@ -56,7 +56,7 @@ impl CloudDialog {
             .filter(|_| active)
             .and_then(|grant| match &grant.destination {
                 Destination::Cloud { model, .. } => model.clone(),
-                Destination::Environment { .. } => None,
+                Destination::Environment { .. } | Destination::Device => None,
             });
         let subscriptions = vec![
             cx.subscribe(&key, |this, _, event: &InputEvent, cx| match event {

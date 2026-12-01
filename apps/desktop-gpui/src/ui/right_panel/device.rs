@@ -1,7 +1,6 @@
 //! The Device surface (`components/device/DevicePanel.tsx`) and the "Set up devices" dialog
 //! (`DeviceSetup.tsx` in `WizardPopup`), over `subscribeDeviceState` and the `device.*` RPCs.
-//! An opened device's screen is a video stream this client doesn't decode; its tab says so in
-//! `DeviceLoadingView`'s failed state.
+//! An opened device's screen streams in `device_screen`.
 
 use crate::i18n::t_jsx;
 use super::{MenuState, icon_xs};
@@ -779,6 +778,74 @@ fn switch(
         })
 }
 
+/// `DeviceLoadingView`: opening a device is step one of two, connecting its video step two.
+pub(super) fn loading(
+name: String,
+description: String,
+message: String,
+error: bool,
+stream_stage: bool,
+actions: Vec<AnyElement>,
+cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let bar = |on: bool| {
+        div()
+            .h(px(4.))
+            .flex_1()
+            .rounded_full()
+            .bg(if on { theme.foreground.opacity(0.6) } else { theme.muted })
+    };
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .px_6()
+        .py_10()
+        .bg(theme.background)
+        .child(
+            v_flex()
+                .max_w(px(384.))
+                .items_center()
+                .gap_3()
+                .text_center()
+                .child(
+                    div()
+                        .size(px(48.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.muted.opacity(0.3))
+                        .child(lucide(Lucide::Smartphone).size(px(24.)).text_color(theme.muted_foreground)),
+                )
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(div().tw_sm().font_weight(FontWeight::MEDIUM).child(name))
+                        .when(!description.is_empty(), |d| {
+                            d.child(div().tw_xs().text_color(theme.muted_foreground).child(description))
+                        }),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .tw_xs()
+                        .text_color(theme.muted_foreground)
+                        .when(!error, |d| d.child(lucide(Lucide::LoaderCircle).size(px(12.))))
+                        .child(message),
+                )
+                .children(actions)
+                .when(!error, |d| d.child(h_flex().w(px(96.)).gap_1().child(bar(true)).child(bar(stream_stage)))),
+        )
+        .into_any_element()
+}
+
+pub struct ScreenHolder(Entity<super::device_screen::DeviceScreen>);
+
 /// A device tab: `DevicePanel`.
 pub struct DeviceView {
     store: Entity<DeviceStore>,
@@ -808,63 +875,6 @@ impl DeviceView {
             _menu: MenuState::default(),
             _subscriptions: subscriptions,
         }
-    }
-
-    fn loading(&self, name: String, description: String, message: String, error: bool, actions: Vec<AnyElement>, cx: &App) -> AnyElement {
-        let theme = cx.theme();
-        let bar = |on: bool| {
-            div()
-                .h(px(4.))
-                .flex_1()
-                .rounded_full()
-                .bg(if on { theme.foreground.opacity(0.6) } else { theme.muted })
-        };
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .px_6()
-            .py_10()
-            .bg(theme.background)
-            .child(
-                v_flex()
-                    .max_w(px(384.))
-                    .items_center()
-                    .gap_3()
-                    .text_center()
-                    .child(
-                        div()
-                            .size(px(48.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(12.))
-                            .border_1()
-                            .border_color(theme.border)
-                            .bg(theme.muted.opacity(0.3))
-                            .child(lucide(Lucide::Smartphone).size(px(24.)).text_color(theme.muted_foreground)),
-                    )
-                    .child(
-                        v_flex()
-                            .gap_1()
-                            .child(div().tw_sm().font_weight(FontWeight::MEDIUM).child(name))
-                            .when(!description.is_empty(), |d| {
-                                d.child(div().tw_xs().text_color(theme.muted_foreground).child(description))
-                            }),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .tw_xs()
-                            .text_color(theme.muted_foreground)
-                            .when(!error, |d| d.child(lucide(Lucide::LoaderCircle).size(px(12.))))
-                            .child(message),
-                    )
-                    .children(actions)
-                    .when(!error, |d| d.child(h_flex().w(px(96.)).gap_1().child(bar(true)).child(bar(false)))),
-            )
-            .into_any_element()
     }
 
     fn notice(&self, text: String, cx: &mut Context<Self>) -> AnyElement {
@@ -1178,33 +1188,42 @@ impl Render for DeviceView {
         let host_label = |device: &Device| state.host_label(&device.host_id);
         let body = if let (Some(device), Some(target)) = (active, self.target.clone()) {
             let description = format!("{} · {}", host_label(&device), device.version);
-            let close = dialog::button("device-close", None, t("Close"), Variant::Outline, cx)
-                .h(px(28.))
-                .px(px(9.))
-                .on_click(cx.listener({
+            let host_kind = state
+                .hosts
+                .iter()
+                .find(|host| host.id == device.host_id)
+                .map(|host| host.kind.clone())
+                .unwrap_or_default();
+            let view = cx.entity().downgrade();
+            let close_device = move |power_off: bool| -> super::device_screen::Action {
+                let view = view.clone();
+                let target = target.clone();
+                std::rc::Rc::new(move |cx: &mut App| {
                     let target = target.clone();
-                    move |this, _, _, cx| {
+                    let _ = view.update(cx, |this, cx| {
                         let (thread, key) = (this.thread_id.clone().unwrap_or_default(), this.panel_key.clone());
-                        let target = target.clone();
-                        this.store.update(cx, |store, cx| store.close_device(&thread, &key, &target, false, cx));
-                    }
-                }));
-            let power = dialog::button("device-power-off", None, "Power off", Variant::Outline, cx)
-                .h(px(28.))
-                .px(px(9.))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let (thread, key) = (this.thread_id.clone().unwrap_or_default(), this.panel_key.clone());
-                    let target = target.clone();
-                    this.store.update(cx, |store, cx| store.close_device(&thread, &key, &target, true, cx));
-                }));
-            self.loading(
-                device.name.clone(),
+                        this.store.update(cx, |store, cx| store.close_device(&thread, &key, &target, power_off, cx));
+                    });
+                })
+            };
+            let screen = super::device_screen::Device {
+                target: crate::media::device_stream::Target {
+                    platform: device.platform.clone(),
+                    device_id: device.id.clone(),
+                    host_id: device.host_id.clone(),
+                    serve_sim_only: host_kind == "simlock",
+                },
+                name: device.name.clone(),
                 description,
-                t("Stream failed."),
-                true,
-                vec![h_flex().gap_2().child(close).child(power).into_any_element()],
-                cx,
-            )
+                host_kind,
+            };
+            let key = SharedString::from(format!("device-screen-{}", device.key()));
+            // The stream lives while the tab draws it, as the web's session atom does.
+            let holder = window.use_keyed_state(key, cx, |_, cx| {
+                let (close, power_off) = (close_device(false), close_device(true));
+                ScreenHolder(cx.new(|cx| super::device_screen::DeviceScreen::new(screen, close, power_off, cx)))
+            });
+            holder.read(cx).0.clone().into_any_element()
         } else if opening.is_some() || busy || !loaded {
             let (name, description, message) = match &opening {
                 Some(device) => (
@@ -1225,7 +1244,7 @@ impl Render for DeviceView {
                     },
                 ),
             };
-            self.loading(name, description, message, false, Vec::new(), cx)
+            loading(name, description, message, false, false, Vec::new(), cx)
         } else {
             self.render_list(cx)
         };

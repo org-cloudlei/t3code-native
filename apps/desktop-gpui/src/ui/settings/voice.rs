@@ -302,6 +302,7 @@ impl VoicePane {
 fn choice_value(destination: &Resolved) -> String {
     match destination {
         Resolved::Unset | Resolved::Off => "off".into(),
+        Resolved::Granted(granted) if granted.device => "device".into(),
         Resolved::Granted(granted) => match &granted.cloud {
             Some((provider, _)) => format!("cloud:{}:{}", granted.env.as_str(), provider.id()),
             None => format!("environment:{}", granted.env.as_str()),
@@ -393,20 +394,31 @@ impl SettingsView {
         });
         let model = model.filter(|_| granted.as_ref().is_some_and(|g| g.ready && g.cloud.is_none()));
         let mut transcription = kit::section(t("Transcription")).child(destination_row);
-        if cloud.is_none() && catalog_loading {
+        let device = granted.as_ref().is_some_and(|g| g.device);
+        if cloud.is_none() && !device && catalog_loading {
             transcription = transcription.child(
                 kit::row("speech-language-loading", t("Language"))
                     .desc(t("Checking which languages the model supports…"))
                     .control(div().h(px(28.)).w(px(160.)).rounded(px(8.)).bg(theme.muted_foreground.opacity(0.15))),
             );
         }
-        if model.is_some() || cloud.is_some() {
+        if model.is_some() || cloud.is_some() || device {
             let (languages, detects) = match (&cloud, &model) {
+                // `appleSpeechLanguages`: the Mac's languages, and the chosen one while it supports it.
+                _ if device => {
+                    let mut languages = crate::voice::apple_speech::known_locales();
+                    let preference = crate::voice::client(&stores, "speechLanguage", cx).as_str().unwrap_or("auto").to_owned();
+                    if !languages.contains(&preference) && crate::voice::apple_speech::supports_locale(&languages, &preference) {
+                        languages.push(preference);
+                    }
+                    (languages, true)
+                }
                 (Some(_), _) => (CLOUD_LANGUAGES.iter().map(|l| (*l).to_owned()).collect::<Vec<_>>(), true),
                 (None, Some(model)) => (model.languages.clone().unwrap_or_default(), model.supports_language_detection.unwrap_or(false)),
                 (None, None) => (Vec::new(), false),
             };
             let description = match (&cloud, &model) {
+                _ if device => t("Automatic uses your Mac’s language. The first use of a language downloads it."),
                 (Some(_), _) => t("The provider detects your language automatically."),
                 (None, Some(model)) if model.supports_language_detection == Some(true) => {
                     t_with("{model} detects the language automatically.", &[("model", &model.model)])
@@ -435,7 +447,9 @@ impl SettingsView {
         transcription = transcription
             .child(
                 kit::row("speech-silence-filtering", t("Silence filtering"))
-                    .desc(t(if openai {
+                    .desc(t(if device {
+                        "Apple Speech handles silence itself."
+                    } else if openai {
                         "OpenAI handles silence itself."
                     } else {
                         "Skip silence and background noise before transcribing."
@@ -443,7 +457,7 @@ impl SettingsView {
                     .control(kit::switch(
                         "speech-silence-filtering",
                         silence,
-                        !openai,
+                        !openai && !device,
                         move |checked, _, cx| crate::voice::set_client(&silence_store, "speechSilenceFiltering", json!(checked), cx),
                         cx,
                     )),
@@ -625,8 +639,20 @@ impl SettingsView {
             _ => t("Where your speech is turned into text."),
         };
         let current = choice_value(destination);
+        let apple_speech_available = !crate::voice::apple_speech::known_locales().is_empty();
+        let apple_speech_label = if apple_speech_available {
+            crate::voice::session::APPLE_SPEECH_LABEL.to_owned()
+        } else {
+            t("Apple Speech (unavailable)")
+        };
+        let device = granted.as_ref().is_some_and(|g| g.device);
         let (icon, label, via): (AnyElement, String, Option<String>) = match (&granted, &cloud) {
             (None, _) => (lucide(Lucide::MicOff).size(px(16.)).text_color(theme.muted_foreground).into_any_element(), t("Off"), None),
+            (Some(_), _) if device => (
+                lucide(Lucide::Laptop).size(px(16.)).text_color(theme.muted_foreground).into_any_element(),
+                apple_speech_label.clone(),
+                None,
+            ),
             (Some(_), Some((provider, _))) => (
                 cloud_logo(*provider, cx),
                 provider.label().to_owned(),
@@ -673,6 +699,7 @@ impl SettingsView {
             .collect();
         let menu_views = views.clone();
         let unavailable_listed = granted.is_some()
+            && !device
             && (chosen.is_none() || (cloud.is_some() && !cloud_envs.iter().any(|v| Some(&v.id) == granted.as_ref().map(|g| &g.env))));
         let pane_weak = pane.downgrade();
         let session = pane.read(cx).session.clone();
@@ -703,6 +730,15 @@ impl SettingsView {
                     t("Off"),
                     cx,
                 ));
+                if apple_speech_available || device {
+                    menu = menu.child(crate::ui::popup::label(jsx("On this Mac"), cx)).child(item(
+                        "transcribe-device".into(),
+                        "device".into(),
+                        lucide(Lucide::Laptop).size(px(16.)).text_color(muted).into_any_element(),
+                        apple_speech_label.clone(),
+                        cx,
+                    ));
+                }
                 if !menu_views.is_empty() {
                     menu = menu.child(crate::ui::popup::label(jsx("On an environment"), cx));
                     for (index, view) in menu_views.iter().enumerate() {
@@ -767,6 +803,7 @@ fn pick_destination(value: &str, session: &Entity<VoiceSession>, pane: &WeakEnti
     let parts: Vec<&str> = value.splitn(3, ':').collect();
     match parts.as_slice() {
         ["off"] => session.update(cx, |s, cx| s.choose_destination(None, cx)),
+        ["device"] => session.update(cx, |s, cx| s.choose_destination(Some(Destination::Device), cx)),
         ["environment", env] => {
             let destination = Destination::Environment {
                 environment_id: (*env).to_owned(),

@@ -2,13 +2,14 @@
 //! `media/AttachmentImage.tsx`), the image viewer they open (`chat/ExpandedImageDialog.tsx`) and
 //! agent-rendered HTML pages (`chat/HtmlRenderFrame.tsx`).
 //!
-//! GPUI has no video element, so videos show their frame with "Open original" (or "Open in
-//! browser") instead of playing in place; audio plays in place through rodio (`audio_chip`).
+//! Videos play in place through the platform's media frameworks (`video`); audio plays in place
+//! through rodio (`audio_chip`).
 
 pub mod attachments;
 pub mod audio_chip;
 pub mod html_render;
 pub mod store;
+pub mod video;
 pub mod viewer;
 
 use crate::ui::markdown::DiagramLayout;
@@ -23,7 +24,7 @@ pub enum Kind {
     Image(Source),
     /// A mermaid diagram (`MermaidDiagram`'s `onExpand`), drawn at the size the viewer shows it.
     Diagram(Arc<DiagramLayout>, u64),
-    /// A video, which this client opens outside the app.
+    /// A video, which plays in the viewer.
     Video(Option<Source>),
 }
 

@@ -175,17 +175,13 @@ impl BrowserView {
         cx.notify();
     }
 
-    /// `handleCapture`: Shift records, which this app can't yet.
+    /// `handleCapture`: Shift records; while a recording runs, the button stops it.
     fn capture(&mut self, record: bool, cx: &mut Context<Self>) {
-        if record {
-            self.stores.show_toast(
-                crate::model::toast::Toast::error(t("Unable to start recording"))
-                    .description("Recording isn't available in this app yet."),
-                cx,
-            );
+        let Some(key) = self.key.clone() else { return };
+        if record || crate::media::recording::recording(&key, cx) {
+            crate::media::recording::toggle(&self.stores, &key, cx);
             return;
         }
-        let Some(key) = self.key.clone() else { return };
         self.screenshot = self.store.update(cx, |store, _| store.capture(&key));
     }
 
@@ -660,20 +656,20 @@ impl BrowserView {
                         }
                     })
             })
-            .child(
-                button(
-                    "preview-capture",
-                    Lucide::Camera,
-                    t("Screenshot · Shift-click to record"),
-                    has_page && !unreachable,
+            .child({
+                let recording = self.key.as_ref().is_some_and(|key| crate::media::recording::active(key, window, cx));
+                let label = t(if recording { "Stop recording" } else { "Screenshot · Shift-click to record" });
+                crate::media::recording::capture_button(
+                    button("preview-capture", Lucide::Camera, label, has_page && !unreachable, cx),
+                    recording,
                     cx,
                 )
                 .when(has_page && !unreachable, |b| {
                     b.on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
                         this.capture(event.modifiers().shift, cx)
                     }))
-                }),
-            )
+                })
+            })
             .child(
                 button(
                     "preview-float",

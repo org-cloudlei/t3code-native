@@ -6,6 +6,7 @@
 
 pub mod browser;
 pub mod device;
+pub mod device_screen;
 pub mod editor;
 pub mod files;
 pub mod l10n;

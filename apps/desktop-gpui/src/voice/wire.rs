@@ -285,9 +285,10 @@ pub async fn post_process(
     )
 }
 
-/// `webSocketTicketFor({ use: "media" })` and the socket URL it opens.
-pub async fn stream_url(client: &ClientHandle) -> Result<String, HttpError> {
-    let ticket = decode(
+/// `webSocketTicketFor({ use: "media" })`: a short-lived ticket that stands in for the
+/// environment's credential on sockets and media requests, which can't carry its headers.
+pub async fn media_ticket(client: &ClientHandle) -> Result<String, HttpError> {
+    decode(
         send(
             client,
             "POST",
@@ -297,7 +298,12 @@ pub async fn stream_url(client: &ClientHandle) -> Result<String, HttpError> {
         )
         .await,
         |v| v.get("ticket")?.as_str().map(str::to_owned),
-    )?;
+    )
+}
+
+/// The speech socket's URL, with a media ticket.
+pub async fn stream_url(client: &ClientHandle) -> Result<String, HttpError> {
+    let ticket = media_ticket(client).await?;
     let base = client.origin().recv().await.map_err(|_| HttpError {
         status: 0,
         body: json!({"message": "Not connected"}),

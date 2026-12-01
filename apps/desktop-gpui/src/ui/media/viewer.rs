@@ -729,7 +729,18 @@ impl Render for Viewer {
         let count = self.preview.items.len();
         let showing_details = self.details.contains(&self.index);
         let content: AnyElement = match &item.kind {
-            Kind::Video(_) => self.render_state(None, &item, window, cx),
+            Kind::Video(Some(source)) => {
+                use super::video::{self, Layout, Options};
+                let (media_width, max_height, _) = Self::bounds(window);
+                let mut options = Options::new(Layout::Within(size(px(media_width), px(max_height))));
+                options.autoplay = true;
+                options.expanded_states = true;
+                options.border = Some(0.7);
+                options.original_url = item.original_url.clone();
+                let key = SharedString::from(format!("viewer-video-{}", self.index));
+                video::player(key, source.clone(), item.name.clone(), options, window, cx).into_any_element()
+            }
+            Kind::Video(None) => self.render_state(Some("Video unavailable"), &item, window, cx),
             _ if showing_details => match item.snapshot.as_ref() {
                 Some(snapshot) => self.render_details(snapshot, window, cx),
                 None => div().into_any_element(),

@@ -7,6 +7,7 @@ mod debug;
 mod environment;
 mod exposure;
 mod i18n;
+mod media;
 mod model;
 mod notifications;
 mod prefs;

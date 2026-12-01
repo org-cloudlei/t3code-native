@@ -2,6 +2,7 @@
 //! consent that binds them, and the one dictation session every editor shares. The pills and
 //! dialogs are in `ui::composer::voice`; Voice settings in `ui::settings::voice`.
 
+pub mod apple_speech;
 pub mod capture;
 pub mod consent;
 pub mod microphones;

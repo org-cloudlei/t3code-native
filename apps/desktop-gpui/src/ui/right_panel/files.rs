@@ -12,7 +12,7 @@ use super::editor::{self, Next, Save};
 use crate::i18n::t_jsx;
 use super::preview::mode::{self as modes, Rendered};
 use super::preview::{self, Target};
-use crate::i18n::{t, t_ctx, t_with};
+use crate::i18n::{t, t_with};
 use crate::model::file_preview::{self as kinds, Kind};
 use crate::model::right_panel::Surface;
 use crate::state::Stores;
@@ -265,8 +265,7 @@ enum PreviewView {
     Pdf(Entity<preview::pdf::PdfPreview>),
     Document(Entity<preview::document::DocumentPreview>),
     Audio(Entity<preview::audio::AudioPreview>),
-    /// Video, which this client opens outside the app.
-    Video,
+    Video(Entity<crate::ui::media::video::VideoPlayer>),
 }
 
 /// A text file shown rendered, for the text it was made from.
@@ -1843,44 +1842,18 @@ impl FilesView {
             .into_any_element()
     }
 
-    /// Video, which this client opens in the system's player.
-    fn render_media(&self, path: &str, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let target = self.target(path, cx);
-        let client = self.stores.client.clone();
-        let label = "Videos play outside this app.";
-        v_flex()
+    /// `WorkspaceVideoPreview`: the video at its own size, at most 64rem wide, inset 16px.
+    fn render_media(&self, view: Entity<crate::ui::media::video::VideoPlayer>) -> AnyElement {
+        div()
+            .flex_1()
+            .min_h_0()
             .size_full()
+            .flex()
             .items_center()
             .justify_center()
-            .gap_3()
-            .px_6()
-            .text_center()
-            .child(
-                lucide(Lucide::Video)
-                    .size(px(24.))
-                    .text_color(theme.muted_foreground),
-            )
-            .child(div().tw_sm().font_weight(FontWeight::MEDIUM).child(target.name()))
-            .child(div().tw(12., 19.5).text_color(theme.muted_foreground).child(label))
-            .child(
-                crate::ui::dialog::button(
-                    "file-media-open",
-                    Some(Lucide::ExternalLink),
-                    t_ctx("Open", "verb, opens a file"),
-                    crate::ui::dialog::Variant::Outline,
-                    cx,
-                )
-                .on_click(move |_, _, cx| {
-                    let (client, resource) = (client.clone(), target.resource(false, false));
-                    cx.spawn(async move |cx| {
-                        if let Ok(url) = preview::fetch::url(&client, &resource).await {
-                            cx.update(|cx| cx.open_url(&url));
-                        }
-                    })
-                    .detach();
-                }),
-            )
+            .overflow_hidden()
+            .p_4()
+            .child(div().size_full().max_w(px(1024.)).min_h_0().child(view))
             .into_any_element()
     }
 
@@ -1906,7 +1879,11 @@ impl FilesView {
                     Kind::Audio => PreviewView::Audio(
                         cx.new(|cx| preview::audio::AudioPreview::new(target, cx)),
                     ),
-                    Kind::Video => PreviewView::Video,
+                    Kind::Video => PreviewView::Video(cx.new(|cx| {
+                        use crate::ui::media::video::{Layout, Options, VideoPlayer};
+                        let source = crate::ui::media::store::Source::asset(target.resource(false, false));
+                        VideoPlayer::new(source, target.name().into(), Options::new(Layout::Fill), cx)
+                    })),
                     _ => PreviewView::Document(cx.new(|cx| {
                         preview::document::DocumentPreview::new(target, kind, binary, cx)
                     })),
@@ -1917,7 +1894,7 @@ impl FilesView {
                 PreviewView::Pdf(view) => view.into_any_element(),
                 PreviewView::Document(view) => view.into_any_element(),
                 PreviewView::Audio(view) => view.into_any_element(),
-                PreviewView::Video => self.render_media(path, cx),
+                PreviewView::Video(view) => self.render_media(view),
             };
         }
         let file = match self.contents.get(path) {

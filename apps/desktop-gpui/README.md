@@ -20,6 +20,12 @@ Linux builds need ALSA's development package for notification sounds and voice i
 (BetterOffice) and SQLite previews compile C sources, as tree-sitter already does. The app
 version comes from `apps/desktop/package.json`.
 
+Video (playback, the Device panel's stream, browser recordings) uses the platform's own media
+frameworks: AVFoundation and VideoToolbox on macOS, Media Foundation on Windows, and on Linux
+GStreamer, opened at run time, so building needs nothing and the app runs without it. Playing
+needs GStreamer's base and good plugins and an H.264 decoder (`gstreamer1.0-libav`), recording an
+H.264 encoder such as `x264enc` (else VP8 in WebM).
+
 From Linux, `cargo check --target x86_64-pc-windows-gnu` and `--target aarch64-apple-darwin`
 type-check the other platforms with zig as the C compiler (`CC_<target>`, `AR_<target>`). A
 check-only build also needs a stand-in `x86_64-w64-mingw32-windres` (GPUI embeds a Windows
@@ -105,12 +111,13 @@ manifest) and an empty `stitched_shaders.metal` in gpui-pre-apple's `OUT_DIR`.
 
 ## Not yet ported
 
-- **Input:** Apple Speech (on-device dictation on macOS), playing video in place, dragging
-  microphones to reorder them.
+- **Input:** dragging microphones to reorder them.
 - **Environments:** T3 Connect account pages, linking several environments at once or through
   another one, the map's link edges and drag-to-link, pull request routing, and SSH's
   ControlMaster fallback.
-- **Browser and devices:** recording and device video.
+- **Browser and devices:** the key and mouse press overlays of recordings, the device panel's 3D
+  phone view, device tools and host settings, its "Float device over chat" item, and WebRTC-only
+  device streams (Expo simulators).
 - **Settings:** SnapShots, adding or editing Expo and Simlock device sources, and secret-reference
   API keys; switching the update track only saves it (the native app has no updater yet).
 - **Files:** an EPUB's own styles, fonts and media, Excel cell selection, PowerPoint notes, links

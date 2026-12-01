@@ -96,6 +96,8 @@ pub enum Resolved {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Granted {
     pub env: EnvId,
+    /// Apple Speech on this Mac, with no environment.
+    pub device: bool,
     pub cloud: Option<(CloudProvider, Option<String>)>,
     pub grant_id: String,
     /// Connected and able to transcribe (`prepared !== null`).
@@ -120,6 +122,7 @@ enum Control {
 struct BatchPlan {
     client: ClientHandle,
     cloud: Option<(CloudProvider, Option<String>)>,
+    device: bool,
     options: TranscriptionOptions,
 }
 
@@ -175,6 +178,9 @@ pub struct VoiceSession {
     _subscriptions: Vec<Subscription>,
 }
 
+/// `APPLE_SPEECH_LABEL`: the product's name, untranslated.
+pub const APPLE_SPEECH_LABEL: &str = "Apple Speech";
+
 struct Slot(Entity<VoiceSession>);
 
 impl Global for Slot {}
@@ -227,6 +233,11 @@ impl VoiceSession {
             _subscriptions: subscriptions,
         };
         this.destination = this.resolve(cx);
+        cx.spawn(async move |this, cx| {
+            super::apple_speech::probe().recv().await.ok();
+            let _ = this.update(cx, |this, cx| this.follow_destination(cx));
+        })
+        .detach();
         this
     }
 
@@ -272,7 +283,19 @@ impl VoiceSession {
             Choice::Off => return Resolved::Off,
             Choice::Granted(grant) => grant,
         };
-        let env = EnvId::new(grant.destination.environment_id());
+        let Some(environment_id) = grant.destination.environment_id() else {
+            // `useAppleSpeechLocales`: ready once this Mac reports a language it transcribes.
+            let ready = !super::apple_speech::known_locales().is_empty();
+            return Resolved::Granted(Granted {
+                env: EnvId::new(""),
+                device: true,
+                cloud: None,
+                grant_id: grant.id.clone(),
+                ready,
+                label: Some(if ready { APPLE_SPEECH_LABEL.to_owned() } else { t("Apple Speech (unavailable)") }),
+            });
+        };
+        let env = EnvId::new(environment_id);
         let cloud = grant
             .destination
             .cloud()
@@ -286,6 +309,7 @@ impl VoiceSession {
         };
         Resolved::Granted(Granted {
             env,
+            device: false,
             cloud,
             grant_id: grant.id.clone(),
             ready,
@@ -602,6 +626,7 @@ impl VoiceSession {
         };
         Some(Plan {
             client,
+            device: granted.device,
             cloud: granted.cloud.clone(),
             options,
             streaming: flag("speechStreaming"),
@@ -645,6 +670,7 @@ impl VoiceSession {
 
 struct Plan {
     client: ClientHandle,
+    device: bool,
     cloud: Option<(CloudProvider, Option<String>)>,
     options: TranscriptionOptions,
     streaming: bool,
@@ -749,6 +775,21 @@ async fn prepare(
     })
 }
 
+/// `createAppleSpeechVoiceInputPlatform`'s `prepare`: "auto" asks the system's languages.
+async fn prepare_on_device(preference: &str) -> Result<Prepared, String> {
+    use super::apple_speech::{self, Failure};
+    let system = crate::i18n::system_locales();
+    let locale = apple_speech::resolve_locale(&apple_speech::known_locales(), preference, &system)
+        .unwrap_or_else(|| "en-US".into());
+    let prepared = apple_speech::run(move || apple_speech::prepare(&locale)).recv().await;
+    match prepared {
+        Ok(Ok(locale)) => Ok(Prepared { locale, stream: None }),
+        Ok(Err(Failure::UnsupportedLocale)) => Err(t("Apple Speech does not support this language.")),
+        Ok(Err(Failure::Unavailable)) => Err(t("Apple Speech is not available on this Mac.")),
+        _ => Err(prepare_failure(None)),
+    }
+}
+
 fn level_or_preview(this: &WeakEntity<VoiceSession>, cx: &mut AsyncApp, change: impl FnOnce(&mut Activity)) {
     let _ = this.update(cx, |session, cx| {
         let mut activity = session.activity.read(cx).clone();
@@ -785,9 +826,13 @@ async fn record(
             plan.consent.clone(),
             accepting.clone(),
         );
-        let streaming = plan.streaming;
+        let (streaming, device) = (plan.streaming, plan.device);
         cx.spawn(async move |_| {
-            let prepared = prepare(client, cloud, options, streaming, consent, accepting, status_tx).await;
+            let prepared = if device {
+                prepare_on_device(&options.speech_language).await
+            } else {
+                prepare(client, cloud, options, streaming, consent, accepting, status_tx).await
+            };
             let _ = prepared_tx.send(prepared).await;
         })
     };
@@ -1002,6 +1047,7 @@ async fn record(
         plan: Rc::new(BatchPlan {
             client: plan.client,
             cloud: plan.cloud,
+            device: plan.device,
             options: plan.options,
         }),
         locale,
@@ -1078,10 +1124,18 @@ async fn finish(
             let pcm = Rc::new(pcm);
             let (reply, replied) = async_channel::bounded(1);
             {
-                let (plan, pcm) = (plan.clone(), pcm.clone());
+                let (plan, pcm, locale) = (plan.clone(), pcm.clone(), locale.clone());
                 cx.spawn(async move |_| {
                     let _guard = guard;
                     let result = match &plan.cloud {
+                        _ if plan.device => {
+                            let (locale, samples) = (locale.clone(), pcm.to_vec());
+                            let text = super::apple_speech::run(move || super::apple_speech::transcribe(&locale, &samples));
+                            text.recv().await.ok().and_then(Result::ok).ok_or(wire::HttpError {
+                                status: 0,
+                                body: Value::Null,
+                            })
+                        }
                         Some((provider, model)) => wire::transcribe_cloud(&plan.client, *provider, model.as_deref(), &pcm, &plan.options).await,
                         None => wire::transcribe(&plan.client, &pcm, &plan.options).await,
                     };

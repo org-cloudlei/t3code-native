@@ -7,10 +7,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
 
-/// `VoiceTranscriptionDestination`. The web's `device` (Apple Speech) has no native bridge.
+/// `AudioDestination`: an environment, a cloud provider through one, or `device`, Apple Speech
+/// on this Mac (`voice::apple_speech`), which stays out of the shared contract.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Destination {
+    Device,
     #[serde(rename_all = "camelCase")]
     Environment { environment_id: String },
     #[serde(rename_all = "camelCase")]
@@ -23,10 +25,11 @@ pub enum Destination {
 }
 
 impl Destination {
-    pub fn environment_id(&self) -> &str {
+    pub fn environment_id(&self) -> Option<&str> {
         match self {
             Destination::Environment { environment_id }
-            | Destination::Cloud { environment_id, .. } => environment_id,
+            | Destination::Cloud { environment_id, .. } => Some(environment_id),
+            Destination::Device => None,
         }
     }
 
@@ -35,7 +38,7 @@ impl Destination {
             Destination::Cloud { provider, model, .. } => {
                 Some((super::speech::CloudProvider::parse(provider)?, model.as_deref()))
             }
-            Destination::Environment { .. } => None,
+            Destination::Environment { .. } | Destination::Device => None,
         }
     }
 }
@@ -158,6 +161,9 @@ mod tests {
         let first = grants.audio.grant().unwrap().id.clone();
         grants.choose(grants.audio.grant().map(|g| g.destination.clone()));
         assert_ne!(grants.audio.grant().unwrap().id, first);
+        grants.choose(Some(Destination::Device));
+        assert_eq!(grants.to_value()["audio"]["destination"], json!({"kind": "device"}));
+        assert_eq!(Grants::parse(&grants.to_value()), grants);
         grants.choose(None);
         assert_eq!(Grants::parse(&grants.to_value()).audio, Choice::Off);
         assert_eq!(Grants::parse(&json!({"audio": {"bogus": 1}})).audio, Choice::Unset);

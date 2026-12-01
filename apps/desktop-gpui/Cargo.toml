@@ -140,13 +140,16 @@ wry = { version = "0.58", default-features = false, features = ["devtools"] }
 [target.'cfg(target_os = "windows")'.dependencies]
 # The Browser surface's page captures through WebView2's CapturePreview (wry's versions).
 webview2-com = "0.39"
-# The unread badge's taskbar overlay icon, page captures and the host locale; the version and
-# features GPUI's Windows backend and webview2-com build.
+# The unread badge's taskbar overlay icon, page captures, the host locale, and Media Foundation
+# for video (`src/media/mf.rs`); the version GPUI's Windows backend and webview2-com build.
 windows = { version = "0.62", features = [
   "Win32_Foundation",
   "Win32_Globalization",
   "Win32_Graphics_Gdi",
+  "Win32_Media_MediaFoundation",
   "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_Variant",
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }
@@ -163,12 +166,78 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
 # The host locale and its 12/24-hour switch, as Electron's `app.getSystemLocale()` reads them.
 objc2-foundation = { version = "0.3", default-features = false, features = [
   "std",
+  "NSArray",
+  "NSDictionary",
+  "NSError",
+  "NSOperation",
+  "NSSet",
   "NSString",
   "NSLocale",
+  "NSURL",
   "NSUserDefaults",
+  "NSValue",
 ] }
 # The Browser surface's page captures: WKWebView's snapshot completion handler (wry's version).
 block2 = "0.6"
+# Video in place, the Device panel's H.264 and browser recordings (`src/media/apple.rs`):
+# AVFoundation, CoreMedia, CoreVideo and VideoToolbox, the frameworks GPUI's `surface` paints from.
+objc2-av-foundation = { version = "0.3", default-features = false, features = [
+  "std",
+  "block2",
+  "dispatch2",
+  "objc2-core-media",
+  "objc2-core-video",
+  "AVAsset",
+  "AVAssetWriter",
+  "AVAssetWriterInput",
+  "AVAsynchronousKeyValueLoading",
+  "AVMediaFormat",
+  "AVPlayer",
+  "AVPlayerItem",
+  "AVPlayerItemOutput",
+  "AVVideoSettings",
+] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = [
+  "std",
+  "CFBase",
+  "CFDictionary",
+  "CFString",
+] }
+objc2-core-media = { version = "0.3", default-features = false, features = [
+  "std",
+  "objc2-core-video",
+  "CMBase",
+  "CMBlockBuffer",
+  "CMFormatDescription",
+  "CMSampleBuffer",
+  "CMTime",
+] }
+objc2-core-video = { version = "0.3", default-features = false, features = [
+  "std",
+  "CVBase",
+  "CVBuffer",
+  "CVImageBuffer",
+  "CVPixelBuffer",
+  "CVPixelBufferPool",
+  "CVReturn",
+] }
+objc2-video-toolbox = { version = "0.3", default-features = false, features = [
+  "std",
+  "objc2-core-media",
+  "objc2-core-video",
+  "VTDecompressionSession",
+  "VTErrors",
+] }
+# "On this Mac" dictation (`src/voice/apple_speech.rs`): SFSpeechRecognizer, on device only.
+objc2-speech = { version = "0.3", default-features = false, features = [
+  "std",
+  "block2",
+  "SFSpeechRecognitionRequest",
+  "SFSpeechRecognitionResult",
+  "SFSpeechRecognitionTask",
+  "SFSpeechRecognizer",
+  "SFTranscription",
+] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The unread badge's launcher entry signal on the session bus; the version GPUI's portals build.

@@ -12,7 +12,7 @@ use crate::ui::media::{self, Item, MediaKind, Preview, Source, store};
 use crate::ui::thread_menu;
 use crate::ui::widgets::{Typography, lucide};
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::h_flex;
 use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -257,7 +257,7 @@ pub(super) fn render(
     };
     match kind {
         MediaKind::Audio => audio(&alt, &media.src, &source, place, window, cx),
-        MediaKind::Video => video(media, &source, pal, cx),
+        MediaKind::Video => video(media, doc, &source, window, cx),
         MediaKind::Image => image(media, doc, place, source, pal, window, cx),
     }
 }
@@ -354,46 +354,22 @@ fn image(
     }
 }
 
-/// `ChatMarkdownVideo`. GPUI has no video element, so the frame offers the file outside the app.
-fn video(media: &Media, source: &Source, pal: &Pal, cx: &App) -> AnyElement {
-    let original = match source {
+/// `ChatMarkdownVideo`: the video plays in place, in a 16:9 box at most 30rem wide.
+fn video(media: &Media, doc: &Rc<Document>, source: &Source, window: &mut Window, cx: &mut App) -> AnyElement {
+    use crate::ui::media::video::{self, Layout, Options};
+    let mut options = Options::new(Layout::Inline);
+    options.original_url = match source {
         Source::Url(url) if media::web_url(url) => Some(url.clone()),
         _ => None,
     };
-    let item = Item {
-        name: media.alt.clone(),
-        kind: media::Kind::Video(Some(source.clone())),
-        vector: false,
-        snapshot: None,
-        original_url: original,
-    };
-    v_flex()
-        .id(("md-video", media.index))
+    options.border = Some(0.4);
+    let key = SharedString::from(format!("md-video-{:x}-{}", Rc::as_ptr(doc) as usize, media.index));
+    let player = video::player(key, source.clone(), media.alt.clone(), options, window, cx);
+    div()
         .flex_none()
         .w_full()
         .max_w(px(MEDIA_MAX))
-        .map(|mut d| {
-            d.style().aspect_ratio = Some(16. / 9.);
-            d
-        })
-        .rounded(px(8.))
-        .border_1()
-        .border_color(pal.border.opacity(0.4))
-        .bg(black())
-        .items_center()
-        .justify_center()
-        .gap_3()
-        .child(
-            div()
-                .size(px(32.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(white().opacity(0.15))
-                .child(svg().path("app-icons/PlayFilled.svg").size(px(16.)).text_color(white())),
-        )
-        .children(media::viewer::open_media_link(&item, cx))
+        .child(player)
         .into_any_element()
 }
 
