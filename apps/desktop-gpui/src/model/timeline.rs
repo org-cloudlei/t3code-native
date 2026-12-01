@@ -1047,50 +1047,8 @@ pub fn build_rows(detail: &ThreadDetail, expansion: &Expansion) -> Vec<Row> {
     rows
 }
 
-/// `formatDayAwareTimestamp` with the locale format: the time today, "yesterday at" the time,
-/// else the numeric date (with the year when it differs) before the time.
-pub fn day_aware_time(ms: i64, now_ms: i64) -> String {
-    use chrono::{Datelike, Local, TimeZone};
-    let (Some(at), Some(now)) = (
-        Local.timestamp_millis_opt(ms).single(),
-        Local.timestamp_millis_opt(now_ms).single(),
-    ) else {
-        return String::new();
-    };
-    let time = at.format("%-I:%M %p").to_string();
-    let days = (now.date_naive() - at.date_naive()).num_days();
-    if days <= 0 {
-        time
-    } else if days == 1 {
-        i18n::t_with("yesterday at {time}", &[("time", &time)])
-    } else if at.year() == now.year() {
-        format!("{} {time}", at.format("%-m/%-d"))
-    } else {
-        format!("{} {time}", at.format("%-m/%-d/%Y"))
-    }
-}
-
 pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
-}
-
-#[cfg(test)]
-mod day_aware_tests {
-    use super::day_aware_time;
-    use chrono::{Local, TimeZone};
-
-    fn ms(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> i64 {
-        Local.with_ymd_and_hms(y, mo, d, h, mi, 0).unwrap().timestamp_millis()
-    }
-
-    #[test]
-    fn labels_follow_the_web() {
-        let now = ms(2026, 11, 30, 10, 0);
-        assert_eq!(day_aware_time(ms(2026, 11, 30, 9, 5), now), "9:05 AM");
-        assert_eq!(day_aware_time(ms(2026, 11, 29, 16, 32), now), "yesterday at 4:32 PM");
-        assert_eq!(day_aware_time(ms(2026, 11, 2, 16, 32), now), "11/2 4:32 PM");
-        assert_eq!(day_aware_time(ms(2025, 12, 31, 8, 0), now), "12/31/2025 8:00 AM");
-    }
 }
 
 #[cfg(test)]

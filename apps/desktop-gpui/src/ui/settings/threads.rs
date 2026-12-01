@@ -2,6 +2,7 @@
 //! (`SnoozePresetsSettings.tsx`, `ThreadTitleInstructionsSettings.tsx`). Both keep drafts of
 //! their own, so they are views of their own.
 
+use crate::i18n::intl::TimestampFormat;
 use crate::i18n::{t, t_ctx, t_with};
 use crate::ui::settings::kit::jsx;
 use super::kit::{self, choice};
@@ -10,7 +11,7 @@ use crate::model::snooze::{self, Day, MAX_MINUTES, MAX_PRESETS, Setting};
 use crate::state::Stores;
 use crate::ui::widgets::Typography;
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::base::{HourCycle, TimeField, TimeFieldEvent, TimeFieldState};
+use gpui_kit::base::{TimeField, TimeFieldEvent, TimeFieldState};
 use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -164,7 +165,7 @@ impl SnoozeRow {
     fn adopt(&mut self, mut presets: Vec<Setting>, window: &mut Window, cx: &mut Context<Self>) {
         let now = chrono::Local::now();
         let wake = |p: &Setting| {
-            snooze::resolve(*p, now)
+            snooze::resolve(*p, now, TimestampFormat::Locale)
                 .map(|r| r.until)
                 .unwrap_or_else(|| "~".into())
         };
@@ -190,7 +191,7 @@ impl SnoozeRow {
             state
         });
         let time_state = cx.new(|cx| {
-            let mut state = TimeFieldState::new(window, cx).hour_cycle(HourCycle::H12);
+            let mut state = TimeFieldState::new(window, cx).hour_cycle(crate::ui::widgets::time_input_cycle());
             state.set_time(clock(time), window, cx);
             state
         });
@@ -358,7 +359,7 @@ impl SnoozeRow {
         let mut defaults = snooze::default_settings();
         let now = chrono::Local::now();
         defaults.sort_by_key(|p| {
-            snooze::resolve(*p, now)
+            snooze::resolve(*p, now, TimestampFormat::Locale)
                 .map(|r| r.until)
                 .unwrap_or_else(|| "~".into())
         });
@@ -382,18 +383,19 @@ impl Render for SnoozeRow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let now = chrono::Local::now();
+        let format = TimestampFormat::of(&self.stores.prefs.read(cx).prefs);
         let mut seen_ids = Vec::new();
         let mut seen_wakes = Vec::new();
         let when_choices: Vec<kit::Choice> =
             std::iter::once(choice("after", t_ctx("In", "snooze for a duration, as in: In 2 hours")))
-                .chain(Day::ALL.iter().map(|day| choice(day.id(), t(day.label()))))
+                .chain(Day::ALL.iter().map(|day| choice(day.id(), day.label())))
                 .collect();
         let rows: Vec<AnyElement> = self
             .presets
             .iter()
             .enumerate()
             .map(|(index, preset)| {
-                let preview: AnyElement = match snooze::resolve(*preset, now) {
+                let preview: AnyElement = match snooze::resolve(*preset, now, format) {
                     None => div().truncate().child(t("Passed for today")).into_any_element(),
                     Some(resolved) if seen_ids.contains(&preset.id()) => {
                         let _ = resolved;
@@ -534,7 +536,7 @@ impl Render for SnoozeRow {
                     .into_any_element()
             })
             .collect();
-        let menu = snooze::presets_from(&self.presets, now);
+        let menu = snooze::presets_from(&self.presets, now, format);
         let labels: Vec<&str> = menu
             .iter()
             .filter(|p| p.until != snooze::INDEFINITE)

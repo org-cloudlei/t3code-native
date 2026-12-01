@@ -17,6 +17,7 @@ pub mod worktree;
 
 use super::dialog::{self, Variant};
 use super::widgets::{Typography, lucide};
+use crate::i18n::intl;
 use crate::state::{Route, Stores};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::InputState;
@@ -449,9 +450,23 @@ pub fn call(
     .detach();
 }
 
-/// `formatShortTimestamp`'s time of day, `9:05 AM`.
-pub fn short_time(ms: Option<i64>) -> String {
-    ms.and_then(chrono::DateTime::from_timestamp_millis)
-        .map(|t| t.with_timezone(&chrono::Local).format("%-I:%M %p").to_string())
-        .unwrap_or_default()
+fn timestamp_format(cx: &App) -> intl::TimestampFormat {
+    intl::TimestampFormat::of(&cx.global::<Stores>().prefs.read(cx).prefs)
+}
+
+/// `formatShortTimestamp` on the viewer's clock: `9:05 AM`.
+pub fn short_time(ms: Option<i64>, cx: &App) -> String {
+    let format = timestamp_format(cx);
+    ms.and_then(intl::local_ms).map(|at| intl::short_timestamp(at, format)).unwrap_or_default()
+}
+
+/// `TimelineRowTimestamp`: `formatDayAwareTimestamp`, with `formatChatTimestampTooltip` on hover.
+pub fn row_timestamp(id: impl Into<ElementId>, ms: Option<i64>, cx: &App) -> Stateful<Div> {
+    let row = div().id(id);
+    let Some(at) = ms.and_then(intl::local_ms) else {
+        return row;
+    };
+    let format = timestamp_format(cx);
+    row.child(intl::day_aware_timestamp(at, intl::now(), format))
+        .tooltip(move |window, cx| super::widgets::tip(intl::chat_timestamp_tooltip(at, format))(window, cx))
 }

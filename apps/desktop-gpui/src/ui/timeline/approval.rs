@@ -156,7 +156,7 @@ pub fn approval_text(id: &str, text: &str, cx: &App) -> AnyElement {
         column = column
             .child(note(t_with(
                 "{count, plural, one {… {hidden} character in the middle is not shown.} other {… {hidden} characters in the middle are not shown.}} The text ends with:",
-                &[("count", &hidden.to_string()), ("hidden", &crate::i18n::number(hidden))],
+                &[("count", &hidden.to_string()), ("hidden", &crate::i18n::number_in(hidden, "en-US"))],
             )))
             .child(text_box(format!("approval-tail-{id}").into(), &tail, cx))
             .when(clipped, |c| c.child(note(t_jsx("Scroll each part to read all of it."))));

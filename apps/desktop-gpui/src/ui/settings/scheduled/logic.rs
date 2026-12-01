@@ -2,6 +2,7 @@
 //! (`scheduled-task-webhook`, `scheduled-task-time-zone`, `scheduled-task-worktree`,
 //! `webhook-address`): the editor's draft, how it becomes a schedule, and the labels rows show.
 
+use crate::i18n::intl::{self, TimestampFormat, sunday_based};
 use crate::i18n::{t, t_ctx, t_with};
 use crate::model::str_field;
 use jiff::Timestamp;
@@ -838,43 +839,15 @@ pub fn default_project_id<'a>(
         .to_owned()
 }
 
-const WEEKDAY_NAMES: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-
-/// `formatTimeOfDay` for `H:MM` or `HH:MM`.
-pub fn format_time_of_day(time: &str, hour12: bool) -> String {
-    let Some((hour, minute)) = time.split_once(':') else {
-        return time.to_owned();
-    };
-    let (Ok(hour), Ok(minute)) = (hour.parse::<u32>(), minute.parse::<u32>()) else {
-        return time.to_owned();
-    };
-    if hour > 23 || minute > 59 || minute_digits(time) != 2 {
-        return time.to_owned();
-    }
-    if hour12 {
-        let period = if hour < 12 { "AM" } else { "PM" };
-        let hour = match hour % 12 {
-            0 => 12,
-            h => h,
-        };
-        format!("{hour}:{minute:02} {period}")
-    } else {
-        format!("{hour:02}:{minute:02}")
-    }
-}
-
-fn minute_digits(time: &str) -> usize {
-    time.split_once(':').map(|(_, m)| m.len()).unwrap_or(0)
-}
-
-/// `formatDateTimeTimestamp` (medium date, short time) in `tz`.
-pub fn format_date_time(iso: &str, hour12: bool, tz: &TimeZone) -> String {
+/// `formatDateTimeTimestamp` (medium date, short time) on `tz`'s wall clock.
+pub fn format_date_time(iso: &str, format: TimestampFormat, tz: &TimeZone) -> String {
     let Ok(at) = iso.parse::<Timestamp>() else {
         return String::new();
     };
     let local = tz.to_datetime(at);
-    let time = format_time_of_day(&format!("{}:{:02}", local.hour(), local.minute()), hour12);
-    format!("{}, {time}", local.strftime("%b %-d, %Y"))
+    let wall = chrono::NaiveDate::from_ymd_opt(local.year().into(), local.month() as u32, local.day() as u32)
+        .and_then(|date| date.and_hms_opt(local.hour() as u32, local.minute() as u32, local.second() as u32));
+    wall.map(|wall| intl::date_time_timestamp(wall, format)).unwrap_or_default()
 }
 
 /// US zones whose abbreviations en-US names (`timeZoneName: "short"`).
@@ -931,7 +904,7 @@ pub fn time_zone_label(time_zone: Option<&str>, run_at: Option<&str>) -> Option<
 /// `scheduleLabel`.
 pub fn schedule_label(
     schedule: &Value,
-    hour12: bool,
+    format: TimestampFormat,
     time_zone: Option<&str>,
     run_at: Option<&str>,
     tz: &TimeZone,
@@ -940,7 +913,7 @@ pub fn schedule_label(
         Some("webhook") => t("On webhook"),
         Some("once") => t_with(
             "Once, {time}",
-            &[("time", &format_date_time(str_field(schedule, "runAt").unwrap_or_default(), hour12, tz))],
+            &[("time", &format_date_time(str_field(schedule, "runAt").unwrap_or_default(), format, tz))],
         ),
         Some("interval") => {
             let ms = schedule.get("everyMs").and_then(Value::as_f64).unwrap_or(0.);
@@ -957,14 +930,15 @@ pub fn schedule_label(
                 .and_then(Value::as_array)
                 .map(|d| d.iter().filter_map(Value::as_u64).filter(|d| *d <= 6).collect())
                 .unwrap_or_default();
-            let time = format_time_of_day(str_field(schedule, "timeOfDay").unwrap_or_default(), hour12);
+            let time = intl::time_of_day(str_field(schedule, "timeOfDay").unwrap_or_default(), format);
             let zone = time_zone_label(time_zone, run_at);
             let (source, args): (&str, Vec<(&str, String)>) = if days.is_empty() || days.len() == 7 {
                 ("Daily at {time}", vec![])
             } else if days.len() == 5 && days.iter().all(|d| (1..=5).contains(d)) {
                 ("Weekdays at {time}", vec![])
             } else {
-                let names: Vec<&str> = days.iter().map(|d| WEEKDAY_NAMES[*d as usize]).collect();
+                let ui = crate::i18n::locale();
+                let names: Vec<&str> = days.iter().map(|d| intl::weekday(sunday_based(*d), false, ui)).collect();
                 ("{days} at {time}", vec![("days", names.join(", "))])
             };
             let mut args: Vec<(&str, &str)> = args.iter().map(|(k, v)| (*k, v.as_str())).collect();
@@ -1091,6 +1065,8 @@ pub fn clamp_runtime_mode(mode: &str, ceiling: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    const H12: TimestampFormat = TimestampFormat::Twelve;
+    const H24: TimestampFormat = TimestampFormat::TwentyFour;
 
     fn la() -> TimeZone {
         TimeZone::get("America/Los_Angeles").unwrap()
@@ -1408,7 +1384,7 @@ mod tests {
     #[test]
     fn appends_the_server_zone_only_to_fixed_time_schedule_labels() {
         let utc = TimeZone::UTC;
-        let label = |schedule: Value, zone: Option<&str>| schedule_label(&schedule, false, zone, None, &utc);
+        let label = |schedule: Value, zone: Option<&str>| schedule_label(&schedule, H24, zone, None, &utc);
         assert_eq!(
             label(json!({"type": "fixed_time", "timeOfDay": "16:31"}), Some("Etc/UTC")),
             "Daily at 16:31 UTC"
@@ -1420,7 +1396,7 @@ mod tests {
         assert_eq!(
             schedule_label(
                 &json!({"type": "fixed_time", "timeOfDay": "09:00"}),
-                true,
+                H12,
                 Some("America/Los_Angeles"),
                 Some("2026-12-01T17:00:00Z"),
                 &utc
@@ -1439,7 +1415,7 @@ mod tests {
         let label = |weekdays: Value| {
             schedule_label(
                 &json!({"type": "fixed_time", "timeOfDay": "09:00", "weekdays": weekdays}),
-                false,
+                H24,
                 None,
                 None,
                 &TimeZone::UTC,
@@ -1455,13 +1431,21 @@ mod tests {
     fn shows_schedule_times_in_the_time_format_setting() {
         let daily = json!({"type": "fixed_time", "timeOfDay": "17:30"});
         let utc = TimeZone::UTC;
-        assert_eq!(schedule_label(&daily, false, None, None, &utc), "Daily at 17:30");
-        assert_eq!(schedule_label(&daily, true, None, None, &utc), "Daily at 5:30 PM");
-        let midnight = schedule_label(&json!({"type": "fixed_time", "timeOfDay": "0:05"}), false, None, None, &utc);
+        assert_eq!(schedule_label(&daily, H24, None, None, &utc), "Daily at 17:30");
+        assert_eq!(schedule_label(&daily, H12, None, None, &utc), "Daily at 5:30 PM");
+        assert_eq!(schedule_label(&daily, TimestampFormat::Locale, None, None, &utc), "Daily at 5:30 PM");
+        let midnight = schedule_label(&json!({"type": "fixed_time", "timeOfDay": "0:05"}), H24, None, None, &utc);
         assert_eq!(midnight, "Daily at 00:05");
         let once = json!({"type": "once", "runAt": "2026-11-21T01:30:00.000Z"});
-        assert_eq!(schedule_label(&once, false, None, None, &la()), "Once, Nov 20, 2026, 17:30");
-        assert_eq!(schedule_label(&once, true, None, None, &la()), "Once, Nov 20, 2026, 5:30 PM");
+        assert_eq!(schedule_label(&once, H24, None, None, &la()), "Once, Nov 20, 2026, 17:30");
+        assert_eq!(schedule_label(&once, H12, None, None, &la()), "Once, Nov 20, 2026, 5:30 PM");
+        // A German host writes its own clock and date; the UI language names the weekdays.
+        intl::tests::host("de-DE");
+        assert_eq!(schedule_label(&once, TimestampFormat::Locale, None, None, &la()), "Once, 20.11.2026, 17:30");
+        crate::i18n::set_locale("de");
+        let some = json!({"type": "fixed_time", "timeOfDay": "9:30", "weekdays": [0, 6]});
+        assert!(schedule_label(&some, TimestampFormat::Locale, None, None, &utc).contains("So, Sa"));
+        crate::i18n::set_locale("en");
     }
 
     #[test]

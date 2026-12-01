@@ -4,6 +4,7 @@
 
 use super::ComposerView;
 use super::notices::{Group, Notice, Variant, ghost_xs, glyph};
+use crate::i18n::intl::{self, TimestampFormat};
 use crate::i18n::{t, t_with};
 use crate::model::timestamp_ms;
 use crate::environment::Phase;
@@ -31,26 +32,11 @@ fn now_ms() -> i64 {
     crate::model::timeline::now_ms()
 }
 
-/// `formatUpcomingTimestamp` with the locale format: the time today, "tomorrow at" the time,
-/// else the numeric date before the time; a past moment reads as `formatDayAwareTimestamp`.
-pub(super) fn upcoming_time(ms: i64, now_ms: i64) -> String {
-    use chrono::{Datelike, Local, TimeZone};
-    let (Some(at), Some(now)) = (
-        Local.timestamp_millis_opt(ms).single(),
-        Local.timestamp_millis_opt(now_ms).single(),
-    ) else {
-        return String::new();
-    };
-    let days = (at.date_naive() - now.date_naive()).num_days();
-    if days < 0 {
-        return crate::model::timeline::day_aware_time(ms, now_ms);
-    }
-    let time = at.format("%-I:%M %p").to_string();
-    match days {
-        0 => time,
-        1 => t_with("tomorrow at {time}", &[("time", &time)]),
-        _ if at.year() == now.year() => format!("{} {time}", at.format("%-m/%-d")),
-        _ => format!("{} {time}", at.format("%-m/%-d/%Y")),
+/// `formatUpcomingTimestamp` on the viewer's clock.
+pub(super) fn upcoming_time(ms: i64, now_ms: i64, format: TimestampFormat) -> String {
+    match (intl::local_ms(ms), intl::local_ms(now_ms)) {
+        (Some(at), Some(now)) => intl::upcoming_timestamp(at, now, format),
+        _ => String::new(),
     }
 }
 
@@ -73,6 +59,7 @@ pub(super) struct RecoveryInput<'a> {
     pub request_pending: bool,
     pub snoozed_until: Option<&'a str>,
     pub recovery: Option<&'a Value>,
+    pub format: TimestampFormat,
 }
 
 pub(super) fn recovery(input: &RecoveryInput, now: i64) -> Recovery {
@@ -105,7 +92,7 @@ pub(super) fn recovery(input: &RecoveryInput, now: i64) -> Recovery {
     let snoozed = flag("snooze") && snoozed_ms.is_some() && snoozed_ms == reset_ms && !reset_passed;
     let upcoming = resumes && !display_passed;
     let shown = if upcoming { display_ms } else { reset_ms };
-    let description = match shown.map(|ms| upcoming_time(ms, now)) {
+    let description = match shown.map(|ms| upcoming_time(ms, now, input.format)) {
         Some(time) if upcoming => t_with("Resumes {time}", &[("time", &time)]),
         Some(time) if reset_passed => t_with("Reset {time}", &[("time", &time)]),
         Some(time) => t_with("Resets {time}", &[("time", &time)]),
@@ -312,6 +299,7 @@ impl ComposerView {
                 request_pending,
                 snoozed_until: snoozed_until.as_deref(),
                 recovery: recovery_value.as_ref(),
+                format: TimestampFormat::of(&self.stores.prefs.read(cx).prefs),
             },
             now,
         );
@@ -465,6 +453,7 @@ mod tests {
             request_pending: false,
             snoozed_until: snoozed,
             recovery,
+            format: crate::i18n::intl::TimestampFormat::Locale,
         }
     }
 

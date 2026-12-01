@@ -1580,9 +1580,8 @@ impl DetailsView {
                 .and_then(|s| s.get("instanceId"))
                 .and_then(Value::as_str)
                 .or_else(|| thread.and_then(|t| t.provider_instance_id.as_deref()));
-            let hour12 = super::settings::client_value(prefs, "timestampFormat").as_str()
-                != Some("24-hour");
-            usage::limit_rows(instance, config, chrono::Utc::now().timestamp_millis(), hour12)
+            let format = crate::i18n::intl::TimestampFormat::of(prefs);
+            usage::limit_rows(instance, config, chrono::Utc::now().timestamp_millis(), format)
         } else {
             Vec::new()
         };

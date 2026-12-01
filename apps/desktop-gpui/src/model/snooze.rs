@@ -6,6 +6,7 @@ use chrono::{
     DateTime, Datelike, Duration, Local, NaiveDate, NaiveTime, TimeZone, Timelike, Utc, Weekday,
 };
 
+use crate::i18n::intl::{self, TimestampFormat};
 use crate::i18n::{number, t, t_ctx, t_with};
 
 pub const INDEFINITE: &str = "9999-12-31T23:59:59.000Z";
@@ -77,18 +78,17 @@ impl Day {
         Day::ALL.into_iter().find(|day| day.id() == id)
     }
 
-    /// The "When" select's label, an English catalog source.
-    pub fn label(self) -> &'static str {
+    /// The "When" select's label (`whenLabel`): a weekday's long name in the UI language,
+    /// capitalized.
+    pub fn label(self) -> String {
         match self {
-            Day::Today => "Today",
-            Day::Tomorrow => "Tomorrow",
-            Day::Weekday(Weekday::Mon) => "Monday",
-            Day::Weekday(Weekday::Tue) => "Tuesday",
-            Day::Weekday(Weekday::Wed) => "Wednesday",
-            Day::Weekday(Weekday::Thu) => "Thursday",
-            Day::Weekday(Weekday::Fri) => "Friday",
-            Day::Weekday(Weekday::Sat) => "Saturday",
-            Day::Weekday(Weekday::Sun) => "Sunday",
+            Day::Today => t("Today"),
+            Day::Tomorrow => t("Tomorrow"),
+            Day::Weekday(weekday) => {
+                let name = intl::weekday(weekday, true, crate::i18n::locale());
+                let mut chars = name.chars();
+                chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
+            }
         }
     }
 }
@@ -248,7 +248,7 @@ fn label_for(setting: Setting, ahead: i64) -> String {
 
 /// `resolveSnoozePreset`: the wake time and its labels, or `None` for a time already passed
 /// today.
-pub fn resolve(setting: Setting, now: DateTime<Local>) -> Option<Preset> {
+pub fn resolve(setting: Setting, now: DateTime<Local>, format: TimestampFormat) -> Option<Preset> {
     let (wake, ahead, after_minutes) = match setting {
         Setting::After { minutes } => (now + Duration::minutes(minutes), 0, Some(minutes)),
         Setting::At { day, time } => {
@@ -267,11 +267,13 @@ pub fn resolve(setting: Setting, now: DateTime<Local>) -> Option<Preset> {
         Setting::At { day, .. } => !(ahead > 1 && day == Day::Weekday(Weekday::Mon)),
         Setting::After { .. } => false,
     };
-    let time = time_of_day(wake);
+    // `formatShortTimestamp(…, formattingLocale)` and `toLocaleDateString(formattingLocale, …)`.
+    let time = intl::short_timestamp_in(wake.naive_local(), format, crate::i18n::formatting_override());
     let detail = if names_day || wake.date_naive() == now.date_naive() {
         time
     } else {
-        format!("{} {time}", short_weekday(wake.weekday()))
+        let weekday = intl::weekday(wake.weekday(), false, crate::i18n::formatting_locale());
+        format!("{weekday} {time}")
     };
     Some(Preset {
         label,
@@ -281,38 +283,8 @@ pub fn resolve(setting: Setting, now: DateTime<Local>) -> Option<Preset> {
     })
 }
 
-/// `formatShortTimestamp(…, "locale")`: `Intl.DateTimeFormat(locale, { hour: "numeric",
-/// minute: "2-digit" })`, which only English and Korean write on a 12-hour clock.
-fn time_of_day(wake: DateTime<Local>) -> String {
-    let (hour, minute) = (wake.hour(), wake.minute());
-    let twelve = (hour + 11) % 12 + 1;
-    match crate::i18n::locale() {
-        "en" => format!("{twelve}:{minute:02} {}", if hour < 12 { "AM" } else { "PM" }),
-        "ko" => format!("{} {twelve}:{minute:02}", if hour < 12 { "오전" } else { "오후" }),
-        _ => format!("{hour}:{minute:02}"),
-    }
-}
-
-/// `toLocaleDateString(locale, { weekday: "short" })`.
-fn short_weekday(day: Weekday) -> &'static str {
-    let names: [&'static str; 7] = match crate::i18n::locale() {
-        "de" => ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"],
-        "es" => ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"],
-        "fr" => ["lun.", "mar.", "mer.", "jeu.", "ven.", "sam.", "dim."],
-        "ja" => ["月", "火", "水", "木", "金", "土", "日"],
-        "ko" => ["월", "화", "수", "목", "금", "토", "일"],
-        "pl" => ["pon.", "wt.", "śr.", "czw.", "pt.", "sob.", "niedz."],
-        "pt-BR" => ["seg.", "ter.", "qua.", "qui.", "sex.", "sáb.", "dom."],
-        "ru" => ["пн", "вт", "ср", "чт", "пт", "сб", "вс"],
-        "sv" => ["mån", "tis", "ons", "tors", "fre", "lör", "sön"],
-        "zh" => ["周一", "周二", "周三", "周四", "周五", "周六", "周日"],
-        _ => ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
-    };
-    names[day.num_days_from_monday() as usize]
-}
-
 /// `resolveSnoozePresets`: soonest first, one row per wake minute, then "Indefinitely".
-pub fn presets_from(settings: &[Setting], now: DateTime<Local>) -> Vec<Preset> {
+pub fn presets_from(settings: &[Setting], now: DateTime<Local>, format: TimestampFormat) -> Vec<Preset> {
     let minute = |preset: &Preset| {
         DateTime::parse_from_rfc3339(&preset.until)
             .map(|at| at.timestamp() / 60)
@@ -320,7 +292,7 @@ pub fn presets_from(settings: &[Setting], now: DateTime<Local>) -> Vec<Preset> {
     };
     let mut presets: Vec<Preset> = settings
         .iter()
-        .filter_map(|setting| resolve(*setting, now))
+        .filter_map(|setting| resolve(*setting, now, format))
         .collect();
     presets.sort_by_key(minute);
     let mut seen = std::collections::HashSet::new();
@@ -336,8 +308,8 @@ pub fn presets_from(settings: &[Setting], now: DateTime<Local>) -> Vec<Preset> {
 }
 
 /// The menu for the server's `snoozePresets` setting.
-pub fn presets_for(settings: &serde_json::Value, now: DateTime<Local>) -> Vec<Preset> {
-    presets_from(&settings_from(settings.get("snoozePresets")), now)
+pub fn presets_for(settings: &serde_json::Value, now: DateTime<Local>, format: TimestampFormat) -> Vec<Preset> {
+    presets_from(&settings_from(settings.get("snoozePresets")), now, format)
 }
 
 fn iso(wake: DateTime<Local>) -> String {
@@ -351,7 +323,7 @@ fn iso_utc(wake: DateTime<Utc>) -> String {
 /// The default menu.
 #[cfg(test)]
 pub fn presets(now: DateTime<Local>) -> Vec<Preset> {
-    presets_from(&default_settings(), now)
+    presets_from(&default_settings(), now, TimestampFormat::Locale)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -405,10 +377,11 @@ pub fn resolve_custom(input: &CustomSnooze, now: DateTime<Local>) -> Option<Stri
     (wake > now).then(|| iso(wake))
 }
 
-/// The weeks DayPicker shows for a month, Sunday first, with the outside days that fill them.
-pub fn calendar_weeks(month: NaiveDate) -> Vec<[NaiveDate; 7]> {
+/// The weeks DayPicker shows for a month, from `week_start`, with the outside days that fill them.
+pub fn calendar_weeks(month: NaiveDate, week_start: Weekday) -> Vec<[NaiveDate; 7]> {
     let first = month.with_day(1).unwrap_or(month);
-    let mut day = first - Duration::days(first.weekday().num_days_from_sunday() as i64);
+    let lead = (first.weekday().num_days_from_sunday() + 7 - week_start.num_days_from_sunday()) % 7;
+    let mut day = first - Duration::days(lead as i64);
     let mut weeks = Vec::new();
     while weeks.is_empty() || day.month() == first.month() {
         let week: [NaiveDate; 7] = std::array::from_fn(|i| day + Duration::days(i as i64));
@@ -452,7 +425,7 @@ mod tests {
             {"kind": "at", "day": "today", "time": "09:00"},
         ])));
         assert_eq!(settings.len(), 5);
-        let shown: Vec<(String, String)> = presets_from(&settings, now)
+        let shown: Vec<(String, String)> = presets_from(&settings, now, TimestampFormat::Locale)
             .into_iter()
             .map(|p| (p.label, p.detail))
             .collect();
@@ -466,6 +439,20 @@ mod tests {
                 ("Indefinitely".into(), String::new()),
             ]
         );
+        // The wake time keeps the host's clock; weekday and words follow a language picked by hand.
+        let details = |format| -> Vec<String> {
+            presets_from(&settings[..2], now, format).into_iter().map(|p| p.detail).collect()
+        };
+        crate::i18n::intl::tests::host("de-DE");
+        assert_eq!(details(TimestampFormat::Locale), ["11:30", "Fri 10:00", ""]);
+        let mut prefs = crate::prefs::Prefs::default();
+        prefs.client.insert("language".into(), serde_json::json!("de"));
+        crate::i18n::apply(&prefs);
+        assert_eq!(details(TimestampFormat::Twelve), ["11:30 AM", "Fr 10:00 AM", ""]);
+        crate::i18n::intl::tests::host("en-US");
+        assert_eq!(details(TimestampFormat::Locale), ["11:30 AM", "Fr 10:00 AM", ""]);
+        prefs.client.insert("language".into(), serde_json::json!("en"));
+        crate::i18n::apply(&prefs);
         // A malformed list falls back to the defaults.
         let bad = serde_json::json!([{"kind": "after", "minutes": 0}]);
         assert_eq!(settings_from(Some(&bad)), default_settings());
@@ -532,11 +519,15 @@ mod tests {
     #[test]
     fn calendar_fills_whole_weeks() {
         let november = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
-        let weeks = calendar_weeks(november);
+        let weeks = calendar_weeks(november, Weekday::Sun);
         assert_eq!(weeks.len(), 5);
         assert_eq!(weeks[0][0], NaiveDate::from_ymd_opt(2026, 11, 1).unwrap());
         assert_eq!(weeks[4][6], NaiveDate::from_ymd_opt(2026, 12, 5).unwrap());
         let august = NaiveDate::from_ymd_opt(2026, 8, 1).unwrap();
-        assert_eq!(calendar_weeks(august).len(), 6);
+        assert_eq!(calendar_weeks(august, Weekday::Sun).len(), 6);
+        let monday_first = calendar_weeks(november, Weekday::Mon);
+        assert_eq!(monday_first.len(), 6);
+        assert_eq!(monday_first[0][0], NaiveDate::from_ymd_opt(2026, 10, 26).unwrap());
+        assert_eq!(monday_first[5][6], NaiveDate::from_ymd_opt(2026, 12, 6).unwrap());
     }
 }

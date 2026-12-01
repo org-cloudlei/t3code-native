@@ -1,9 +1,8 @@
 //! `TimelineWorkEntryRow.tsx`'s own rows: a failed provider turn (the usage limit as a warning,
 //! other failures with their message), and what trails a created thread or an MCP notice.
 
-use super::{Ctx, Size, Tone, button, inline_button, short_time, work_log_row};
+use super::{Ctx, Size, Tone, button, inline_button, work_log_row};
 use crate::model::thread::TurnItem;
-use crate::model::timeline::now_ms;
 use crate::theme;
 use crate::ui::dialog::Variant;
 use crate::ui::widgets::{Typography, lucide};
@@ -30,26 +29,12 @@ fn zone_name() -> String {
         .unwrap_or_else(|| chrono::Local::now().format("%Z").to_string())
 }
 
-/// `formatUpcomingTimestamp`: the time today, "tomorrow at", else the date before the time.
-fn upcoming(ms: i64, now: i64) -> String {
-    use chrono::{Datelike, Local, TimeZone};
-    let (Some(at), Some(today)) = (
-        Local.timestamp_millis_opt(ms).single(),
-        Local.timestamp_millis_opt(now).single(),
-    ) else {
-        return String::new();
-    };
-    let days = (at.date_naive() - today.date_naive()).num_days();
-    if days < 0 {
-        return crate::model::timeline::day_aware_time(ms, now);
-    }
-    let time = at.format("%-I:%M %p").to_string();
-    match days {
-        0 => time,
-        1 => crate::i18n::t_with("tomorrow at {time}", &[("time", &time)]),
-        _ if at.year() == today.year() => format!("{} {time}", at.format("%-m/%-d")),
-        _ => format!("{} {time}", at.format("%-m/%-d/%Y")),
-    }
+/// `formatUpcomingTimestamp` in the system zone.
+fn upcoming(ms: i64, cx: &App) -> String {
+    let format = super::timestamp_format(cx);
+    crate::i18n::intl::local_ms(ms)
+        .map(|at| crate::i18n::intl::upcoming_timestamp(at, crate::i18n::intl::now(), format))
+        .unwrap_or_default()
 }
 
 /// A failed `error` item: `Usage limit reached` in the warning color, else the failure in the
@@ -64,7 +49,7 @@ pub fn provider_error(item: &TurnItem, label: &str, cx: &App) -> AnyElement {
         match crate::model::timestamp_ms(failure.get("resetAt").and_then(Value::as_str)) {
             Some(reset) => crate::i18n::t_with(
                 "Usage limit reached. Retry after {resetTime}.",
-                &[("resetTime", &format!("{} ({})", upcoming(reset, now_ms()), zone_name()))],
+                &[("resetTime", &format!("{} ({})", upcoming(reset, cx), zone_name()))],
             ),
             None => crate::i18n::t("Usage limit reached."),
         }
@@ -84,11 +69,10 @@ pub fn provider_error(item: &TurnItem, label: &str, cx: &App) -> AnyElement {
             .text_color(color)
             .child(label),
         Some(
-            div()
+            super::row_timestamp(SharedString::from(format!("work-time-{}", item.id)), item.started_ms(), cx)
                 .flex_none()
                 .tw_xs()
                 .text_color(theme.muted_foreground)
-                .child(short_time(item.started_ms()))
                 .into_any_element(),
         ),
         true,

@@ -206,30 +206,6 @@ pub fn reaction_name(content: &str) -> String {
     crate::i18n::t_ctx(name, "reaction emoji name")
 }
 
-/// `formatConjunctionList`: `Intl.ListFormat(locale, { type: "conjunction" })` in the active
-/// language.
-pub fn conjunction(parts: &[String]) -> String {
-    let (pair, last, separator) = match crate::i18n::locale() {
-        "de" => (" und ", " und ", ", "),
-        "es" => (" y ", " y ", ", "),
-        "fr" => (" et ", " et ", ", "),
-        "ja" => ("、", "、", "、"),
-        "ko" => (" 및 ", " 및 ", ", "),
-        "pl" => (" i ", " i ", ", "),
-        "pt-BR" => (" e ", " e ", ", "),
-        "ru" => (" и ", " и ", ", "),
-        "sv" => (" och ", " och ", ", "),
-        "zh" => ("和", "和", "、"),
-        _ => (" and ", ", and ", ", "),
-    };
-    match parts {
-        [] => String::new(),
-        [one] => one.clone(),
-        [a, b] => format!("{a}{pair}{b}"),
-        [rest @ .., end] => format!("{}{last}{end}", rest.join(separator)),
-    }
-}
-
 /// `pullRequestReactionTooltip`: hosts leave the viewer out of `actors`, so "You" leads when the
 /// count has room for them.
 pub fn reaction_tooltip(reaction: &Reaction) -> String {
@@ -250,7 +226,7 @@ pub fn reaction_tooltip(reaction: &Reaction) -> String {
             crate::i18n::t_with("{count, plural, one {{count} other} other {{count} others}}", &[("count", &others)])
         });
     }
-    let names = conjunction(&parts);
+    let names = crate::i18n::intl::conjunction(&parts, crate::i18n::locale());
     let names = [("names", names.as_str())];
     let t_with = crate::i18n::t_with;
     match reaction.content.as_str() {
@@ -818,7 +794,7 @@ pub fn freshness_summary(base: &str, behind: Option<u64>) -> String {
             "{count, plural, one {This branch is out-of-date with {baseBranch} by {formatted} commit.} other {This branch is out-of-date with {baseBranch} by {formatted} commits.}}",
             &[
                 ("count", &n.to_string()),
-                ("formatted", &super::usage::format_count_local(n as f64)),
+                ("formatted", &crate::i18n::number_in(n, crate::i18n::formatting_locale())),
                 ("baseBranch", base),
             ],
         ),

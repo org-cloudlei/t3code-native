@@ -52,6 +52,16 @@ pub fn sync_placeholder(
 }
 
 /// A tooltip for any stateful element.
+/// The clock of a native `<input type="time">`, which Chromium writes in the document language's
+/// own hour cycle whatever the host locale or `timestampFormat` say.
+pub fn time_input_cycle() -> gpui_kit::base::HourCycle {
+    if crate::i18n::intl::twelve_hour_clock(crate::i18n::locale()) {
+        gpui_kit::base::HourCycle::H12
+    } else {
+        gpui_kit::base::HourCycle::H23
+    }
+}
+
 pub fn tip(label: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let label: SharedString = label.into();
     move |window, cx| gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(window, cx)

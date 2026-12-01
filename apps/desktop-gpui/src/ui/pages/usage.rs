@@ -1073,6 +1073,12 @@ impl UsageView {
     }
 
     /// `UsageProviderChart`, simplified: one stacked bar per day (or hour) by provider.
+    /// `resolveHour12(timestampFormat)`.
+    fn hour12(&self, cx: &App) -> bool {
+        let prefs = &self.stores.prefs.read(cx).prefs;
+        crate::i18n::intl::hour12(crate::i18n::intl::TimestampFormat::of(prefs))
+    }
+
     fn render_chart(
         &self,
         merged: &Merged,
@@ -1082,6 +1088,7 @@ impl UsageView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
+        let hour12 = self.hour12(cx);
         let keys: Vec<String> = if hourly {
             model::enumerate_hours(
                 self.window.get("sinceTime").and_then(Value::as_str).unwrap_or_default(),
@@ -1142,7 +1149,7 @@ impl UsageView {
                 }
             }
             let label = if hourly {
-                model::format_hour_short(key, true)
+                model::format_hour_short(key, hour12)
             } else {
                 model::format_day_short(key)
             };
@@ -1151,8 +1158,8 @@ impl UsageView {
                 .id(SharedString::from(format!("bar-{key}")))
                 .tooltip(tip(format!("{label} · {}", format(total))))
         });
-        let first = keys.first().map(|k| if hourly { model::format_hour_short(k, true) } else { model::format_day_short(k) });
-        let last = keys.last().map(|k| if hourly { model::format_hour_short(k, true) } else { model::format_day_short(k) });
+        let first = keys.first().map(|k| if hourly { model::format_hour_short(k, hour12) } else { model::format_day_short(k) });
+        let last = keys.last().map(|k| if hourly { model::format_hour_short(k, hour12) } else { model::format_day_short(k) });
         v_flex()
             .gap_1()
             .child(
@@ -1202,6 +1209,7 @@ impl UsageView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
+        let hour12 = self.hour12(cx);
         let by_time = self.breakdown_by_time;
         let toggle = self.segmented(
             "usage-breakdown",
@@ -1339,7 +1347,7 @@ impl UsageView {
             let muted = theme.muted.opacity(0.5);
             for period in periods {
                 let label = if hourly {
-                    model::format_hour_short(&period.key, true)
+                    model::format_hour_short(&period.key, hour12)
                 } else {
                     model::format_day_short(&period.key)
                 };

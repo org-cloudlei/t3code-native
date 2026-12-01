@@ -14,18 +14,3 @@ pub fn relative_label(iso: &str, now: chrono::DateTime<chrono::Utc>) -> String {
         _ => t_with("{count}d ago", &[("count", &number(minutes / 1440))]),
     }
 }
-
-/// `Date.toLocaleDateString(locale)`: the numeric calendar date in the active locale.
-pub fn short_date(year: u32, month: u32, day: u32) -> String {
-    match crate::i18n::locale() {
-        "de" => format!("{day}.{month}.{year}"),
-        "es" => format!("{day}/{month}/{year}"),
-        "fr" | "pt-BR" => format!("{day:02}/{month:02}/{year}"),
-        "ru" => format!("{day:02}.{month:02}.{year}"),
-        "pl" => format!("{day}.{month:02}.{year}"),
-        "sv" => format!("{year}-{month:02}-{day:02}"),
-        "ja" | "zh" => format!("{year}/{month}/{day}"),
-        "ko" => format!("{year}. {month}. {day}."),
-        _ => format!("{month}/{day}/{year}"),
-    }
-}

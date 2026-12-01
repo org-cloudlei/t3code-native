@@ -5,6 +5,7 @@
 use super::logic::{
     self, Draft, FilterDraft, FilterOp, ScheduleMode, ThreadMode, WorkspaceMode,
 };
+use crate::i18n::intl;
 use crate::i18n::{t, t_ctx, t_with};
 use crate::ui::settings::kit::jsx;
 use crate::model::str_field;
@@ -18,7 +19,7 @@ use crate::ui::settings::kit;
 use crate::ui::widgets::{Typography, lucide, tip};
 use chrono::{Datelike, NaiveDate};
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::base::{HourCycle, TimeField, TimeFieldState, TimeSegment};
+use gpui_kit::base::{TimeField, TimeFieldState, TimeSegment};
 use gpui_kit::component::input::{self, Input, InputEvent, InputState, TextareaState};
 use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
@@ -98,15 +99,6 @@ fn time_of(text: &str) -> jiff::civil::Time {
     .unwrap_or(jiff::civil::Time::midnight())
 }
 
-fn hour_cycle(stores: &Stores, cx: &App) -> HourCycle {
-    let format = crate::ui::settings::client_value(&stores.prefs.read(cx).prefs, "timestampFormat");
-    if format.as_str() == Some("24-hour") {
-        HourCycle::H23
-    } else {
-        HourCycle::H12
-    }
-}
-
 impl TaskEditor {
     pub fn new(task: Option<Value>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let stores = Stores::get(cx);
@@ -138,7 +130,7 @@ impl TaskEditor {
         };
         let checkout = text(&draft.existing_worktree_path, "/path/to/checkout", window, cx);
         let interval = text(&draft.interval_minutes, "", window, cx);
-        let cycle = hour_cycle(&stores, cx);
+        let cycle = crate::ui::widgets::time_input_cycle();
         let time = {
             let clock = time_of(&draft.time_of_day);
             cx.new(|cx| {
@@ -1454,7 +1446,7 @@ impl TaskEditor {
                 .child(label)
         };
         let mut grid = v_flex().child(h_flex().children((0..7).map(|day| weekday(weekday_short(day)))));
-        for week in crate::model::snooze::calendar_weeks(month) {
+        for week in crate::model::snooze::calendar_weeks(month, chrono::Weekday::Sun) {
             let mut row = h_flex();
             for day in week {
                 let outside = day.month() != month.month();
@@ -1506,7 +1498,7 @@ impl TaskEditor {
                         .justify_center()
                         .tw_sm()
                         .font_weight(FontWeight::MEDIUM)
-                        .child(month.format("%B %Y").to_string())
+                        .child(intl::date(intl::DateStyle::MonthYear, month, crate::i18n::locale()))
                         .child(
                             h_flex()
                                 .absolute()

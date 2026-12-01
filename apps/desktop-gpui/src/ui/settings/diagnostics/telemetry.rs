@@ -116,7 +116,7 @@ fn sampling_status(interval_ms: f64) -> String {
     };
     t_with(
         "{count, plural, one {Sampling every {seconds} second} other {Sampling every {seconds} seconds}}",
-        &[("count", &shown), ("seconds", &crate::i18n::number(&shown))],
+        &[("count", &shown), ("seconds", &crate::i18n::number_in(&shown, "en-US"))],
     )
 }
 

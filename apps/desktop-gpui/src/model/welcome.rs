@@ -263,16 +263,6 @@ pub fn is_import_source(driver: &str) -> bool {
     IMPORT_SOURCES.contains(&driver)
 }
 
-/// `Intl.ListFormat(en, conjunction)`.
-pub fn conjunction(items: &[&str]) -> String {
-    match items {
-        [] => String::new(),
-        [one] => (*one).to_owned(),
-        [a, b] => format!("{a} and {b}"),
-        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
-    }
-}
-
 /// `useImportSourcesLabel`: the scan reads only agents that are on, so name only those.
 pub fn import_sources(providers: &[Provider]) -> (usize, String) {
     let names: Vec<&str> = IMPORT_SOURCES
@@ -280,7 +270,7 @@ pub fn import_sources(providers: &[Provider]) -> (usize, String) {
         .filter(|source| providers.iter().any(|p| p.enabled && p.driver == **source))
         .map(|source| import_source_name(source))
         .collect();
-    (names.len(), conjunction(&names))
+    (names.len(), crate::i18n::intl::conjunction(&names, crate::i18n::locale()))
 }
 
 /// `cliTerminalStep`: what "Use existing CLI" does next for Codex.
@@ -1022,7 +1012,8 @@ mod tests {
     fn import_warnings_count_what_was_left_out() {
         assert_eq!(import_warning(2, 1), "Imported 2 threads. 1 thread could not be imported.");
         assert_eq!(import_warning(0, 0), "Could not import thread history.");
-        assert_eq!(conjunction(&["Claude Code", "Codex", "Pi"]), "Claude Code, Codex, and Pi");
+        let names = ["Claude Code", "Codex", "Pi"];
+        assert_eq!(crate::i18n::intl::conjunction(&names, "en"), "Claude Code, Codex, and Pi");
         assert_eq!(
             login_command(&provider(json!({"instanceId": "codex", "driver": "codex"})), &json!({"providerInstances": {"codex": {"config": {"binaryPath": "/opt/my codex"}}}}), "linux"),
             "'/opt/my codex' login"

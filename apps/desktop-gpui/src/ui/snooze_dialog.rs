@@ -4,13 +4,14 @@
 use super::dialog::{self, Variant};
 use super::popup;
 use super::widgets::{Typography, lucide};
+use crate::i18n::intl::{self, DateStyle};
 use crate::i18n::t;
 use crate::i18n::{t_jsx, t_jsx_ctx};
 use crate::model::snooze::{self, CustomSnooze, Unit};
 use crate::theme;
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveTime, Timelike};
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::base::{HourCycle, TimeField, TimeFieldEvent, TimeFieldState};
+use gpui_kit::base::{TimeField, TimeFieldEvent, TimeFieldState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
@@ -49,7 +50,7 @@ impl SnoozeDialog {
         let clock = jiff::civil::Time::new(initial.hour() as i8, initial.minute() as i8, 0, 0)
             .unwrap_or(jiff::civil::Time::midnight());
         let time = cx.new(|cx| {
-            let mut state = TimeFieldState::new(window, cx).hour_cycle(HourCycle::H12);
+            let mut state = TimeFieldState::new(window, cx).hour_cycle(super::widgets::time_input_cycle());
             state.set_time(clock, window, cx);
             state
         });
@@ -240,9 +241,19 @@ impl SnoozeDialog {
                 .text_color(theme.muted_foreground.opacity(0.72))
                 .child(label)
         };
-        let mut grid = v_flex()
-            .child(h_flex().children(["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"].map(weekday)));
-        for week in snooze::calendar_weeks(month) {
+        // DayPicker's own two-letter English names, else `Intl`'s short weekday.
+        let tag = crate::i18n::formatting_locale();
+        let week_start = intl::week_starts_on();
+        let days = std::iter::successors(Some(week_start), |day| Some(day.succ())).take(7);
+        let label = |day: chrono::Weekday| {
+            if tag.starts_with("en") {
+                ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"][day.num_days_from_sunday() as usize]
+            } else {
+                intl::weekday(day, false, tag)
+            }
+        };
+        let mut grid = v_flex().child(h_flex().children(days.map(|day| weekday(label(day)))));
+        for week in snooze::calendar_weeks(month, week_start) {
             let mut row = h_flex();
             for day in week {
                 let outside = day.month() != month.month();
@@ -318,7 +329,7 @@ impl SnoozeDialog {
                         .justify_center()
                         .tw_sm()
                         .font_weight(FontWeight::MEDIUM)
-                        .child(month.format("%B %Y").to_string())
+                        .child(intl::date(DateStyle::MonthYear, month, tag))
                         .child(
                             h_flex()
                                 .absolute()
@@ -352,7 +363,7 @@ impl SnoozeDialog {
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
             .font_weight(FontWeight::MEDIUM)
-            .child(self.date.format("%b %-d, %Y").to_string())
+            .child(intl::date(DateStyle::Medium, self.date, crate::i18n::formatting_locale()))
             .child(
                 lucide(Lucide::Calendar)
                     .size(px(16.))

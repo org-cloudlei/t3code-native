@@ -477,7 +477,7 @@ impl PullRequestDetailView {
                                 "{count, plural, one {{formatted} comment} other {{formatted} comments}}",
                                 &[
                                     ("count", &events.len().to_string()),
-                                    ("formatted", &crate::model::usage::format_count_local(events.len() as f64)),
+                                    ("formatted", &crate::i18n::number_in(events.len(), "en-US")),
                                 ],
                             )),
                     )
@@ -493,7 +493,7 @@ impl PullRequestDetailView {
                                     "{count, plural, one {{formatted} author} other {{formatted} authors}}",
                                     &[
                                         ("count", &actors.len().to_string()),
-                                        ("formatted", &crate::model::usage::format_count_local(actors.len() as f64)),
+                                        ("formatted", &crate::i18n::number_in(actors.len(), "en-US")),
                                     ],
                                 ),
                                 crate::ui::pages::ago(&first.at)
@@ -685,7 +685,7 @@ impl PullRequestDetailView {
                 "{count, plural, one {{formatted} reply} other {{formatted} replies}}",
                 &[
                     ("count", &replies.to_string()),
-                    ("formatted", &crate::model::usage::format_count_local(replies as f64)),
+                    ("formatted", &crate::i18n::number_in(replies, "en-US")),
                 ],
             )));
         }

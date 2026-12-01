@@ -252,6 +252,7 @@ impl SidebarView {
             snooze_presets: snooze::presets_for(
                 &self.stores.config.read(cx).config.settings,
                 chrono::Local::now(),
+                crate::i18n::intl::TimestampFormat::of(&self.stores.prefs.read(cx).prefs),
             ),
         };
         self.bulk_menu = threads.into_iter().map(|t| t.id).collect();

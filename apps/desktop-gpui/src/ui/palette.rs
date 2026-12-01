@@ -205,7 +205,8 @@ impl PaletteView {
             Route::Draft { project_id } => (None, project_id.clone()),
             Route::Settings | Route::Page(_) => (None, None),
         };
-        let presets = snooze::presets_for(&config.settings, chrono::Local::now());
+        let format = crate::i18n::intl::TimestampFormat::of(&self.stores.prefs.read(cx).prefs);
+        let presets = snooze::presets_for(&config.settings, chrono::Local::now(), format);
         let themes = theme::cards(cx);
         let picked = theme::picked(cx);
         let current_theme = picked.owner(picked.appearance).map(str::to_owned);

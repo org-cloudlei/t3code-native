@@ -831,41 +831,9 @@ pub fn compare_labels(a: &str, b: &str) -> std::cmp::Ordering {
     a.to_lowercase().cmp(&b.to_lowercase()).then(a.cmp(&b))
 }
 
-/// `Intl.DisplayNames` in English for the codes speech models list.
+/// `languageLabel(code, locale)`: `Intl.DisplayNames` in the UI language.
 pub fn language_label(code: &str) -> String {
-    const NAMES: [(&str, &str); 103] = [
-        ("af", "Afrikaans"), ("am", "Amharic"), ("ar", "Arabic"), ("as", "Assamese"),
-        ("az", "Azerbaijani"), ("ba", "Bashkir"), ("be", "Belarusian"), ("bg", "Bulgarian"),
-        ("bn", "Bangla"), ("bo", "Tibetan"), ("br", "Breton"), ("bs", "Bosnian"),
-        ("ca", "Catalan"), ("cs", "Czech"), ("cy", "Welsh"), ("da", "Danish"), ("de", "German"),
-        ("el", "Greek"), ("en", "English"), ("es", "Spanish"), ("et", "Estonian"),
-        ("eu", "Basque"), ("fa", "Persian"), ("fi", "Finnish"), ("fil", "Filipino"),
-        ("fo", "Faroese"), ("fr", "French"), ("ga", "Irish"), ("gl", "Galician"),
-        ("gu", "Gujarati"), ("ha", "Hausa"), ("haw", "Hawaiian"), ("he", "Hebrew"),
-        ("hi", "Hindi"), ("hr", "Croatian"), ("ht", "Haitian Creole"), ("hu", "Hungarian"),
-        ("hy", "Armenian"), ("id", "Indonesian"), ("is", "Icelandic"), ("it", "Italian"),
-        ("ja", "Japanese"), ("jw", "Javanese"), ("ka", "Georgian"), ("kk", "Kazakh"),
-        ("km", "Khmer"), ("kn", "Kannada"), ("ko", "Korean"), ("la", "Latin"),
-        ("lb", "Luxembourgish"), ("ln", "Lingala"), ("lo", "Lao"), ("lt", "Lithuanian"),
-        ("lv", "Latvian"), ("mg", "Malagasy"), ("mi", "Māori"), ("mk", "Macedonian"),
-        ("ml", "Malayalam"), ("mn", "Mongolian"), ("mr", "Marathi"), ("ms", "Malay"),
-        ("mt", "Maltese"), ("my", "Burmese"), ("nb", "Norwegian Bokmål"), ("ne", "Nepali"),
-        ("nl", "Dutch"), ("nn", "Norwegian Nynorsk"), ("no", "Norwegian"), ("oc", "Occitan"),
-        ("pa", "Punjabi"), ("pl", "Polish"), ("ps", "Pashto"), ("pt", "Portuguese"),
-        ("ro", "Romanian"), ("ru", "Russian"), ("sa", "Sanskrit"), ("sd", "Sindhi"),
-        ("si", "Sinhala"), ("sk", "Slovak"), ("sl", "Slovenian"), ("sn", "Shona"),
-        ("so", "Somali"), ("sq", "Albanian"), ("sr", "Serbian"), ("su", "Sundanese"),
-        ("sv", "Swedish"), ("sw", "Swahili"), ("ta", "Tamil"), ("te", "Telugu"), ("tg", "Tajik"),
-        ("th", "Thai"), ("tk", "Turkmen"), ("tl", "Filipino"), ("tr", "Turkish"),
-        ("tt", "Tatar"), ("uk", "Ukrainian"), ("ur", "Urdu"), ("uz", "Uzbek"),
-        ("vi", "Vietnamese"), ("yi", "Yiddish"), ("yo", "Yoruba"), ("yue", "Cantonese"),
-        ("zh", "Chinese"),
-    ];
-    NAMES
-        .iter()
-        .find(|(c, _)| *c == code)
-        .map(|(_, name)| (*name).to_owned())
-        .unwrap_or_else(|| code.to_owned())
+    crate::i18n::intl::language_name(code, crate::i18n::locale())
 }
 
 /// `preferredSpeechLanguages`: the system's languages as bare codes.

@@ -591,8 +591,14 @@ impl ArchivePreview {
     }
 }
 
+/// `formatArchiveModifiedDate`: `toLocaleDateString(formattingLocale)` of the entry's wall-clock
+/// date.
 fn date_label(date: Option<(u32, u32, u32)>) -> String {
-    date.map_or_else(|| "-".into(), |(y, m, d)| super::super::l10n::short_date(y, m, d))
+    date.and_then(|(y, m, d)| chrono::NaiveDate::from_ymd_opt(y as i32, m, d))
+        .map_or_else(|| "-".into(), |date| {
+            let tag = crate::i18n::formatting_locale();
+            crate::i18n::intl::date(crate::i18n::intl::DateStyle::Numeric, date, tag)
+        })
 }
 
 impl Render for ArchivePreview {

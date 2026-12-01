@@ -724,13 +724,11 @@ fn queue(ctx: &Ctx, detail: &ThreadDetail, edit: &QueueEdit, cx: &App) -> Option
         let mut controls = h_flex().gap_0p5().pr_1().tw_xs().text_color(theme.muted_foreground);
         if let Some(message) = message {
             controls = controls.child(
-                div()
-                    .id(SharedString::from(format!("queued-time-{}", run.id)))
+                super::row_timestamp(SharedString::from(format!("queued-time-{}", run.id)), message.started_ms(), cx)
                     .mr_1()
                     .px_1()
                     .invisible()
-                    .group_hover(group.clone(), |d| d.visible())
-                    .child(super::short_time(message.started_ms())),
+                    .group_hover(group.clone(), |d| d.visible()),
             );
         }
         if can_send && !editing {

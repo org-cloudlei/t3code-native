@@ -1231,7 +1231,7 @@ impl SettingsView {
                                     .child(div().size(px(6.)).rounded_full().bg(extra.warning))
                                     .child(t_text(
                                         "Waiting for approval · code expires at {1}",
-                                        &[&crate::ui::timeline::short_time(expires)],
+                                        &[&crate::ui::timeline::short_time(expires, cx)],
                                         None,
                                     )),
                             ),

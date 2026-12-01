@@ -1460,7 +1460,7 @@ impl PullRequestDetailView {
                                         "{count, plural, one {{formatted} file} other {{formatted} files}}",
                                         &[
                                             ("count", &files.to_string()),
-                                            ("formatted", &crate::model::usage::format_count_local(files as f64)),
+                                            ("formatted", &crate::i18n::number_in(files, "en-US")),
                                         ],
                                     )),
                             )

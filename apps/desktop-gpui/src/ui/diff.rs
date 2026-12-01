@@ -1277,7 +1277,7 @@ impl DiffView {
                         .pl_2()
                         .tw_xs()
                         .text_color(theme.muted_foreground)
-                        .child(super::timeline::short_time(time)),
+                        .child(super::timeline::short_time(time, cx)),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.select(Selection::Turn { run_id: run.clone() }, cx)

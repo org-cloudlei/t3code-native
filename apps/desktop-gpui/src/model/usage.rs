@@ -3,6 +3,7 @@
 //! the web's `components/usage/usage*.ts` do, for the one environment this client serves.
 
 use super::config::Provider;
+use crate::i18n::intl;
 use crate::i18n::{t, t_with};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -701,86 +702,20 @@ pub fn format_percent(share: f64) -> String {
     format!("{percent:.1}%")
 }
 
-/// `formatDayShort(day, locale)`: `Jan 5`, or `Intl.DateTimeFormat(locale, { month: "short",
-/// day: "numeric" })` in another language.
+/// `formatDayShort(day, locale)`: `{ month: "short", day: "numeric" }` in the UI language.
 pub fn format_day_short(day: &str) -> String {
-    let parts: Vec<u32> = day.split('-').filter_map(|p| p.parse().ok()).collect();
-    let [_, month, day_of_month] = parts.as_slice() else {
-        return day.to_owned();
-    };
-    if !(1..=12).contains(month) {
-        return day.to_owned();
-    }
-    let index = *month as usize - 1;
-    let name = |names: [&'static str; 12]| names[index];
-    let d = day_of_month;
-    match crate::i18n::locale() {
-        "de" => format!(
-            "{d}. {}",
-            name(["Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli", "Aug.", "Sept.", "Okt.", "Nov.", "Dez."])
-        ),
-        "es" => format!(
-            "{d} {}",
-            name(["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic"])
-        ),
-        "fr" => format!(
-            "{d} {}",
-            name(["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."])
-        ),
-        "pl" => format!(
-            "{d} {}",
-            name(["sty", "lut", "mar", "kwi", "maj", "cze", "lip", "sie", "wrz", "paź", "lis", "gru"])
-        ),
-        "pt-BR" => format!(
-            "{d} de {}",
-            name(["jan.", "fev.", "mar.", "abr.", "mai.", "jun.", "jul.", "ago.", "set.", "out.", "nov.", "dez."])
-        ),
-        "ru" => format!(
-            "{d} {}",
-            name(["янв.", "февр.", "мар.", "апр.", "мая", "июн.", "июл.", "авг.", "сент.", "окт.", "нояб.", "дек."])
-        ),
-        "sv" => format!(
-            "{d} {}",
-            name(["jan.", "feb.", "mars", "apr.", "maj", "juni", "juli", "aug.", "sep.", "okt.", "nov.", "dec."])
-        ),
-        "ja" | "zh" => format!("{month}月{d}日"),
-        "ko" => format!("{month}월 {d}일"),
-        _ => format!(
-            "{} {d}",
-            name(["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"])
-        ),
+    match chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d") {
+        Ok(date) => intl::date(intl::DateStyle::ShortMonthDay, date, crate::i18n::locale()),
+        Err(_) => day.to_owned(),
     }
 }
 
-/// `formatHourShort(hourStart, zone, hour12, locale)` in the viewer's zone: `3 PM` or `15:00`,
-/// as `Intl.DateTimeFormat` writes the hour in the active language.
+/// `formatHourShort(hourStart, zone, hour12, locale)` in the viewer's zone: `3 PM` or `15:00`
+/// in the UI language.
 pub fn format_hour_short(hour_start: &str, hour12: bool) -> String {
-    let Ok(at) = chrono::DateTime::parse_from_rfc3339(hour_start) else {
-        return hour_start.to_owned();
-    };
-    let local = at.with_timezone(&chrono::Local);
-    let locale = crate::i18n::locale();
-    if !hour12 {
-        let hour = local.format("%H:00");
-        return match locale {
-            "de" => format!("{hour} Uhr"),
-            "fr" => format!("{hour} h"),
-            "ja" => format!("{hour}時"),
-            "zh" => format!("{hour}时"),
-            "ko" => format!("{hour}시"),
-            _ => hour.to_string(),
-        };
-    }
-    let hour = local.format("%-I");
-    let pm = local.format("%p").to_string() == "PM";
-    let pick = |am: &'static str, after: &'static str| if pm { after } else { am };
-    match locale {
-        "es" => format!("{hour} {}", pick("a. m.", "p. m.")),
-        "sv" => format!("{hour} {}", pick("fm", "em")),
-        "ja" => format!("{}{hour}時", pick("午前", "午後")),
-        "ko" => format!("{} {hour}시", pick("오전", "오후")),
-        "zh" => format!("{}{hour}时", pick("上午", "下午")),
-        _ => format!("{hour} {}", pick("AM", "PM")),
+    match intl::local(hour_start) {
+        Some(at) => intl::hour_short(at, hour12, crate::i18n::locale()),
+        None => hour_start.to_owned(),
     }
 }
 

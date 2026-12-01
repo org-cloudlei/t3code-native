@@ -117,16 +117,6 @@ pub fn work_icon(icon: WorkIcon) -> Lucide {
     }
 }
 
-fn short_time(ms: Option<i64>) -> String {
-    ms.and_then(chrono::DateTime::from_timestamp_millis)
-        .map(|t| {
-            t.with_timezone(&chrono::Local)
-                .format("%-I:%M %p")
-                .to_string()
-        })
-        .unwrap_or_default()
-}
-
 pub struct ChatView {
     stores: Stores,
     /// The thread shown: the routed one's store, or a side chat's own.
@@ -1388,10 +1378,9 @@ impl ChatView {
                     )
                     .child(div().flex_1())
                     .child(
-                        div()
+                        super::timeline::row_timestamp(SharedString::from(format!("group-time-{key}")), at_ms, cx)
                             .tw_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(short_time(at_ms)),
+                            .text_color(theme.muted_foreground),
                     )
                     .on_click(move |_, _, cx: &mut App| {
                         let stores = Stores::get(cx);
@@ -1601,7 +1590,10 @@ impl ChatView {
                                     ),
                             )
                             .child(div().flex_1())
-                            .when(expanded, |f| f.child(div().tw_xs().child(short_time(at_ms))))
+                            .when(expanded, |f| {
+                                let id = SharedString::from(format!("fold-time-{run_id}"));
+                                f.child(super::timeline::row_timestamp(id, at_ms, cx).tw_xs())
+                            })
                             .on_click(move |_, _, cx: &mut App| {
                                 let _ = view.update(cx, |this, cx| this.click_fold(&run_id, expanded, cx));
                             }),
@@ -1625,10 +1617,7 @@ impl ChatView {
         let extra = theme::extra(cx);
         let plain = crate::model::prompt::labeled_text(text);
         let link = crate::model::prompt::prompt_link(&plain);
-        let time = turn
-            .started_ms()
-            .map(|at| crate::model::timeline::day_aware_time(at, now_ms()))
-            .unwrap_or_default();
+        let time = super::timeline::row_timestamp(SharedString::from(format!("user-time-{}", turn.id)), turn.started_ms(), cx);
         let copy = |id: String, icon: Lucide, label: String, value: String, cx: &App| {
             icon_button(SharedString::from(id), icon, 24., 12., cx)
                 .tooltip(tip(label))
@@ -1882,10 +1871,9 @@ impl ChatView {
             .and_then(|id| self.stores.shell.read(cx).shell.thread(id))
             .map(|t| format!("{} fork", t.display_title()))
             .unwrap_or_else(|| "Fork".into());
-        let time = turn
-            .str("updatedAt")
-            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-            .map(|at| crate::model::timeline::day_aware_time(at.timestamp_millis(), now_ms()));
+        let time = crate::model::timestamp_ms(turn.str("updatedAt")).map(|at| {
+            super::timeline::row_timestamp(SharedString::from(format!("assistant-time-{}", turn.id)), Some(at), cx)
+        });
         h_flex()
             .mt_1p5()
             .gap_2()

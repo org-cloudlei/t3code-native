@@ -2,6 +2,7 @@
 //! `ThreadDetailsUsage.logic.ts`, with `UsageRow`, which Machine load shares. The context window
 //! is `deriveLatestContextWindowSnapshot` (`client-runtime/state/contextWindow.ts`).
 
+use crate::i18n::intl::{self, TimestampFormat};
 use crate::i18n::{t, t_ctx, t_with};
 use super::blocks::{SECTION_PADDING, Size, section};
 use crate::model::config::ServerConfig;
@@ -137,31 +138,17 @@ pub fn limits_notice(limits: &Value) -> Option<String> {
     }
 }
 
-/// `formatUpcomingTimestamp` for the viewer's clock: the time today, "tomorrow at", else the
-/// date before it.
-fn upcoming(iso: &str, now: i64, hour12: bool) -> String {
-    use chrono::{Datelike, Local, TimeZone};
-    let (Some(at), Some(today)) = (
-        timestamp_ms(Some(iso)).and_then(|ms| Local.timestamp_millis_opt(ms).single()),
-        Local.timestamp_millis_opt(now).single(),
-    ) else {
-        return String::new();
-    };
-    let time = if hour12 {
-        at.format("%-I:%M %p").to_string()
-    } else {
-        at.format("%H:%M").to_string()
-    };
-    match (at.date_naive() - today.date_naive()).num_days() {
-        0 => time,
-        1 => t_with("tomorrow at {time}", &[("time", &time)]),
-        _ if at.year() == today.year() => format!("{}/{} {time}", at.month(), at.day()),
-        _ => format!("{}/{}/{} {time}", at.month(), at.day(), at.year()),
+/// `formatUpcomingTimestamp` on the viewer's clock.
+fn upcoming(iso: &str, now: i64, format: TimestampFormat) -> String {
+    let local = |ms| chrono::DateTime::from_timestamp_millis(ms).map(|at| at.with_timezone(&chrono::Local).naive_local());
+    match (timestamp_ms(Some(iso)).and_then(local), local(now)) {
+        (Some(at), Some(now)) => intl::upcoming_timestamp(at, now, format),
+        _ => String::new(),
     }
 }
 
 /// `LimitRow`.
-fn limit_row(window: &LimitWindow, now: i64, account: Option<&str>, hour12: bool) -> UsageRow {
+fn limit_row(window: &LimitWindow, now: i64, account: Option<&str>, format: TimestampFormat) -> UsageRow {
     let left = window.remaining();
     let time_left = window.pace_remaining(now);
     let mut tooltip = vec![Line::strong(t_with(
@@ -185,7 +172,7 @@ fn limit_row(window: &LimitWindow, now: i64, account: Option<&str>, hour12: bool
     {
         tooltip.push(Line::muted(t_with(
             "Resets in {duration} · {time}",
-            &[("duration", &format_duration(at - now)), ("time", &upcoming(resets, now, hour12))],
+            &[("duration", &format_duration(at - now)), ("time", &upcoming(resets, now, format))],
         )));
     }
     UsageRow {
@@ -204,7 +191,7 @@ pub fn limit_rows(
     instance_id: Option<&str>,
     config: &ServerConfig,
     now: i64,
-    hour12: bool,
+    format: TimestampFormat,
 ) -> Vec<UsageRow> {
     let Some(instance_id) = instance_id else {
         return Vec::new();
@@ -230,7 +217,7 @@ pub fn limit_rows(
             let label = str_field(account, "label").map(str::to_owned);
             decode_list::<LimitWindow>(account.get("windows"))
                 .into_iter()
-                .map(move |window| limit_row(&window, now, label.as_deref(), hour12))
+                .map(move |window| limit_row(&window, now, label.as_deref(), format))
         })
         .collect();
     let mut rows = Vec::new();
@@ -254,7 +241,7 @@ pub fn limit_rows(
                 None => rows.extend(
                     decode_list::<LimitWindow>(limits.get("windows"))
                         .iter()
-                        .map(|window| limit_row(window, now, None, hour12)),
+                        .map(|window| limit_row(window, now, None, format)),
                 ),
             }
         }
@@ -712,7 +699,7 @@ fn set_up_button(stores: &Stores, cx: &App) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{ContextWindow, Tone, context_row, context_window, format_tokens, limit_rows};
+    use super::{ContextWindow, TimestampFormat, Tone, context_row, context_window, format_tokens, limit_rows};
     use crate::model::config::ServerConfig;
     use crate::model::thread::ThreadDetail;
     use serde_json::{Value, json};
@@ -743,7 +730,7 @@ mod tests {
             Some("codex"),
             &config(provider(limits), json!([])),
             now,
-            true,
+            TimestampFormat::Twelve,
         );
         assert_eq!(rows.len(), 2);
         assert_eq!(
@@ -753,7 +740,7 @@ mod tests {
         assert_eq!(rows[0].tick, Some(40.));
         assert!(rows[0].tooltip[2].text.starts_with("Resets in 2h 0m · "));
         assert_eq!((rows[1].value.as_str(), rows[1].tone), ("70%", None));
-        assert!(limit_rows(Some("other"), &config(json!([]), json!([])), now, true).is_empty());
+        assert!(limit_rows(Some("other"), &config(json!([]), json!([])), now, TimestampFormat::Twelve).is_empty());
     }
 
     #[test]
@@ -764,7 +751,7 @@ mod tests {
             Some("codex"),
             &config(provider(failed), json!([])),
             now,
-            true,
+            TimestampFormat::Twelve,
         );
         assert_eq!(rows[0].value, "Unavailable");
         assert_eq!(rows[0].tooltip[0].text, "Could not read limits.");
@@ -773,7 +760,7 @@ mod tests {
             Some("codex"),
             &config(provider(access), json!([])),
             now,
-            true,
+            TimestampFormat::Twelve,
         );
         assert!(rows[0].set_up);
         // An HTTP quota account for the instance replaces a notice.
@@ -781,7 +768,7 @@ mod tests {
             "label": "Team", "providerInstanceId": "codex",
             "windows": [{"id": "m", "kind": "monthly", "label": "Monthly", "usedPercent": 50}]}]}]);
         let none = json!({"windows": []});
-        let rows = limit_rows(Some("codex"), &config(provider(none), quota), now, true);
+        let rows = limit_rows(Some("codex"), &config(provider(none), quota), now, TimestampFormat::Twelve);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].tooltip[1].text, "Team");
     }

@@ -4,6 +4,7 @@
 //! the pairing links and client sessions it issued. Pairing and revoking use the environment's
 //! `/api/auth` routes; the lists follow `subscribeAuthAccess`.
 
+use crate::i18n::intl::{self, TimestampFormat};
 use crate::i18n::{t, t_ctx, t_with};
 use crate::ui::settings::kit::jsx;
 use super::kit;
@@ -252,15 +253,9 @@ fn elapsed(iso: &str, now: chrono::DateTime<chrono::Utc>) -> String {
     }
 }
 
-/// `formatDateTimeTimestamp` with `dateStyle: "medium", timeStyle: "short"` in local time.
-fn timestamp(iso: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(iso)
-        .map(|at| {
-            at.with_timezone(&chrono::Local)
-                .format("%b %-d, %Y, %-I:%M %p")
-                .to_string()
-        })
-        .unwrap_or_else(|_| iso.to_owned())
+/// `formatAccessTimestamp`: `formatDateTimeTimestamp` on the viewer's clock, else the value.
+fn timestamp(iso: &str, format: TimestampFormat) -> String {
+    intl::local(iso).map_or_else(|| iso.to_owned(), |at| intl::date_time_timestamp(at, format))
 }
 
 fn str_of<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
@@ -1193,6 +1188,7 @@ impl SettingsView {
         let revoking = self.panes.access.revoking_link.as_deref() == Some(id.as_str());
         let can_revoke = self.panes.access.can("access:write");
         let now = chrono::Utc::now();
+        let format = TimestampFormat::of(&self.stores.prefs.read(cx).prefs);
         let expires = str_of(link, "expiresAt").unwrap_or_default();
         let created = str_of(link, "createdAt").unwrap_or_default();
         let label = str_of(link, "label").map_or_else(|| t("Pairing link"), str::to_owned);
@@ -1259,7 +1255,7 @@ impl SettingsView {
                             .child(Self::status_dot(
                                 SharedString::from(format!("link-dot-{id}")),
                                 extra.warning,
-                                t_with("Link created at {time}", &[("time", &timestamp(created))]),
+                                t_with("Link created at {time}", &[("time", &timestamp(created, format))]),
                             ))
                             .child(
                                 div()
@@ -1277,7 +1273,7 @@ impl SettingsView {
                             .child(
                                 div()
                                     .id(SharedString::from(format!("link-expires-{id}")))
-                                    .tooltip(tip(timestamp(expires)))
+                                    .tooltip(tip(timestamp(expires, format)))
                                     .child(expires_in(expires, now)),
                             )
                             .child(" · ")
@@ -1322,11 +1318,12 @@ impl SettingsView {
         let current = session.get("current") == Some(&json!(true));
         let live = current || session.get("connected") == Some(&json!(true));
         let now = chrono::Utc::now();
+        let format = TimestampFormat::of(&self.stores.prefs.read(cx).prefs);
         let last = str_of(session, "lastConnectedAt");
         let tooltip = match (live, last) {
             (true, Some(at)) => t_with("Connected for {duration}", &[("duration", &elapsed(at, now))]),
             (true, None) => t("Connected"),
-            (false, Some(at)) => t_with("Last connected at {time}", &[("time", &timestamp(at))]),
+            (false, Some(at)) => t_with("Last connected at {time}", &[("time", &timestamp(at, format))]),
             (false, None) => t("Not connected yet."),
         };
         let client = session.get("client").cloned().unwrap_or(Value::Null);

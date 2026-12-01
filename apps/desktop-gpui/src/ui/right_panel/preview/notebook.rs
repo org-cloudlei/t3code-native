@@ -355,7 +355,7 @@ impl Render for NotebookPreview {
             "{} · {}{}",
             crate::i18n::t_with(
                 "{count, plural, one {{formatted} cell} other {{formatted} cells}}",
-                &[("count", &count.to_string()), ("formatted", &crate::model::file_preview::group_digits(count as u64))],
+                &[("count", &count.to_string()), ("formatted", &crate::i18n::number_in(count, "en-US"))],
             ),
             notebook.language,
             if self.size > 0 {

@@ -104,9 +104,9 @@ pub fn format_size(bytes: u64) -> String {
     }
 }
 
-/// `Intl.NumberFormat` grouping for byte counts and row numbers.
+/// `new Intl.NumberFormat(useFormattingLocale())` for byte counts and row numbers.
 pub fn group_digits(value: u64) -> String {
-    crate::i18n::number(value)
+    crate::i18n::number_in(value, crate::i18n::formatting_locale())
 }
 
 #[cfg(test)]

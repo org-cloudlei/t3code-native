@@ -6,6 +6,7 @@ use super::{PullRequestDetailView, parts};
 use crate::model::change_request::{
     self as model, Activity, Comment, Detail, Item, Reference, ReviewThread,
 };
+use crate::i18n::intl::{self, TimestampFormat};
 use crate::i18n::{t, t_ctx, t_text, t_with};
 use crate::state::Stores;
 use crate::i18n::{t_jsx, t_jsx_ctx};
@@ -706,10 +707,12 @@ impl PullRequestDetailView {
                     .id(SharedString::from(format!("pr-comment-time-{}", comment.id)))
                     .flex_none()
                     .text_color(theme.muted_foreground)
-                    .tooltip(tip(if url.is_some() {
-                        format!("{} · {}", comment.created_at, t("Open comment on host"))
-                    } else {
-                        comment.created_at.clone()
+                    .tooltip(tip({
+                        // `formatFullTimestamp(comment.createdAt, timestampFormat)`.
+                        let format = TimestampFormat::of(&cx.global::<Stores>().prefs.read(cx).prefs);
+                        let at = intl::local(&comment.created_at).map(|at| intl::full_timestamp(at, format));
+                        let at = at.unwrap_or_else(|| comment.created_at.clone());
+                        if url.is_some() { format!("{at} · {}", t("Open comment on host")) } else { at }
                     }))
                     .when_some(url, |d, url| {
                         d.cursor_pointer()
@@ -899,7 +902,7 @@ impl PullRequestDetailView {
                         "{count, plural, one {{formatted} more reply} other {{formatted} more replies}}",
                         &[
                             ("count", &more_replies.to_string()),
-                            ("formatted", &crate::model::usage::format_count_local(*more_replies as f64)),
+                            ("formatted", &crate::i18n::number_in(more_replies, "en-US")),
                         ],
                     )
                 } else {

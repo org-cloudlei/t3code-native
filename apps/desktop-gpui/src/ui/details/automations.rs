@@ -2,8 +2,10 @@
 //! (`scheduledTasksLive`), each with its schedule, edit, run now and an on/off switch. The
 //! whole panel scrolls, so density does not count it (`data-thread-automations-panel`).
 
-use crate::i18n::{t, t_with};
+use crate::i18n::intl::TimestampFormat;
 use crate::i18n::t_jsx;
+use crate::i18n::{t, t_with};
+use crate::ui::settings::scheduled::logic::schedule_label;
 use super::blocks::{HEADING, SECTION_PADDING, Size, heading, section};
 use super::fill;
 use crate::model::str_field;
@@ -41,71 +43,6 @@ pub fn size(count: usize) -> Size {
     Size::list(SECTION_PADDING + HEADING + (TASK_ROW * count as f32).min(LIST_MAX))
 }
 
-fn time_of_day(hhmm: &str, hour12: bool) -> String {
-    chrono::NaiveTime::parse_from_str(hhmm, "%H:%M")
-        .map(|t| {
-            if hour12 {
-                t.format("%-I:%M %p").to_string()
-            } else {
-                t.format("%H:%M").to_string()
-            }
-        })
-        .unwrap_or_else(|_| hhmm.to_owned())
-}
-
-/// `scheduleLabel`, in the viewer's zone.
-pub fn schedule_label(schedule: &Value, hour12: bool) -> String {
-    match str_field(schedule, "type") {
-        Some("webhook") => t("On webhook"),
-        Some("once") => {
-            let at = str_field(schedule, "runAt")
-                .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-                .map(|at| {
-                    let at = at.with_timezone(&chrono::Local);
-                    if hour12 {
-                        at.format("%b %-d, %-I:%M %p").to_string()
-                    } else {
-                        at.format("%b %-d, %H:%M").to_string()
-                    }
-                })
-                .unwrap_or_default();
-            t_with("Once, {time}", &[("time", &at)])
-        }
-        Some("interval") => {
-            let ms = schedule.get("everyMs").and_then(Value::as_u64).unwrap_or(0);
-            if ms.is_multiple_of(60_000) {
-                t_with("Every {minutes} min", &[("minutes", &crate::i18n::number(ms / 60_000))])
-            } else {
-                t_with("Every {seconds} sec", &[("seconds", &crate::i18n::number((ms as f64 / 1000.).round()))])
-            }
-        }
-        _ => {
-            let time = time_of_day(str_field(schedule, "timeOfDay").unwrap_or("00:00"), hour12);
-            let mut days: Vec<u64> = schedule
-                .get("weekdays")
-                .and_then(Value::as_array)
-                .map(|d| {
-                    d.iter()
-                        .filter_map(Value::as_u64)
-                        .filter(|d| *d <= 6)
-                        .collect()
-                })
-                .unwrap_or_default();
-            days.sort_unstable();
-            days.dedup();
-            const NAMES: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-            if days.is_empty() || days.len() == 7 {
-                t_with("Daily at {time}", &[("time", &time)])
-            } else if days == [1, 2, 3, 4, 5] {
-                t_with("Weekdays at {time}", &[("time", &time)])
-            } else {
-                let names: Vec<&str> = days.iter().map(|d| NAMES[*d as usize]).collect();
-                t_with("{days} at {time}", &[("days", &names.join(", ")), ("time", &time)])
-            }
-        }
-    }
-}
-
 /// `relativeLabel`: "in 5m", "in under a minute", or how long ago.
 fn relative(iso: &str, now: chrono::DateTime<chrono::Utc>) -> String {
     let Ok(at) = chrono::DateTime::parse_from_rfc3339(iso) else {
@@ -130,11 +67,17 @@ fn relative(iso: &str, now: chrono::DateTime<chrono::Utc>) -> String {
     }
 }
 
-/// `taskScheduleLine`.
-pub fn schedule_line(task: &Value, hour12: bool, now: chrono::DateTime<chrono::Utc>) -> String {
-    let schedule = task
-        .get("schedule")
-        .map_or_else(String::new, |s| schedule_label(s, hour12));
+/// `taskScheduleLine`, with `scheduleLabel` in the viewer's zone and the server's zone named.
+pub fn schedule_line(
+    task: &Value,
+    format: TimestampFormat,
+    time_zone: Option<&str>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> String {
+    let next_run = str_field(task, "nextRunAt");
+    let schedule = task.get("schedule").map_or_else(String::new, |s| {
+        schedule_label(s, format, time_zone, next_run, &jiff::tz::TimeZone::system())
+    });
     let enabled = task
         .get("enabled")
         .and_then(Value::as_bool)
@@ -233,9 +176,9 @@ pub fn render(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let hour12 = crate::ui::settings::client_value(&stores.prefs.read(cx).prefs, "timestampFormat")
-        .as_str()
-        != Some("24-hour");
+    let format = TimestampFormat::of(&stores.prefs.read(cx).prefs);
+    let streams = &stores.streams.read(cx).items;
+    let time_zone = streams.get(STREAM).and_then(|list| str_field(list, "timeZone")).map(str::to_owned);
     let now = chrono::Utc::now();
     let manage = {
         let stores = stores.clone();
@@ -260,7 +203,7 @@ pub fn render(
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let running = str_field(task, "lastRunStatus") == Some("running");
-        let line = schedule_line(task, hour12, now);
+        let line = schedule_line(task, format, time_zone.as_deref(), now);
         let dot = match str_field(task, "lastRunStatus") {
             // `bg-sky-500`.
             Some("running") => Color::opaque(Oklch::new(0.685, 0.169, 237.323))
@@ -409,28 +352,24 @@ pub fn render(
 
 #[cfg(test)]
 mod tests {
-    use super::{for_thread, schedule_label, schedule_line, size};
+    use super::{TimestampFormat, for_thread, schedule_line, size};
     use serde_json::json;
 
     #[test]
     fn schedules_read_like_the_web() {
-        assert_eq!(
-            schedule_label(&json!({"type": "webhook"}), true),
-            "On webhook"
-        );
-        assert_eq!(
-            schedule_label(&json!({"type": "interval", "everyMs": 900_000}), true),
-            "Every 15 min"
-        );
-        assert_eq!(
-            schedule_label(&json!({"type": "interval", "everyMs": 1_500}), true),
-            "Every 2 sec"
-        );
-        let weekdays =
-            json!({"type": "fixed_time", "timeOfDay": "09:30", "weekdays": [5, 1, 2, 3, 4]});
-        assert_eq!(schedule_label(&weekdays, true), "Weekdays at 9:30 AM");
+        let now = chrono::Utc::now();
+        let line = |schedule: serde_json::Value, format| {
+            schedule_line(&json!({"enabled": true, "schedule": schedule}), format, None, now)
+        };
+        assert_eq!(line(json!({"type": "webhook"}), TimestampFormat::Twelve), "On webhook");
+        assert_eq!(line(json!({"type": "interval", "everyMs": 900_000}), TimestampFormat::Twelve), "Every 15 min");
+        assert_eq!(line(json!({"type": "interval", "everyMs": 1_500}), TimestampFormat::Twelve), "Every 2 sec");
+        let weekdays = json!({"type": "fixed_time", "timeOfDay": "09:30", "weekdays": [5, 1, 2, 3, 4]});
+        assert_eq!(line(weekdays, TimestampFormat::Locale), "Weekdays at 9:30 AM");
         let some = json!({"type": "fixed_time", "timeOfDay": "17:00", "weekdays": [0, 6]});
-        assert_eq!(schedule_label(&some, false), "Sun, Sat at 17:00");
+        assert_eq!(line(some, TimestampFormat::TwentyFour), "Sun, Sat at 17:00");
+        let zoned = json!({"enabled": true, "schedule": {"type": "fixed_time", "timeOfDay": "09:00"}});
+        assert_eq!(schedule_line(&zoned, TimestampFormat::Twelve, Some("Etc/UTC"), now), "Daily at 9:00 AM UTC");
     }
 
     #[test]
@@ -441,15 +380,15 @@ mod tests {
         let task = json!({"enabled": true, "nextRunAt": "2026-01-01T00:30:00Z",
             "schedule": {"type": "interval", "everyMs": 1_800_000}});
         assert_eq!(
-            schedule_line(&task, true, now),
+            schedule_line(&task, TimestampFormat::Twelve, None, now),
             "Every 30 min · next in 30m"
         );
         let paused = json!({"enabled": false, "schedule": {"type": "webhook"}});
-        assert_eq!(schedule_line(&paused, true, now), "On webhook · paused");
+        assert_eq!(schedule_line(&paused, TimestampFormat::Twelve, None, now), "On webhook · paused");
         let blocked = json!({"enabled": true, "blockedByPolicy": "Disabled by policy",
             "schedule": {"type": "webhook"}});
         assert_eq!(
-            schedule_line(&blocked, true, now),
+            schedule_line(&blocked, TimestampFormat::Twelve, None, now),
             "On webhook · Disabled by policy"
         );
     }

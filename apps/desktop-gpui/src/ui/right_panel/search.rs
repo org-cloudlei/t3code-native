@@ -830,7 +830,8 @@ impl SearchView {
             } else {
                 "{results} results in {files} files"
             };
-            (t_with(source, &[("results", &number(results)), ("files", &number(files))]), false)
+            let count = |n| crate::i18n::number_in(n, "en-US");
+            (t_with(source, &[("results", &count(results)), ("files", &count(files))]), false)
         };
         Some(
             h_flex()

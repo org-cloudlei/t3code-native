@@ -216,11 +216,12 @@ impl SettingsView {
                     .into_any_element(),
             );
         }
+        let format = crate::i18n::intl::TimestampFormat::of(&self.stores.prefs.read(cx).prefs);
         for device in &devices {
             let thumbprint = str_of(device, "proofKeyThumbprint").unwrap_or_default().to_owned();
             let busy = busy_id.as_deref() == Some(thumbprint.as_str());
             let code = str_of(device, "verificationCode").unwrap_or_default().to_owned();
-            let since = str_of(device, "approvedAt").map(timestamp).unwrap_or_default();
+            let since = str_of(device, "approvedAt").map(|at| timestamp(at, format)).unwrap_or_default();
             let title = crate::i18n::t_with("Revoke {name}?", &[("name", &device_name(device))]);
             rows.push(
                 h_flex()

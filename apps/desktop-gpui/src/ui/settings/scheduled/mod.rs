@@ -243,12 +243,12 @@ impl SettingsView {
         let enabled = task.get("enabled").and_then(Value::as_bool).unwrap_or(false);
         let webhook = task.pointer("/schedule/type").and_then(Value::as_str) == Some("webhook");
         let busy = self.tasks.busy.contains(&id);
-        let hour12 = self.client("timestampFormat", cx).as_str() != Some("24-hour");
+        let format = crate::i18n::intl::TimestampFormat::parse(self.client("timestampFormat", cx).as_str());
         let tz = jiff::tz::TimeZone::system();
         let next_run = str_field(task, "nextRunAt");
         let schedule = task
             .get("schedule")
-            .map(|s| logic::schedule_label(s, hour12, time_zone, next_run, &tz))
+            .map(|s| logic::schedule_label(s, format, time_zone, next_run, &tz))
             .unwrap_or_default();
         let phase = if let Some(reason) = str_field(task, "blockedByPolicy") {
             reason.to_owned()

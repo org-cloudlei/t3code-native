@@ -1147,7 +1147,7 @@ impl SettingsView {
             if omitted > 0 {
                 rows.push(note(t_with(
                     "{omitted, plural, one {{environment}: {count} more result.} other {{environment}: {count} more results.}}",
-                    &[("omitted", &omitted.to_string()), ("environment", &label), ("count", &crate::i18n::number(omitted))],
+                    &[("omitted", &omitted.to_string()), ("environment", &label), ("count", &crate::i18n::number_in(omitted, "en-US"))],
                 )));
             }
             if entries.is_empty() && omitted == 0 {
@@ -1213,7 +1213,7 @@ fn cleanup_entry(index: usize, entry: &Value, machine: &str, cx: &App) -> AnyEle
                 (kind != "worktree").then_some(files).flatten().map(|n| {
                     t_with(
                         "{count, plural, one {{formatted} file} other {{formatted} files}}",
-                        &[("count", &n.to_string()), ("formatted", &crate::i18n::number(n))],
+                        &[("count", &n.to_string()), ("formatted", &crate::i18n::number_in(n, "en-US"))],
                     )
                 }),
                 bytes.map(format_bytes),

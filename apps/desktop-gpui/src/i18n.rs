@@ -11,10 +11,14 @@ use std::sync::{OnceLock, RwLock};
 
 include!(concat!(env!("OUT_DIR"), "/i18n.rs"));
 
+pub mod intl;
+
 pub const SUPPORTED: [&str; 11] = ["en", "de", "es", "fr", "ja", "ko", "pl", "pt-BR", "ru", "sv", "zh"];
 
 struct Active {
     locale: &'static str,
+    /// `getFormattingLocale()`: the language when picked by hand, else `None` (`Intl`'s default).
+    formatting: Option<&'static str>,
     /// gt hash → translated message; empty for English.
     messages: HashMap<String, Value>,
     /// [`rich_key`] of an English JSX message → its parts in the active locale.
@@ -109,7 +113,17 @@ pub fn system_locales() -> Vec<String> {
 /// Applies the saved `language` client setting ("system" follows the host).
 pub fn apply(prefs: &crate::prefs::Prefs) -> bool {
     let language = crate::ui::settings::client_value(prefs, "language");
-    set_locale(resolve(language.as_str().unwrap_or("en"), &system_locales()))
+    let language = language.as_str().unwrap_or("en");
+    let changed = set_locale(resolve(language, &system_locales()));
+    // `resolveWebLocaleSelection`: English formats like the host's packaged en-US default.
+    let formatting = SUPPORTED.iter().copied().find(|l| *l == language && *l != "en");
+    write(|active| match active {
+        Some(active) if active.formatting != formatting => {
+            active.formatting = formatting;
+            true
+        }
+        _ => false,
+    }) || changed
 }
 
 /// Activates a locale. Returns whether it changed.
@@ -118,6 +132,7 @@ pub fn set_locale(locale: &str) -> bool {
     if read(|active| active.is_some_and(|a| a.locale == locale)) {
         return false;
     }
+    let formatting = read(|active| active.and_then(|a| a.formatting));
     let messages = if locale == "en" {
         HashMap::new()
     } else {
@@ -126,6 +141,7 @@ pub fn set_locale(locale: &str) -> bool {
     write(|active| {
         *active = Some(Active {
             locale,
+            formatting,
             messages,
             rich: None,
         })
@@ -136,6 +152,17 @@ pub fn set_locale(locale: &str) -> bool {
 /// The active locale (`en` until one is applied).
 pub fn locale() -> &'static str {
     read(|active| active.map_or("en", |a| a.locale))
+}
+
+/// The locale the web's `useFormattingLocale()` formats in: `Intl`'s default, en-US in packaged
+/// Electron, unless a language was picked by hand.
+pub fn formatting_locale() -> &'static str {
+    read(|active| active.and_then(|a| a.formatting)).unwrap_or("en-US")
+}
+
+/// [`formatting_locale`] as `formatShortTimestamp` takes it: `None` leaves it to the host locale.
+pub fn formatting_override() -> Option<&'static str> {
+    read(|active| active.and_then(|a| a.formatting))
 }
 
 /// gt's `hashSource` for an ICU message: the first 16 hex digits of the SHA-256 of
@@ -476,6 +503,12 @@ pub fn number(n: impl std::fmt::Display) -> String {
     number_text(&n.to_string(), locale())
 }
 
+/// `Intl.NumberFormat(tag).format(n)` for a UI language or `en-US`, which `toLocaleString()`
+/// and [`formatting_locale`] default to.
+pub fn number_in(n: impl std::fmt::Display, tag: &str) -> String {
+    number_text(&n.to_string(), tag)
+}
+
 /// A part of a rich (`<T>`) message: text, an interpolated value (`{1}` in its key), or an
 /// element (`<code>…</code>`); a `Branch` element carries its alternatives.
 #[derive(Clone, Debug, PartialEq)]
@@ -545,6 +578,7 @@ pub fn t_parts(key: &str) -> Vec<Rich> {
     write(|active| {
         let active = active.get_or_insert_with(|| Active {
             locale: "en",
+            formatting: None,
             messages: HashMap::new(),
             rich: None,
         });

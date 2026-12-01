@@ -863,7 +863,11 @@ impl SidebarView {
                 pinning: loaded,
                 title_regeneration: loaded,
             },
-            snooze_presets: snooze::presets_for(&config.settings, chrono::Local::now()),
+            snooze_presets: snooze::presets_for(
+                &config.settings,
+                chrono::Local::now(),
+                crate::i18n::intl::TimestampFormat::of(&self.stores.prefs.read(cx).prefs),
+            ),
         }
     }
 
@@ -2414,8 +2418,9 @@ fn snooze_trigger(thread_id: &str, stores: Stores, cx: &mut Context<SidebarView>
         .content(move |_, _, cx| {
             let popover = cx.entity();
             let mut menu = super::popup::menu(cx);
-            let settings = &crate::state::Stores::get(cx).config.read(cx).config.settings;
-            let presets = snooze::presets_for(settings, chrono::Local::now());
+            let current = crate::state::Stores::get(cx);
+            let format = crate::i18n::intl::TimestampFormat::of(&current.prefs.read(cx).prefs);
+            let presets = snooze::presets_for(&current.config.read(cx).config.settings, chrono::Local::now(), format);
             let has_presets = !presets.is_empty();
             for (index, preset) in presets.into_iter().enumerate() {
                 let stores = stores.clone();
