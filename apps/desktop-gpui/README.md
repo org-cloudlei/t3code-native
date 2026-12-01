@@ -15,9 +15,15 @@ cargo build --features linux-webview   # Linux: the Browser page, with libwebkit
 Builds embed the web's Mermaid renderer from `apps/web/node_modules/pele`, so install the
 workspace's packages (`vp i`) first.
 
-Linux builds need ALSA's development package for notification sounds and voice input (`libasound2-dev` on
-Debian and Ubuntu, `alsa-lib-devel` on Fedora), as Zed's do. The app version comes from
-`apps/desktop/package.json`.
+Linux builds need ALSA's development package for notification sounds and voice input
+(`libasound2-dev` on Debian and Ubuntu, `alsa-lib-devel` on Fedora), as Zed's do. Office previews
+(BetterOffice) and SQLite previews compile C sources, as tree-sitter already does. The app
+version comes from `apps/desktop/package.json`.
+
+From Linux, `cargo check --target x86_64-pc-windows-gnu` and `--target aarch64-apple-darwin`
+type-check the other platforms with zig as the C compiler (`CC_<target>`, `AR_<target>`). A
+check-only build also needs a stand-in `x86_64-w64-mingw32-windres` (GPUI embeds a Windows
+manifest) and an empty `stitched_shaders.metal` in gpui-pre-apple's `OUT_DIR`.
 
 | Variable                       | Default                | Purpose                                                                                         |
 | ------------------------------ | ---------------------- | ----------------------------------------------------------------------------------------------- |
@@ -35,14 +41,17 @@ Debian and Ubuntu, `alsa-lib-devel` on Fedora), as Zed's do. The app version com
   jittered backoff. Saved remote environments run beside it (or instead of it, with Local
   environment off): pairing by host and code or a pairing link, routes nearest first, sessions
   per route, a blocked state for refused credentials, and each environment's own config and
-  shell, with commands routed to the environment that holds their thread or project.
+  shell, with commands routed to the environment that holds their thread or project. T3 Connect
+  (sign-in, relay routes, signed socket tickets, device approvals), SSH environments (the remote
+  server launched over a tunnel, with password prompts), linked environments, learned routes
+  with health checks, and thread search across every connected environment.
 - **Sidebar:** Pinned / Active rows, Working / Snoozed / Settled shelves with paging, row
   statuses, receding titles, hover pin / snooze / settle and the settle sweep, the context menu,
   multi-select (mod- and shift-click) with the bulk menu, drag and drop (reorder pinned and
   active threads, move between shelves, drag threads into the composer, drop files on a row),
   project folders mode, thread jump hints, the undo notice, hover cards, server-backed search,
-  each row's machine, project grouping across machines, customizable card layouts and the
-  host-pressure warning.
+  each row's machine, project grouping across machines, customizable card layouts, keyboard
+  navigation and the host-pressure warning.
 - **Thread view:** the web's timeline rules (turn folds, grouped work, live tool rows, Working-for
   timer, Thinking), markdown with syntax highlighting, images, `<details>`, file, thread and web
   links, Mermaid diagrams (the web's renderer, pele, run in QuickJS and drawn by resvg), the image
@@ -56,7 +65,8 @@ Debian and Ubuntu, `alsa-lib-devel` on Fedora), as Zed's do. The app version com
   in view), and folded work loading when its fold opens. A workflow coordinator's thread opens
   with its workflow, and a provider-native subagent's thread shows its read-only bar.
 - **Composer:** drafts per thread, send / steer / queue / stop, the full model picker, permissions,
-  `/` commands, `$` skills and `@` file, thread and model menus with inline chips, attachments,
+  `/` commands, `$` skills, `@` file, thread, model and machine menus and `#` pull requests with
+  inline chips, voice dictation (batch and live transcription, the setup wizard), attachments,
   replies, placeholders for every state, declining approvals with feedback, suggested next
   prompts, `/usage-limits`, the prompt stash, prompt history, the banner stack, "Run on" with
   Auto balance, and new threads launched from drafts.
@@ -66,45 +76,46 @@ Debian and Ubuntu, `alsa-lib-devel` on Fedora), as Zed's do. The app version com
   load; choosing and
   reordering what it shows) and the terminal drawer on the server PTYs.
 - **Right panel:** tabs saved per thread (dragged to reorder, closed ones reopened), Files and
-  file tabs (an editor that saves as it types, read-only and large files, and previews of
-  images, PDFs, fonts, notebooks and ZIP, TAR and gzip archives, with their passwords), Diff
-  (branch changes against any ref, uncommitted changes, commits and turns, large changes read
-  file by file), terminals, side chats, the thread's pull request and linked items, Browser tabs
+  file tabs (an editor that saves as it types, line comments, read-only and large files, rendered
+  Markdown, Mermaid, CSV and HTML views, and previews of images, PDFs with search, fonts,
+  notebooks, Word, Excel, PowerPoint, OpenDocument, RTF, EPUB, SQLite, audio and ZIP, TAR and
+  gzip archives, with their passwords), Diff (branch changes against any ref, uncommitted
+  changes, commits, turns and single tool calls, per tracked repository, large changes read file
+  by file), terminals, side chats, the thread's pull request and linked items, Browser tabs
   in the platform web view (the device toolbar, screenshots, annotating a page into the composer,
   the floating preview over the chat and the separate preview window), and Device setup; the file
   picker and project content search.
 - **Pages:** Pull requests and Issues with their detail panels (summary, timeline, code, checks,
-  merge and the other actions; editing titles, descriptions and comments; reviews with inline
-  line comments, Viewed marks and commit scopes; the review guide; Ask, Explain and Fix handing
+  merge and the other actions; editing titles, descriptions, task lists and comments; reviews
+  with line and line-range comments, Viewed marks and commit scopes; the acting environment; the review guide; Ask, Explain and Fix handing
   work to a thread; issue labels, assignees and audiences), Usage, the Welcome page with
   first-run setup, and Workflows (with Labs → Workflows on).
 - **App:** the command palette, every Settings pane (Diagnostics, network access with LAN and
   Tailscale endpoints and shareable pairing links, source control and issue tracker accounts, a
-  page per project, open source licenses), the server's keybindings (custom bindings, `when`
+  page per project with its icon, scheduled tasks and their editor, device sources, Voice, open
+  source licenses), the server's keybindings (custom bindings, `when`
   clauses, recording them, every shortcut label), light and dark themes, the theme editor,
   fonts, the Appearance options (interface size as a page zoom, contrast, chat width and the
-  rest), the toast stack, and thread notifications (sounds, in-app toasts, system notifications
-  in the background, the macOS dock badge).
+  rest), custom theme CSS (the custom properties it sets), the toast stack, and thread
+  notifications (sounds, in-app toasts, system notifications in the background, the dock,
+  launcher or taskbar badge).
 
 ## Not yet ported
 
-- **Input:** Apple Speech (on-device dictation on macOS), `#` pull request and machine mentions,
-  playing video and audio in place (they open outside the app).
-- **Environments:** T3 Connect sign-in and relay routes, SSH environments, linked environments
-  (peer links), learned routes, and searching remote environments' threads.
-- **Pull requests:** comments on a range of lines, ticking task lists in a description, the
-  acting-environment picker.
-- **Browser and devices:** annotation, screenshots, recording, the floating and separate preview
-  windows, the device toolbar, device video.
-- **Settings:** the scheduled task editor, device sources, SnapShots, the project icon picker,
-  pull request routing; custom theme CSS is saved but not rendered, and switching the update
-  track only saves it (the native app has no updater yet).
-- **Files:** Word, Excel, PowerPoint, OpenDocument, RTF, EPUB and SQLite previews, WOFF2 fonts,
-  rendered Markdown, Mermaid, HTML and CSV views of a file, notebook HTML outputs, searching
-  inside a PDF, line comments on a file; the Diff panel's tool-call diffs and its pickers for a
-  thread's tracked repositories.
-- **Everything else:** keyboard navigation inside the sidebar list, the notification badge on
-  Linux and Windows, auto-update and installers, and translations.
+- **Input:** Apple Speech (on-device dictation on macOS), playing video in place, dragging
+  microphones to reorder them.
+- **Environments:** T3 Connect account pages, linking several environments at once or through
+  another one, the map's link edges and drag-to-link, pull request routing, and SSH's
+  ControlMaster fallback.
+- **Browser and devices:** recording, device video, the annotation style editor, the HTML view of
+  a file on Linux (WebKitGTK runs once per process and the Browser owns it), and failed-load pages
+  on macOS and Windows.
+- **Settings:** SnapShots, adding or editing Expo and Simlock device sources, and secret-reference
+  API keys; switching the update track only saves it (the native app has no updater yet).
+- **Files:** an EPUB's own styles, fonts and media, Excel cell selection, PowerPoint notes, links
+  inside Office files, PDF text selection; a comment draft in a file covers the lines under it
+  instead of pushing them down.
+- **Everything else:** auto-update and installers, and translations.
 
 ## Performance
 

@@ -461,10 +461,19 @@ fn diff_range_label(range: &str) -> String {
     let before = sign == '-';
     match (end, before) {
         (None, false) => format!("L{start}"),
-        (None, true) => crate::i18n::t_with("L{start} (before)", &[("start", start)]),
-        (Some(end), false) => crate::i18n::t_with("L{start} to L{end}", &[("start", start), ("end", end)]),
-        (Some(end), true) => crate::i18n::t_with(
+        (None, true) => crate::i18n::t_ctx_with(
+            "L{start} (before)",
+            "line in the old version of a diff",
+            &[("start", start)],
+        ),
+        (Some(end), false) => crate::i18n::t_ctx_with(
+            "L{start} to L{end}",
+            "line range in a diff",
+            &[("start", start), ("end", end)],
+        ),
+        (Some(end), true) => crate::i18n::t_ctx_with(
             "L{start} to L{end} (before)",
+            "line range in the old version of a diff",
             &[("start", start), ("end", end)],
         ),
     }
