@@ -2377,13 +2377,13 @@ impl Render for SidebarView {
                             .opacity(0.6)
                             .cursor_not_allowed()
                             // The detail is the desktop updater's own message, which it never translates.
-                            .tooltip(tip(t_with(
-                                "{tooltip}: {detail}",
-                                &[
-                                    ("tooltip", &t("Updates unavailable")),
-                                    ("detail", "Automatic updates are not available because no update feed is configured."),
-                                ],
-                            )))
+                            .tooltip(tip({
+                                let state = crate::update::global(cx).map(|u| u.read(cx).state().clone());
+                                match crate::update::logic::idle_tooltip(state.as_ref()) {
+                                    (title, Some(detail)) => t_with("{tooltip}: {detail}", &[("tooltip", &title), ("detail", &detail)]),
+                                    (title, None) => title,
+                                }
+                            }))
                             .child(
                                 lucide(Lucide::RefreshCw)
                                     .size(px(16.))

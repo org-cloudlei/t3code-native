@@ -1,0 +1,60 @@
+{
+  "appId": "com.t3tools.t3code",
+  "productName": "T3 Code (Beta)",
+  "nightlyProductName": "T3 Code (Nightly)",
+  "displayName": "T3 Code",
+  "desktopName": "com.t3tools.T3Code",
+  "executableName": "t3code",
+  "artifactName": "T3-Code",
+  "nightlyArtifactName": "T3-Code-Nightly",
+  "updaterCacheDirName": "t3code-updater",
+  "releaseRepository": "pingdotgg/t3code",
+  "description": "T3 Code is an open-source desktop app for coding agents. Work with your existing agent subscriptions, review code changes, and run commands in your projects. Connect from desktop, web, or mobile to continue working remotely.",
+  "synopsis": "Desktop GUI for coding agents",
+  "license": "MIT",
+  "homepage": "https://t3.codes",
+  "author": "T3 Tools",
+  "maintainer": "T3 Tools <hello@t3.codes>",
+  "protocols": [{ "name": "T3 Code", "schemes": ["t3code", "t3code-dev"] }],
+  "icons": {
+    "latest": {
+      "mac": "assets/prod/black-macos-1024.png",
+      "linux": "assets/prod/black-universal-1024.png",
+      "windows": "assets/prod/t3-black-windows.ico"
+    },
+    "nightly": {
+      "mac": "assets/nightly/nightly-macos-1024.png",
+      "linux": "assets/nightly/nightly-universal-1024.png",
+      "windows": "assets/nightly/nightly-windows.ico"
+    }
+  },
+  "linux": {
+    "category": "Development",
+    "metainfo": "apps/desktop/resources/linux/com.t3tools.t3code.metainfo.xml"
+  },
+  "mac": {
+    "category": "public.app-category.developer-tools",
+    "minimumSystemVersion": "12.0",
+    "webProtocol": { "name": "Web site URL", "schemes": ["http", "https"], "role": "Viewer" },
+    "infoPlist": {
+      "NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac": true,
+      "NSLocalNetworkUsageDescription": "T3 Code connects to devices on your local network for remote environments and commands run by terminals and coding agents.",
+      "NSCalendarsUsageDescription": "Commands you run in T3 Code may need access to your calendars.",
+      "NSCalendarsFullAccessUsageDescription": "Commands you run in T3 Code may need to read and write your calendar events.",
+      "NSCalendarsWriteOnlyAccessUsageDescription": "Commands you run in T3 Code may need to add events to your calendars.",
+      "NSScreenCaptureUsageDescription": "T3 Code captures the active window when you use the window capture shortcut.",
+      "NSCameraUsageDescription": "T3 Code lets commands run by terminals and coding agents use the camera.",
+      "NSMicrophoneUsageDescription": "T3 Code lets commands run by terminals and coding agents use the microphone.",
+      "NSAppleEventsUsageDescription": "T3 Code lets commands run by terminals and coding agents control other apps.",
+      "NSSpeechRecognitionUsageDescription": "T3 Code transcribes your dictation on this Mac when you choose Apple Speech.",
+      "CFBundleDocumentTypes": [
+        {
+          "CFBundleTypeName": "Web page",
+          "CFBundleTypeRole": "Viewer",
+          "LSHandlerRank": "Alternate",
+          "LSItemContentTypes": ["public.html", "public.xhtml"]
+        }
+      ]
+    }
+  }
+}

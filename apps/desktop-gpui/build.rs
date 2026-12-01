@@ -19,6 +19,7 @@ fn main() {
         .and_then(|value| value.strip_suffix('"'))
         .expect("a version in apps/desktop/package.json");
     println!("cargo:rustc-env=T3_APP_VERSION={version}");
+    product_identity(&root);
     let mut code = String::new();
     for (table, dir, prefix) in [
         ("LUCIDE", "assets/lucide", "icons"),
@@ -109,6 +110,32 @@ fn template_literal(source: &str, name: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// The names and ids `packaging/product.json` gives the app, as `T3_<KEY>` variables, so the
+/// packages and the running app read the same product identity.
+fn product_identity(root: &std::path::Path) {
+    let path = root.join("packaging/product.json");
+    println!("cargo:rerun-if-changed={}", path.display());
+    let text = fs::read_to_string(&path).expect("packaging/product.json");
+    for (key, var) in [
+        ("appId", "T3_APP_ID"),
+        ("displayName", "T3_DISPLAY_NAME"),
+        ("desktopName", "T3_DESKTOP_NAME"),
+        ("productName", "T3_PRODUCT_NAME"),
+        ("nightlyProductName", "T3_NIGHTLY_PRODUCT_NAME"),
+        ("executableName", "T3_EXECUTABLE_NAME"),
+        ("updaterCacheDirName", "T3_UPDATER_CACHE_DIR_NAME"),
+        ("releaseRepository", "T3_RELEASE_REPOSITORY"),
+    ] {
+        let value = text
+            .lines()
+            .find_map(|line| line.trim().strip_prefix(&format!("\"{key}\":")))
+            .and_then(|value| value.trim().trim_end_matches(',').trim().strip_prefix('"'))
+            .and_then(|value| value.strip_suffix('"'))
+            .unwrap_or_else(|| panic!("a top-level \"{key}\" string in packaging/product.json"));
+        println!("cargo:rustc-env={var}={value}");
+    }
 }
 
 /// Replaces the file rather than writing through it: a `target/` copied with hard links would

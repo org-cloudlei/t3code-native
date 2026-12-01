@@ -118,16 +118,18 @@ fn pick_port() -> Result<u16> {
         .context("no free port")
 }
 
-fn t3_home() -> PathBuf {
+pub fn t3_home() -> PathBuf {
     std::env::var_os("T3CODE_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".t3"))
 }
 
-/// Absolute, since the server runs from the home folder.
+/// Absolute, since the server runs from the home folder. A packaged build runs the server it
+/// ships; a checkout runs the workspace's source.
 fn server_entry() -> PathBuf {
     let entry = std::env::var_os("T3CODE_SERVER_ENTRY")
         .map(PathBuf::from)
+        .or_else(crate::update::package::server_entry)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../server/src/bin.ts"));
     std::path::absolute(&entry).unwrap_or(entry)
 }
@@ -136,7 +138,10 @@ pub async fn launch(http: &reqwest::Client) -> Result<Backend> {
     let port = pick_port()?;
     let secret = random_hex(32);
     let readiness_secret = random_hex(32);
-    let node = std::env::var("T3CODE_NODE").unwrap_or_else(|_| "node".into());
+    let node = std::env::var_os("T3CODE_NODE")
+        .map(PathBuf::from)
+        .or_else(crate::update::package::node)
+        .unwrap_or_else(|| "node".into());
     let mut command = Command::new(node);
     command
         .arg(server_entry())

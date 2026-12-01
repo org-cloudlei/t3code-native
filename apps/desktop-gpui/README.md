@@ -36,8 +36,8 @@ manifest) and an empty `stitched_shaders.metal` in gpui-pre-apple's `OUT_DIR`.
 | Variable                       | Default                | Purpose                                                                                         |
 | ------------------------------ | ---------------------- | ----------------------------------------------------------------------------------------------- |
 | `T3CODE_HOME`                  | `~/.t3`                | T3 home, as for Electron. Use a copy for development.                                           |
-| `T3CODE_NODE`                  | `node`                 | Node binary that runs the server.                                                               |
-| `T3CODE_SERVER_ENTRY`          | `../server/src/bin.ts` | Server entry, e.g. a built `bin.mjs`.                                                           |
+| `T3CODE_NODE`                  | `node`                 | Node binary that runs the server; a packaged build runs the Node it ships.                      |
+| `T3CODE_SERVER_ENTRY`          | `../server/src/bin.ts` | Server entry, e.g. a built `bin.mjs`; a packaged build runs the server it ships.                |
 | `T3CODE_PORT`                  | first free from 3773   | Server port.                                                                                    |
 | `T3CODE_GPUI_PREFS_DIR`        | OS config dir          | Where client preferences and saved environments (`environments.json`, this user only) are kept. |
 | `T3CODE_CLERK_PUBLISHABLE_KEY` | unset                  | Build time: shows the T3 Connect sign-in entry, as the web's Clerk key does.                    |
@@ -120,11 +120,17 @@ manifest) and an empty `stitched_shaders.metal` in gpui-pre-apple's `OUT_DIR`.
   controls and the iPad's Magic Keyboard that only it shows (it needs a 3D renderer GPUI doesn't
   offer), and agents driving this app's own browser tabs (Electron relays its pages to the
   server over CDP; agents here use the environment's browser).
-- **Settings:** switching the update track only saves it (the native app has no updater yet).
 - **Files:** links and text selection in Word documents (the native BetterOffice engine exposes no
   layout), resizing Excel rows and columns and frozen panes, video inside EPUB books, and EPUB
   floats and positioned boxes.
-- **Everything else:** auto-update and installers.
+- **Updates:** the sidebar's update pill (its status icons, release notes and update-everything
+  run); updates run from Settings → About. The managed update policy.
+
+## Packaging and updates
+
+`packaging/build.mjs` builds the Electron app's installers for this client (AppImage and .deb,
+dmg and zip, NSIS) with its names, ids and update manifests; `src/update` reads the same feeds
+as electron-updater. See [packaging/README.md](packaging/README.md).
 
 ## Performance
 

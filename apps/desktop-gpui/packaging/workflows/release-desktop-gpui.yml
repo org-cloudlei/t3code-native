@@ -1,0 +1,242 @@
+# Release native desktop build: the GPUI client packaged with packaging/build.mjs into the
+# installers the Electron app ships (AppImage + deb, dmg + zip, NSIS), with the same names and
+# update manifests. Belongs at .github/workflows/release-desktop-gpui.yml beside
+# release-desktop.yml.
+#
+# Disabled: it runs only on manual dispatch, and only when the repository variable
+# T3CODE_GPUI_RELEASE is "true". macOS and Windows jobs have not run yet.
+#
+# The native artifacts reuse Electron's file names, so they must not go to a release that holds
+# the Electron installers. Publish them to their own feed (a release of their own repository or
+# a static mirror) and pass its URL as `update_url`; installs then update from that feed only.
+
+name: Release native desktop build
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (for example 1.2.3 or 1.2.3-nightly.20261201.1)"
+        required: true
+        type: string
+      update_url:
+        description: "Generic update feed the installs read (empty: updates off)"
+        required: false
+        default: ""
+        type: string
+      signed:
+        description: "Sign (Developer ID + notarization, Azure Trusted Signing) from the release secrets"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Native ${{ matrix.label }}
+    if: vars.T3CODE_GPUI_RELEASE == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {
+              label: Linux x64,
+              runner: ubuntu-24.04,
+              platform: linux,
+              arch: x64,
+              target: AppImage,
+              rust_target: x86_64-unknown-linux-gnu,
+            }
+          - {
+              label: Linux arm64,
+              runner: ubuntu-24.04-arm,
+              platform: linux,
+              arch: arm64,
+              target: AppImage,
+              rust_target: aarch64-unknown-linux-gnu,
+            }
+          - {
+              label: macOS arm64,
+              runner: macos-15,
+              platform: mac,
+              arch: arm64,
+              target: dmg,
+              rust_target: aarch64-apple-darwin,
+            }
+          - {
+              label: macOS x64,
+              runner: macos-15-intel,
+              platform: mac,
+              arch: x64,
+              target: dmg,
+              rust_target: x86_64-apple-darwin,
+            }
+          - {
+              label: Windows x64,
+              runner: windows-2025,
+              platform: win,
+              arch: x64,
+              target: nsis,
+              rust_target: x86_64-pc-windows-msvc,
+            }
+          - {
+              label: Windows arm64,
+              runner: windows-11-arm,
+              platform: win,
+              arch: arm64,
+              target: nsis,
+              rust_target: aarch64-pc-windows-msvc,
+            }
+    env:
+      VERSION: ${{ inputs.version }}
+      T3CODE_DESKTOP_UPDATE_URL: ${{ inputs.update_url }}
+      T3CODE_DESKTOP_SIGNED: ${{ inputs.signed && 'true' || 'false' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/desktop... --filter=t3... --filter=@t3tools/scripts...
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+          targets: ${{ matrix.rust_target }}
+
+      - name: Install Linux build libraries
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libasound2-dev libxkbcommon-x11-dev libxcb1-dev \
+            libwayland-dev libfontconfig-dev libvulkan-dev patchelf
+
+      # The client reads its version from apps/desktop/package.json at build time.
+      - name: Align package versions to release version
+        shell: bash
+        run: node scripts/update-release-package-versions.ts "$VERSION"
+
+      - name: Build server bundle
+        shell: bash
+        run: vp run build:desktop:bundle
+
+      - name: Build native helpers
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target "${{ matrix.rust_target }}"
+          if [[ "${{ matrix.platform }}" == "linux" ]]; then
+            cargo build --locked --release --manifest-path native/kde-snap-shot/Cargo.toml --target "${{ matrix.rust_target }}"
+            cargo build --locked --release --manifest-path native/hyprland-snap-shot/Cargo.toml --target "${{ matrix.rust_target }}"
+          fi
+
+      - name: Build client
+        shell: bash
+        run: cargo build --locked --release --manifest-path apps/desktop-gpui/Cargo.toml --target "${{ matrix.rust_target }}"
+
+      # Off Windows, scripts/lib/windows-jsign.ts signs through jsign, as the Electron build does.
+      - name: Install jsign
+        if: matrix.platform == 'win' && inputs.signed
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/jsign"
+          mkdir -p "$dir"
+          curl -fsSL --retry 3 -o "$dir/jsign.jar" https://github.com/ebourg/jsign/releases/download/7.6/jsign-7.6.jar
+          echo "6cf58aa080e7ff82656f320cff8d4a3bff30408df8766806dcba3740dd839fa5  $dir/jsign.jar" | sha256sum -c -
+          printf '#!/bin/sh\nexec java -jar "%s" "$@"\n' "$dir/jsign.jar" > "$dir/jsign"
+          chmod +x "$dir/jsign"
+          echo "T3CODE_JSIGN=$dir/jsign" >> "$GITHUB_ENV"
+
+      - name: Package
+        shell: bash
+        env:
+          # Read only when `signed` is set; build.mjs scrubs them otherwise, as the Electron build does.
+          CSC_LINK: ${{ inputs.signed && secrets.CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ inputs.signed && secrets.CSC_KEY_PASSWORD || '' }}
+          APPLE_API_KEY: ${{ inputs.signed && secrets.APPLE_API_KEY || '' }}
+          APPLE_API_KEY_ID: ${{ inputs.signed && secrets.APPLE_API_KEY_ID || '' }}
+          APPLE_API_ISSUER: ${{ inputs.signed && secrets.APPLE_API_ISSUER || '' }}
+          AZURE_TENANT_ID: ${{ inputs.signed && secrets.AZURE_TENANT_ID || '' }}
+          AZURE_CLIENT_ID: ${{ inputs.signed && secrets.AZURE_CLIENT_ID || '' }}
+          AZURE_CLIENT_SECRET: ${{ inputs.signed && secrets.AZURE_CLIENT_SECRET || '' }}
+          AZURE_TRUSTED_SIGNING_ENDPOINT: ${{ inputs.signed && secrets.AZURE_TRUSTED_SIGNING_ENDPOINT || '' }}
+          AZURE_TRUSTED_SIGNING_ACCOUNT_NAME: ${{ inputs.signed && secrets.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME || '' }}
+          AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME: ${{ inputs.signed && secrets.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME || '' }}
+          AZURE_TRUSTED_SIGNING_PUBLISHER_NAME: ${{ inputs.signed && secrets.AZURE_TRUSTED_SIGNING_PUBLISHER_NAME || '' }}
+        run: |
+          node apps/desktop-gpui/packaging/build.mjs \
+            --platform "${{ matrix.platform }}" \
+            --arch "${{ matrix.arch }}" \
+            --target "${{ matrix.target }}" \
+            --version "$VERSION" \
+            --binary "apps/desktop-gpui/target/${{ matrix.rust_target }}/release/t3-desktop${{ matrix.platform == 'win' && '.exe' || '' }}" \
+            --output-dir release \
+            --require-helpers
+
+      # Per-arch manifests are renamed for scripts/merge-release-update-manifests.ts, as
+      # release-desktop.yml does: macOS x64 and both Windows arches would collide otherwise.
+      - name: Collect release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-publish
+          shopt -s nullglob
+          for file in release/*.{dmg,zip,AppImage,deb,exe,blockmap,yml}; do
+            [[ "$file" == */builder-debug.yml ]] && continue
+            cp "$file" release-publish/
+          done
+          if [[ "${{ matrix.platform }}" == "mac" && "${{ matrix.arch }}" != "arm64" ]]; then
+            for manifest in release-publish/*-mac.yml; do mv "$manifest" "${manifest%.yml}-${{ matrix.arch }}.yml"; done
+          fi
+          if [[ "${{ matrix.platform }}" == "win" ]]; then
+            for manifest in release-publish/*.yml; do mv "$manifest" "${manifest%.yml}-win-${{ matrix.arch }}.yml"; done
+          fi
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-gpui-${{ matrix.platform }}-${{ matrix.arch }}
+          path: release-publish/*
+          if-no-files-found: error
+          compression-level: 0
+
+  manifests:
+    name: Merge update manifests
+    needs: build
+    if: vars.T3CODE_GPUI_RELEASE == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/scripts...
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: desktop-gpui-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Merge update manifests
+        run: node scripts/merge-release-update-manifests.ts release-assets
+
+      - name: Upload release assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-gpui-release
+          path: release-assets/*
+          if-no-files-found: error
+          compression-level: 0

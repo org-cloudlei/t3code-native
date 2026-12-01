@@ -52,6 +52,8 @@ pub fn window_options(cx: &App) -> WindowOptions {
             traffic_light_position: Some(point(px(16.), px(19.))),
         }),
         window_decorations: Some(WindowDecorations::Client),
+        // The WM_CLASS and Wayland app id the desktop entry's StartupWMClass names.
+        app_id: Some(env!("T3_DESKTOP_NAME").into()),
         ..Default::default()
     }
 }

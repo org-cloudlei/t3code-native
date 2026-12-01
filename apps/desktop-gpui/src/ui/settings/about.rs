@@ -33,10 +33,6 @@ const STORES: [(&str, &str, &str, &str); 2] = [
     ),
 ];
 
-/// What the desktop shell's updater reports without an update feed
-/// (`DesktopUpdates.ts`), which this client has no counterpart for yet.
-const NO_FEED: &str = "Automatic updates are not available because no update feed is configured.";
-
 impl SettingsView {
     pub(super) fn render_about(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
@@ -57,8 +53,7 @@ impl SettingsView {
                 })
                 .child(version),
         );
-        let check = sm_outline("about-check-updates", t("Check for Updates"), false, cx)
-            .tooltip(tip(t("Up to date")));
+        let version_row = self.render_version_row(title, cx);
         let track = self.render_update_track_row(cx);
         let mobile = h_flex()
             .gap_2()
@@ -135,11 +130,7 @@ impl SettingsView {
                 cx,
             )
         });
-        let mut app = kit::section(t("App")).child(
-            kit::row("app-version", title)
-                .desc(pretty(NO_FEED))
-                .control(check),
-        );
+        let mut app = kit::section(t("App")).child(version_row);
         app = app.child(track).child(
             kit::row("mobile-app", t("Mobile app"))
                 .desc(pretty(t("Connect to your server from your phone or tablet.")))

@@ -18,6 +18,7 @@ mod state;
 mod stats;
 mod theme;
 mod ui;
+mod update;
 mod voice;
 
 use gpui_kit::*;
@@ -82,7 +83,7 @@ fn main() {
             gpui_kit::init(cx);
             // Names the app in system notifications (and is Windows' AppUserModelID, which toasts
             // need), as Electron's `setAppUserModelId` does.
-            cx.set_app_identity("com.t3tools.t3code", "T3 Code");
+            cx.set_app_identity(env!("T3_APP_ID"), env!("T3_DISPLAY_NAME"));
             // Chromium antialiases text in grayscale on macOS and on Linux desktops that don't
             // ask for LCD rendering; only Windows gets ClearType-style subpixel text.
             if !cfg!(target_os = "windows") {
@@ -105,6 +106,7 @@ fn main() {
             cx.bind_keys([KeyBinding::new(quit_key, Quit, None)]);
             ui::bind_keys(cx);
             state::Stores::init(client, cx);
+            update::init(cx);
             ui::keys::init(cx);
             snapshot::app::init(cx);
             ui::sidebar::intercept_undo(cx).detach();
@@ -180,10 +182,13 @@ fn quit(commands: async_channel::Sender<client::Command>, cx: &mut App) {
             let _ = finished.recv_timeout(Duration::from_secs(7));
         }
         SERVER_STOPPED.store(true, Ordering::Release);
+        // A downloaded update installs once the server is down, then starts the new version.
+        update::install::run_pending()
     });
     cx.spawn(async move |cx| {
-        wait.await;
-        relaunch_if_asked();
+        if !wait.await {
+            relaunch_if_asked();
+        }
         cx.update(|cx| cx.quit());
     })
     .detach();
