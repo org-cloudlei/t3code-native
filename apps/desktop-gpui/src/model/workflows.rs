@@ -3,6 +3,7 @@
 //! and the page's own rules (`components/workflows/workflowPane.logic.ts`,
 //! `WorkflowDefinitionEditor.logic.ts`, `routes/_chat.workflows.tsx`).
 
+use crate::i18n::{t, t_ctx, t_with};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -702,10 +703,10 @@ pub fn default_run_id(groups: &Groups) -> Option<String> {
 /// `workflowTriggerLine`: what starts a workflow, in words.
 pub fn trigger_line(section: &Section) -> String {
     match &section.triggers {
-        None => "No longer registered on this server".into(),
-        Some(_) if section.invoked_only => "Runs as part of other workflows".into(),
-        Some(triggers) if triggers.is_empty() => "Started by hand".into(),
-        Some(triggers) => format!("Starts on {}", triggers.join(", ")),
+        None => t("No longer registered on this server"),
+        Some(_) if section.invoked_only => t("Runs as part of other workflows"),
+        Some(triggers) if triggers.is_empty() => t("Started by hand"),
+        Some(triggers) => t_with("Starts on {triggers}", &[("triggers", &triggers.join(", "))]),
     }
 }
 
@@ -719,20 +720,20 @@ pub enum ListTab {
 impl ListTab {
     pub const ALL: [ListTab; 3] = [ListTab::NeedsYou, ListTab::Running, ListTab::All];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            ListTab::NeedsYou => "Needs you",
-            ListTab::Running => "Running",
-            ListTab::All => "All",
+            ListTab::NeedsYou => t_ctx("Needs you", "tab: workflow runs that wait on the user"),
+            ListTab::Running => t_ctx("Running", "tab: workflow runs under way"),
+            ListTab::All => t_ctx("All", "tab: every workflow run"),
         }
     }
 
     /// What its list says with nothing in it.
-    pub fn nothing(self) -> &'static str {
+    pub fn nothing(self) -> String {
         match self {
-            ListTab::NeedsYou => "Nothing waits on you.",
-            ListTab::Running => "Nothing is running.",
-            ListTab::All => "No runs yet.",
+            ListTab::NeedsYou => t("Nothing waits on you."),
+            ListTab::Running => t("Nothing is running."),
+            ListTab::All => t("No runs yet."),
         }
     }
 }
@@ -963,34 +964,35 @@ pub enum Tone {
 }
 
 /// `workflowRunState`: a run's state as the one word the thread list would use for it.
-pub fn run_state(node: &Node) -> (&'static str, Tone) {
-    const INPUT: (&str, Tone) = ("Needs you", Tone::Input);
+pub fn run_state(node: &Node) -> (String, Tone) {
+    let input = || (t_ctx("Needs you", "workflow run status: it waits on a person"), Tone::Input);
+    let word = |word: &str| t_ctx(word, "workflow run status");
     if !node.questions.is_empty() {
-        return INPUT;
+        return input();
     }
     match node.run.status {
-        RunStatus::Paused => ("Paused", Tone::Failed),
-        RunStatus::Running => ("Working", Tone::Working),
+        RunStatus::Paused => (word("Paused"), Tone::Failed),
+        RunStatus::Running => (word("Working"), Tone::Working),
         RunStatus::Waiting => {
             let detail = node.run.detail.as_deref().unwrap_or("");
             if detail.starts_with("agent ") {
-                ("Working", Tone::Working)
+                (word("Working"), Tone::Working)
             } else if detail.starts_with("sleep ") {
-                ("Sleeping", Tone::Quiet)
+                (word("Sleeping"), Tone::Quiet)
             } else if detail.starts_with("queue ") {
-                ("Queued", Tone::Quiet)
+                (t_ctx("Queued", "workflow run status: it waits for a free place"), Tone::Quiet)
             } else if node.children.iter().any(needs_person) {
                 // Something below it holds it up; say that, not that it idles.
-                INPUT
+                input()
             } else {
-                ("Waiting", Tone::Quiet)
+                (word("Waiting"), Tone::Quiet)
             }
         }
-        RunStatus::Completed => ("Done", Tone::Done),
-        RunStatus::Stopped => ("Stopped", Tone::Quiet),
-        RunStatus::Skipped => ("Skipped", Tone::Quiet),
-        RunStatus::Cancelled => ("Cancelled", Tone::Quiet),
-        RunStatus::Unknown => ("Waiting", Tone::Quiet),
+        RunStatus::Completed => (word("Done"), Tone::Done),
+        RunStatus::Stopped => (word("Stopped"), Tone::Quiet),
+        RunStatus::Skipped => (word("Skipped"), Tone::Quiet),
+        RunStatus::Cancelled => (word("Cancelled"), Tone::Quiet),
+        RunStatus::Unknown => (word("Waiting"), Tone::Quiet),
     }
 }
 
@@ -1011,9 +1013,12 @@ pub fn run_now(node: &Node) -> String {
         let more = node.questions.len() - 1;
         let question = read_question(asked).title;
         return if more > 0 {
-            format!("Asks: {question} and {more} more")
+            t_with(
+                "Asks: {question} and {more} more",
+                &[("question", &question), ("more", &crate::i18n::number(more))],
+            )
         } else {
-            format!("Asks: {question}")
+            t_with("Asks: {question}", &[("question", &question)])
         };
     }
     let below = flatten(&node.children);
@@ -1021,38 +1026,38 @@ pub fn run_now(node: &Node) -> String {
         .iter()
         .find(|child| !child.questions.is_empty() || child.run.status == RunStatus::Paused);
     match run.status {
-        RunStatus::Paused if detail.is_empty() => "A step failed".into(),
+        RunStatus::Paused if detail.is_empty() => t("A step failed"),
         RunStatus::Paused => first_line(detail),
-        RunStatus::Running => "Running its own steps".into(),
+        RunStatus::Running => t("Running its own steps"),
         RunStatus::Waiting | RunStatus::Unknown => {
             if let Some(holding) = holding {
                 return format!("{}: {}", holding.run.title, run_now(holding));
             }
             if let Some(step) = detail.strip_prefix("agent ") {
-                return format!("{step} is working");
+                return t_with("{step} is working", &[("step", step)]);
             }
             if let Some(step) = detail.strip_prefix("sleep ") {
-                return format!("Sleeping at {step}");
+                return t_with("Sleeping at {step}", &[("step", step)]);
             }
             if let Some(pool) = detail.strip_prefix("queue ") {
-                return format!("Queued for {pool}");
+                return t_with("Queued for {pool}", &[("pool", pool)]);
             }
             let open: Vec<&&Node> = below.iter().filter(|child| !child.run.ended()).collect();
             if !open.is_empty() {
                 return if open.len() == 1 {
-                    format!("Runs {}", open[0].run.title)
+                    t_with("Runs {run}", &[("run", &open[0].run.title)])
                 } else {
-                    format!("{} runs under way", open.len())
+                    t_with("{count} runs under way", &[("count", &crate::i18n::number(open.len()))])
                 };
             }
             if detail.is_empty() {
-                "Waiting".into()
+                t_ctx("Waiting", "what a workflow run is doing now")
             } else {
-                format!("Waiting for {detail}")
+                t_with("Waiting for {step}", &[("step", detail)])
             }
         }
         RunStatus::Completed => match result_lines(&run.result).into_iter().next() {
-            None => "Finished".into(),
+            None => t_ctx("Finished", "what a workflow run is doing now"),
             Some(line) => first_line(&match line.label {
                 None => line.value,
                 Some(label) => format!("{label}: {}", line.value),
@@ -1060,7 +1065,7 @@ pub fn run_now(node: &Node) -> String {
         },
         RunStatus::Stopped | RunStatus::Skipped | RunStatus::Cancelled => {
             if detail.is_empty() {
-                "Ended early".into()
+                t("Ended early")
             } else {
                 first_line(detail)
             }
@@ -1743,55 +1748,56 @@ fn to_fixed_1(value: f64) -> String {
 
 /// `formatDuration` (`packages/shared/src/orchestrationTimingCopy.ts`).
 pub fn format_duration(ms: i64) -> String {
+    let n = crate::i18n::number;
     if ms < 0 {
-        return "0ms".into();
+        return t_with("{ms}ms", &[("ms", "0")]);
     }
     if ms < 1_000 {
-        return format!("{}ms", ms.max(1));
+        return t_with("{ms}ms", &[("ms", &n(ms.max(1)))]);
     }
     if ms < 10_000 {
         let tenths = (ms as f64 / 100.).round() / 10.;
-        return format!("{tenths}s");
+        return t_with("{seconds}s", &[("seconds", &crate::i18n::number(tenths))]);
     }
     let total = (ms as f64 / 1_000.).round() as i64;
     if total < 60 {
-        return format!("{total}s");
+        return t_with("{seconds}s", &[("seconds", &n(total))]);
     }
     let (hours, minutes, seconds) = (total / 3_600, (total % 3_600) / 60, total % 60);
     if hours == 0 {
-        return format!("{minutes}m {seconds}s");
+        return t_with("{minutes}m {seconds}s", &[("minutes", &n(minutes)), ("seconds", &n(seconds))]);
     }
     if minutes > 0 {
-        return format!("{hours}h {minutes}m {seconds}s");
+        return t_with(
+            "{hours}h {minutes}m {seconds}s",
+            &[("hours", &n(hours)), ("minutes", &n(minutes)), ("seconds", &n(seconds))],
+        );
     }
     if seconds > 0 {
-        format!("{hours}h {seconds}s")
+        t_with("{hours}h {seconds}s", &[("hours", &n(hours)), ("seconds", &n(seconds))])
     } else {
-        format!("{hours}h")
+        t_with("{hours}h", &[("hours", &n(hours))])
     }
 }
 
 /// `workflowStepTime`: one shape down a column: 0.3s, 9.7s, 12s, then minutes.
 pub fn step_time(ms: i64) -> String {
     if ms < 9_950 && ms % 1000 != 0 {
-        return format!("{}s", to_fixed_1(ms.max(100) as f64 / 1000.));
+        return t_with("{seconds}s", &[("seconds", &to_fixed_1(ms.max(100) as f64 / 1000.))]);
     }
     let seconds = (ms as f64 / 1000.).round() as i64;
     if seconds < 60 {
-        return format!("{seconds}s");
+        return t_with("{seconds}s", &[("seconds", &crate::i18n::number(seconds))]);
     }
     format_duration(ms)
 }
 
 /// `{count, selectordinal, …} try`.
 pub fn nth_try(count: u32) -> String {
-    let suffix = match (count % 10, count % 100) {
-        (1, n) if n != 11 => "st",
-        (2, n) if n != 12 => "nd",
-        (3, n) if n != 13 => "rd",
-        _ => "th",
-    };
-    format!("{count}{suffix} try")
+    t_with(
+        "{count, selectordinal, one {{count}st try} two {{count}nd try} few {{count}rd try} other {{count}th try}}",
+        &[("count", &crate::i18n::number(count))],
+    )
 }
 
 /// `formatModelSlugName` (`packages/shared/src/model.ts`).

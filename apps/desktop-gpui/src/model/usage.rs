@@ -3,6 +3,7 @@
 //! the web's `components/usage/usage*.ts` do, for the one environment this client serves.
 
 use super::config::Provider;
+use crate::i18n::{t, t_with};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
@@ -536,7 +537,10 @@ pub fn source_messages(summary: &Summary, hidden: &dyn Fn(&str) -> bool) -> Vec<
         }
     }
     if malformed > 0 {
-        messages.push(malformed_warning(malformed));
+        messages.push(t_with(
+            "{count, plural, one {{count} malformed or inconsistent usage record was skipped; usage may be incomplete.} other {{count} malformed or inconsistent usage records were skipped; usage may be incomplete.}}",
+            &[("count", &crate::i18n::number(malformed))],
+        ));
     }
     messages
 }
@@ -573,13 +577,13 @@ pub fn unanswered_access(
 }
 
 /// `usageAccessReadsLabel`.
-pub fn access_reads_label(driver: &str) -> &'static str {
+pub fn access_reads_label(driver: &str) -> String {
     match driver {
-        "claudeAgent" | "grok" => "Session history and sign-in",
-        "opencode" => "Usage database and Go key",
-        "antigravity" => "Conversation history",
-        "cursor" => "Account usage from Cursor",
-        _ => "Session history",
+        "claudeAgent" | "grok" => t("Session history and sign-in"),
+        "opencode" => t("Usage database and Go key"),
+        "antigravity" => t("Conversation history"),
+        "cursor" => t("Account usage from Cursor"),
+        _ => t("Session history"),
     }
 }
 
@@ -614,6 +618,36 @@ pub fn format_usd(value: f64) -> String {
         group_thousands(&(cents / 100).to_string()),
         cents % 100
     )
+}
+
+/// `formatUsd(value, locale)`: `Intl.NumberFormat(locale, { style: "currency", currency: "USD" })`
+/// in the active language.
+pub fn format_usd_local(value: f64) -> String {
+    let locale = crate::i18n::locale();
+    if locale == "en" {
+        return format_usd(value);
+    }
+    let cents = (value.abs() * 100.).round() as u64;
+    let amount = crate::i18n::number(format!("{}.{:02}", cents / 100, cents % 100));
+    let sign = match (value < 0. && cents > 0, locale) {
+        (false, _) => "",
+        (true, "sv") => "\u{2212}",
+        (true, _) => "-",
+    };
+    match locale {
+        "ja" => format!("{sign}${amount}"),
+        "ko" | "zh" => format!("{sign}US${amount}"),
+        "pt-BR" => format!("{sign}US$\u{a0}{amount}"),
+        "es" | "sv" => format!("{sign}{amount}\u{a0}US$"),
+        "fr" => format!("{sign}{amount}\u{a0}$US"),
+        "pl" => format!("{sign}{amount}\u{a0}USD"),
+        _ => format!("{sign}{amount}\u{a0}$"),
+    }
+}
+
+/// `formatCount(value, locale)` in the active language.
+pub fn format_count_local(value: f64) -> String {
+    crate::i18n::number(value.round() as i64)
 }
 
 /// `formatCount`.
@@ -667,28 +701,86 @@ pub fn format_percent(share: f64) -> String {
     format!("{percent:.1}%")
 }
 
-/// `formatDayShort`: `Jan 5`.
+/// `formatDayShort(day, locale)`: `Jan 5`, or `Intl.DateTimeFormat(locale, { month: "short",
+/// day: "numeric" })` in another language.
 pub fn format_day_short(day: &str) -> String {
     let parts: Vec<u32> = day.split('-').filter_map(|p| p.parse().ok()).collect();
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    match parts.as_slice() {
-        [_, month, day] if (1..=12).contains(month) => format!("{} {day}", MONTHS[*month as usize - 1]),
-        _ => day.to_owned(),
+    let [_, month, day_of_month] = parts.as_slice() else {
+        return day.to_owned();
+    };
+    if !(1..=12).contains(month) {
+        return day.to_owned();
+    }
+    let index = *month as usize - 1;
+    let name = |names: [&'static str; 12]| names[index];
+    let d = day_of_month;
+    match crate::i18n::locale() {
+        "de" => format!(
+            "{d}. {}",
+            name(["Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli", "Aug.", "Sept.", "Okt.", "Nov.", "Dez."])
+        ),
+        "es" => format!(
+            "{d} {}",
+            name(["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic"])
+        ),
+        "fr" => format!(
+            "{d} {}",
+            name(["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."])
+        ),
+        "pl" => format!(
+            "{d} {}",
+            name(["sty", "lut", "mar", "kwi", "maj", "cze", "lip", "sie", "wrz", "paź", "lis", "gru"])
+        ),
+        "pt-BR" => format!(
+            "{d} de {}",
+            name(["jan.", "fev.", "mar.", "abr.", "mai.", "jun.", "jul.", "ago.", "set.", "out.", "nov.", "dez."])
+        ),
+        "ru" => format!(
+            "{d} {}",
+            name(["янв.", "февр.", "мар.", "апр.", "мая", "июн.", "июл.", "авг.", "сент.", "окт.", "нояб.", "дек."])
+        ),
+        "sv" => format!(
+            "{d} {}",
+            name(["jan.", "feb.", "mars", "apr.", "maj", "juni", "juli", "aug.", "sep.", "okt.", "nov.", "dec."])
+        ),
+        "ja" | "zh" => format!("{month}月{d}日"),
+        "ko" => format!("{month}월 {d}일"),
+        _ => format!(
+            "{} {d}",
+            name(["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"])
+        ),
     }
 }
 
-/// `formatHourShort` in the viewer's zone, 12-hour: `3 PM`.
+/// `formatHourShort(hourStart, zone, hour12, locale)` in the viewer's zone: `3 PM` or `15:00`,
+/// as `Intl.DateTimeFormat` writes the hour in the active language.
 pub fn format_hour_short(hour_start: &str, hour12: bool) -> String {
     let Ok(at) = chrono::DateTime::parse_from_rfc3339(hour_start) else {
         return hour_start.to_owned();
     };
     let local = at.with_timezone(&chrono::Local);
-    if hour12 {
-        local.format("%-I %p").to_string()
-    } else {
-        local.format("%H:00").to_string()
+    let locale = crate::i18n::locale();
+    if !hour12 {
+        let hour = local.format("%H:00");
+        return match locale {
+            "de" => format!("{hour} Uhr"),
+            "fr" => format!("{hour} h"),
+            "ja" => format!("{hour}時"),
+            "zh" => format!("{hour}时"),
+            "ko" => format!("{hour}시"),
+            _ => hour.to_string(),
+        };
+    }
+    let hour = local.format("%-I");
+    let pm = local.format("%p").to_string() == "PM";
+    let pick = |am: &'static str, after: &'static str| if pm { after } else { am };
+    match locale {
+        "es" => format!("{hour} {}", pick("a. m.", "p. m.")),
+        "sv" => format!("{hour} {}", pick("fm", "em")),
+        "ja" => format!("{}{hour}時", pick("午前", "午後")),
+        "ko" => format!("{} {hour}시", pick("오전", "오후")),
+        "zh" => format!("{}{hour}时", pick("上午", "下午")),
+        _ => format!("{hour} {}", pick("AM", "PM")),
     }
 }
 
@@ -776,11 +868,11 @@ impl LimitWindow {
     pub fn resets_in(&self, now: i64) -> Option<String> {
         let at = self.resets_ms()?;
         Some(if at <= now {
-            "resets now".into()
+            t("resets now")
         } else if at - now < MINUTE {
-            "Resets momentarily".into()
+            t("Resets momentarily")
         } else {
-            format!("resets in {}", format_duration(at - now))
+            t_with("resets in {duration}", &[("duration", &format_duration(at - now))])
         })
     }
 }
@@ -789,12 +881,13 @@ impl LimitWindow {
 pub fn format_duration(ms: i64) -> String {
     let ms = ms.max(0);
     let (days, hours, minutes) = (ms / DAY, (ms % DAY) / HOUR, (ms % HOUR) / MINUTE);
+    let n = crate::i18n::number;
     if days > 0 {
-        format!("{days}d {hours}h")
+        t_with("{days}d {hours}h", &[("days", &n(days)), ("hours", &n(hours))])
     } else if hours > 0 {
-        format!("{hours}h {minutes}m")
+        t_with("{hours}h {minutes}m", &[("hours", &n(hours)), ("minutes", &n(minutes))])
     } else {
-        format!("{minutes}m")
+        t_with("{minutes}m", &[("minutes", &n(minutes))])
     }
 }
 
@@ -845,13 +938,13 @@ pub fn limit_pools(providers: &[Provider], hidden: &dyn Fn(&str) -> bool) -> (Ve
             reason == Some("unsupported") && (message.is_none() || limits.get("externalUsage").is_some());
         if !bare_unsupported {
             let notice = if limits.get("needsUsageAccess").and_then(Value::as_bool) == Some(true) {
-                Some("Allow usage access to show this agent's limits.".to_owned())
+                Some(t("Allow usage access to show this agent's limits."))
             } else if reason == Some("unsupported") {
-                Some(message.clone().unwrap_or_else(|| "This account has no subscription limits.".into()))
+                Some(message.clone().unwrap_or_else(|| t("This account has no subscription limits.")))
             } else if reason == Some("probeFailed") {
-                Some(message.clone().unwrap_or_else(|| "Could not read limits.".into()))
+                Some(message.clone().unwrap_or_else(|| t("Could not read limits.")))
             } else if windows.is_empty() {
-                Some("No limits reported.".into())
+                Some(t("No limits reported."))
             } else {
                 None
             };
@@ -900,19 +993,27 @@ pub fn provider_line(totals: Option<&ProviderTotals>, metric: &str) -> String {
         )
     });
     if metric == "cost" {
-        format!("{} of cost · {} tokens", format_percent(share), format_tokens(tokens))
+        t_with(
+            "{share} of cost · {tokens} {n, plural, one {token} other {tokens}}",
+            &[
+                ("share", &format_percent(share)),
+                ("tokens", &format_tokens(tokens)),
+                ("n", &tokens.round().to_string()),
+            ],
+        )
     } else {
-        format!("{} of tokens · {}", format_percent(share), format_usd(cost))
+        t_with(
+            "{share} of tokens · {cost}",
+            &[("share", &format_percent(share)), ("cost", &format_usd_local(cost))],
+        )
     }
 }
 
 pub fn sessions_label(count: f64) -> String {
-    let formatted = format_count(count);
-    if count.round() == 1. {
-        format!("{formatted} session")
-    } else {
-        format!("{formatted} sessions")
-    }
+    t_with(
+        "{count, plural, one {{formatted} session} other {{formatted} sessions}}",
+        &[("count", &count.to_string()), ("formatted", &format_count_local(count))],
+    )
 }
 
 /// `modelShare`: an unpriced model has no share of cost.

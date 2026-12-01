@@ -2,7 +2,9 @@
 //! `UsageLimitsPooled.tsx`, `UsageShareBar.tsx`): cost and tokens from `server.getUsageSummary`,
 //! subscription limits from the providers' `usageLimits`, and the usage access question.
 
+use crate::i18n::{t_jsx, t_jsx_ctx};
 use super::{Menus, item, menu_layer, menu_panel};
+use crate::i18n::{t, t_ctx, t_text, t_with};
 use crate::model::page_prefs::{self, USAGE_PREFERENCES};
 use crate::model::usage::{self as model, AccessRequest, Merged, Prefs, Summary};
 use crate::state::{Page, Route, Stores};
@@ -189,7 +191,7 @@ impl UsageView {
                         }
                         _ => {
                             this.loading = false;
-                            this.error = Some("This environment could not report usage.".into());
+                            this.error = Some(t("This environment could not report usage."));
                             cx.notify();
                             true
                         }
@@ -313,9 +315,9 @@ impl UsageView {
                 this.saving = false;
                 if let Some(error) = failure {
                     let text = if error.is_empty() {
-                        "Could not save usage access".to_owned()
+                        t("Could not save usage access")
                     } else {
-                        format!("Could not save usage access: {error}")
+                        format!("{}: {error}", t("Could not save usage access"))
                     };
                     this.stores.notify_error(text, cx);
                 } else {
@@ -415,10 +417,13 @@ impl UsageView {
             .filter(|p| !self.prefs.hidden(p))
             .collect();
         let providers_label = match visible.len() {
-            n if n == model::PROVIDERS.len() => "All providers".to_owned(),
-            0 => "No providers".to_owned(),
+            n if n == model::PROVIDERS.len() => t("All providers"),
+            0 => t("No providers"),
             1 => model::provider_label(visible[0]).to_owned(),
-            n => format!("{n} providers"),
+            n => t_with(
+                "{count, plural, one {{count} providers} other {{count} providers}}",
+                &[("count", &crate::i18n::number(n))],
+            ),
         };
         let has_issue = !limits && (self.error.is_some() || self.summary.as_ref().is_some_and(|s| !s.compatible()));
         let inline = |id: &'static str, label: String, warn: bool, this: &Self, cx: &mut Context<Self>| {
@@ -453,7 +458,7 @@ impl UsageView {
                     cx.notify();
                 }))
         };
-        let environments = inline("usage-environments", "All environments".into(), has_issue, self, cx);
+        let environments = inline("usage-environments", t("All environments"), has_issue, self, cx);
         let providers = inline("usage-providers", providers_label, false, self, cx);
         let separator = || {
             div()
@@ -467,7 +472,7 @@ impl UsageView {
                 "usage-period",
                 model::WINDOWS
                     .iter()
-                    .map(|(days, label)| (days.to_string(), (*label).to_owned()))
+                    .map(|(days, label)| (days.to_string(), t(label)))
                     .collect(),
                 &self.prefs.window_days.to_string(),
                 |this, value, cx| {
@@ -482,13 +487,13 @@ impl UsageView {
             "usage-metric",
             model::METRICS
                 .iter()
-                .map(|(value, label)| ((*value).to_owned(), (*label).to_owned()))
+                .map(|(value, label)| ((*value).to_owned(), t(label)))
                 .collect(),
             &self.prefs.metric.clone(),
             |this, value, cx| this.select_metric(&value, cx),
             cx,
         );
-        let refresh_label = if limits { "Refresh limits" } else { "Refresh usage" };
+        let refresh_label = if limits { t("Refresh limits") } else { t("Refresh usage") };
         let ghost = |id: &'static str, icon: Lucide, size: f32| {
             let accent = theme.accent;
             div()
@@ -523,7 +528,7 @@ impl UsageView {
                             .gap_3()
                             .tw_sm()
                             .font_weight(FontWeight::MEDIUM)
-                            .child(div().flex_none().text_color(theme.muted_foreground).child("Usage"))
+                            .child(div().flex_none().text_color(theme.muted_foreground).child(t_jsx("Usage")))
                             .child(separator())
                             .child(environments)
                             .child(separator())
@@ -546,7 +551,7 @@ impl UsageView {
             )
             .child(
                 ghost("usage-close", Lucide::X, 16.)
-                    .tooltip(tip("Close"))
+                    .tooltip(tip(t_jsx("Close (Esc)")))
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
     }
@@ -635,13 +640,13 @@ impl UsageView {
                             .tw(20., 27.5)
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.foreground)
-                            .child("Show agent usage?"),
+                            .child(t_jsx("Show agent usage?")),
                     )
                     .child(
                         div()
                             .tw_sm()
                             .text_color(theme.muted_foreground)
-                            .child("T3 Code reads these from each agent, system-wide. Pick which agents to allow."),
+                            .child(t_jsx("T3 Code reads these from each agent, system-wide. Pick which agents to allow.")),
                     ),
             )
             .child(kit::group(rows, cx))
@@ -650,12 +655,12 @@ impl UsageView {
                     .justify_end()
                     .gap_2()
                     .child(
-                        dialog::button("usage-deny", None, "Don't allow", Variant::Outline, cx)
+                        dialog::button("usage-deny", None, t_jsx("Don't allow"), Variant::Outline, cx)
                             .when(self.saving, |d| d.opacity(0.64))
                             .on_click(cx.listener(move |this, _, _, cx| this.answer(false, deny.clone(), cx))),
                     )
                     .child(
-                        dialog::button("usage-allow", None, "Allow", Variant::Primary, cx)
+                        dialog::button("usage-allow", None, t_jsx("Allow"), Variant::Primary, cx)
                             .when(self.saving || none_selected, |d| d.opacity(0.64).cursor_default())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let none = allow.iter().all(|p| this.declined.contains(&p.instance_id));
@@ -680,7 +685,7 @@ impl UsageView {
                 div()
                     .tw_sm()
                     .text_color(theme.muted_foreground)
-                    .child("No provider on the selected environments reports subscription limits."),
+                    .child(t_jsx("No provider on the selected environments reports subscription limits.")),
             );
         }
         for pool in pools {
@@ -715,17 +720,31 @@ impl UsageView {
                 let remaining = window.remaining();
                 let pace = window.pace(now);
                 let pace_icon = pace.map(|p| match p {
-                    "ahead" => (Lucide::TrendingUp, "Ahead of pace: spending faster than the window elapses"),
-                    "under" => (Lucide::TrendingDown, "Under pace: headroom left for the rest of the window"),
-                    _ => (Lucide::Gauge, "On pace with the window"),
+                    "ahead" => (Lucide::TrendingUp, t("Ahead of pace: spending faster than the window elapses")),
+                    "under" => (Lucide::TrendingDown, t("Under pace: headroom left for the rest of the window")),
+                    _ => (Lucide::Gauge, t("On pace with the window")),
                 });
                 let time_left = window.pace_remaining(now);
                 let resets = window.resets_in(now);
-                let summary = match (&resets, time_left) {
-                    (Some(r), Some(t)) => format!("{}: {remaining}% left, {t}% of the window left, {r}", window.label),
-                    (Some(r), None) => format!("{}: {remaining}% left, {r}", window.label),
-                    (None, Some(t)) => format!("{}: {remaining}% left, {t}% of the window left", window.label),
-                    (None, None) => format!("{}: {remaining}% left", window.label),
+                let label = window.label.as_str();
+                let percent = remaining.to_string();
+                let summary = match (&resets, time_left.map(|l| l.to_string())) {
+                    (Some(r), Some(left)) => t_with(
+                        "{label}: {remaining}% left, {timeLeft}% of the window left, {resetsIn}",
+                        &[("label", label), ("remaining", &percent), ("timeLeft", &left), ("resetsIn", r)],
+                    ),
+                    (Some(r), None) => t_with(
+                        "{label}: {remaining}% left, {resetsIn}",
+                        &[("label", label), ("remaining", &percent), ("resetsIn", r)],
+                    ),
+                    (None, Some(left)) => t_with(
+                        "{label}: {remaining}% left, {timeLeft}% of the window left",
+                        &[("label", label), ("remaining", &percent), ("timeLeft", &left)],
+                    ),
+                    (None, None) => t_with(
+                        "{label}: {remaining}% left",
+                        &[("label", label), ("remaining", &percent)],
+                    ),
                 };
                 let bar = div()
                     .id(SharedString::from(format!("limit-{}-{}", pool.driver, window.id)))
@@ -804,7 +823,7 @@ impl UsageView {
                                                 .gap_2()
                                                 .tw_sm()
                                                 .text_color(theme.muted_foreground)
-                                                .child("left")
+                                                .child(t_jsx_ctx("left", "remaining usage percentage"))
                                                 .when_some(pace_icon, |d, (icon, label)| {
                                                     d.child(
                                                         div()
@@ -879,7 +898,7 @@ impl UsageView {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.foreground)
                         .child(if metric == "cost" {
-                            model::format_usd(merged.cost_usd)
+                            model::format_usd_local(merged.cost_usd)
                         } else {
                             model::format_tokens(merged.total_tokens)
                         }),
@@ -890,14 +909,15 @@ impl UsageView {
                         .tw_xs()
                         .text_color(theme.muted_foreground)
                         .child(fade(div().child(model::sessions_label(merged.sessions))))
-                        .when(metric == "cost", |d| d.child("· API estimate"))
+                        .when(metric == "cost", |d| d.child(format!("· {}", t("API estimate"))))
                         .when(metric == "cost" && merged.unpriced_share > 0., |d| {
                             d.child(
                                 div()
                                     .id("usage-unpriced")
-                                    .tooltip(tip(format!(
-                                        "API estimate excludes {} unpriced records.",
-                                        model::format_percent(merged.unpriced_share)
+                                    .tooltip(tip(t_text(
+                                        "API estimate excludes {1} unpriced records.",
+                                        &[&model::format_percent(merged.unpriced_share)],
+                                        None,
                                     )))
                                     .child(lucide(Lucide::Info).size(px(12.))),
                             )
@@ -938,7 +958,7 @@ impl UsageView {
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.foreground)
                                     .child(if metric == "cost" {
-                                        model::format_usd(totals.map_or(0., |t| t.cost_usd))
+                                        model::format_usd_local(totals.map_or(0., |t| t.cost_usd))
                                     } else {
                                         model::format_tokens(totals.map_or(0., |t| t.total_tokens))
                                     }),
@@ -953,10 +973,10 @@ impl UsageView {
             );
         }
         let chart_title = match (hourly, metric) {
-            (true, "tokens") => "Hourly processed tokens",
-            (true, _) => "Hourly cost",
-            (false, "tokens") => "Daily processed tokens",
-            (false, _) => "Daily cost",
+            (true, "tokens") => t("Hourly processed tokens"),
+            (true, _) => t("Hourly cost"),
+            (false, "tokens") => t("Daily processed tokens"),
+            (false, _) => t("Daily cost"),
         };
         let right = v_flex()
             .flex_1()
@@ -970,7 +990,7 @@ impl UsageView {
                     .child(chart_title),
             )
             .child(self.render_chart(merged, &providers, metric, hourly, cx));
-        let metric_cell = |label: &'static str, value: String| {
+        let metric_cell = |label: String, value: String| {
             v_flex()
                 .min_w_0()
                 .gap(px(2.))
@@ -985,16 +1005,16 @@ impl UsageView {
         };
         let totals = v_flex()
             .gap_2()
-            .child(div().tw_sm().font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child("Totals"))
+            .child(div().tw_sm().font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(t_jsx("Totals")))
             .child(
                 h_flex()
                     .py_1()
                     .gap_6()
-                    .child(metric_cell("Processed tokens", model::format_tokens(merged.total_tokens)).flex_1())
-                    .child(metric_cell("Cached input", model::format_tokens(merged.cached_input_tokens)).flex_1())
-                    .child(metric_cell("Uncached input", model::format_tokens(merged.uncached_input_tokens)).flex_1())
-                    .child(metric_cell("Output", model::format_tokens(merged.output_tokens)).flex_1())
-                    .child(metric_cell("Cache savings", model::format_usd(merged.cache_savings_usd)).flex_1()),
+                    .child(metric_cell(t("Processed tokens"), model::format_tokens(merged.total_tokens)).flex_1())
+                    .child(metric_cell(t("Cached input"), model::format_tokens(merged.cached_input_tokens)).flex_1())
+                    .child(metric_cell(t("Uncached input"), model::format_tokens(merged.uncached_input_tokens)).flex_1())
+                    .child(metric_cell(t_ctx("Output", "output tokens"), model::format_tokens(merged.output_tokens)).flex_1())
+                    .child(metric_cell(t("Cache savings"), model::format_usd_local(merged.cache_savings_usd)).flex_1()),
             );
         let shares = (merged.total_tokens > 0.).then(|| {
             let ink = |percent: f32| theme.background.blend(theme.foreground.opacity(percent / 100.));
@@ -1015,12 +1035,12 @@ impl UsageView {
                     ("Other", if unsplit >= 0.005 { unsplit } else { 0. }, ink(44.)),
                 ]
             };
-            let label = if metric == "tokens" { "Tokens by type" } else { "Cost by type" };
+            let label = if metric == "tokens" { t("Tokens by type") } else { t("Cost by type") };
             let format = move |value: f64| {
                 if metric == "tokens" {
                     model::format_tokens(value)
                 } else {
-                    model::format_usd(value)
+                    model::format_usd_local(value)
                 }
             };
             let mut row = h_flex().items_start().gap_12().children(share_bar(label, segments, format, cx));
@@ -1028,13 +1048,13 @@ impl UsageView {
             if metric == "cost" && fast + ultrafast > 0. {
                 let (standard, fast, ultrafast, _) = merged.speed;
                 row = row.children(share_bar(
-                    "Cost by speed",
+                    t("Cost by speed"),
                     vec![
                         ("Standard", standard, ink(34.)),
                         ("Fast", fast, ink(66.)),
                         ("Ultrafast", ultrafast, ink(100.)),
                     ],
-                    model::format_usd,
+                    model::format_usd_local,
                     cx,
                 ));
             }
@@ -1098,7 +1118,7 @@ impl UsageView {
             .fold(0., f64::max);
         let format = |v: f64| {
             if metric == "cost" {
-                model::format_usd(v)
+                model::format_usd_local(v)
             } else {
                 model::format_tokens(v)
             }
@@ -1186,8 +1206,8 @@ impl UsageView {
         let toggle = self.segmented(
             "usage-breakdown",
             vec![
-                ("model".into(), "Model".into()),
-                ("time".into(), if hourly { "Hour".into() } else { "Day".into() }),
+                ("model".into(), t("Model")),
+                ("time".into(), if hourly { t("Hour") } else { t("Day") }),
             ],
             if by_time { "time" } else { "model" },
             |this, value, cx| {
@@ -1218,7 +1238,7 @@ impl UsageView {
                 .text_center()
                 .tw_sm()
                 .text_color(theme.muted_foreground)
-                .child("No activity in this window.")
+                .child(t_jsx("No activity in this window."))
         };
         let table = if !by_time {
             let mut models = merged.models.clone();
@@ -1231,10 +1251,10 @@ impl UsageView {
                 .fold(0., f64::max);
             let mut table = v_flex().w_full().tw_sm().child(head(vec![
                 ("#".into(), false),
-                ("Model".into(), true),
-                ("Cost".into(), false),
-                ("Share".into(), false),
-                ("Tokens".into(), false),
+                (t_jsx("Model"), true),
+                (t_jsx("Cost"), false),
+                (t_jsx_ctx("Share", "column heading, percentage share"), false),
+                (t_jsx("Tokens"), false),
             ]));
             if models.is_empty() {
                 table = table.child(empty_row());
@@ -1283,9 +1303,9 @@ impl UsageView {
                                 .text_right()
                                 .text_color(if model_row.cost_unknown() { theme.muted_foreground } else { theme.foreground })
                                 .child(if model_row.cost_unknown() {
-                                    "Unpriced".to_owned()
+                                    t_jsx("Unpriced")
                                 } else {
-                                    model::format_usd(model_row.cost_usd)
+                                    model::format_usd_local(model_row.cost_usd)
                                 }),
                         )
                         .child(
@@ -1307,10 +1327,10 @@ impl UsageView {
             }
             table
         } else {
-            let mut cells = vec![(if hourly { "Hour" } else { "Day" }.to_owned(), true)];
+            let mut cells = vec![(if hourly { t("Hour") } else { t("Day") }, true)];
             cells.extend(providers.iter().map(|p| (model::provider_label(p).to_owned(), false)));
-            cells.push(("Total".into(), false));
-            cells.push(("Tokens".into(), false));
+            cells.push((t_jsx("Total"), false));
+            cells.push((t_jsx("Tokens"), false));
             let mut table = v_flex().w_full().tw_sm().child(head(cells));
             let periods: Vec<&model::Period> = if hourly { merged.hourly.iter().rev().collect() } else { merged.daily.iter().rev().collect() };
             if periods.is_empty() {
@@ -1337,7 +1357,7 @@ impl UsageView {
                                 .pl_4()
                                 .text_right()
                                 .text_color(theme.muted_foreground)
-                                .child(model::format_usd(period.by_provider.get(p).map_or(0., |c| c.0)))
+                                .child(model::format_usd_local(period.by_provider.get(p).map_or(0., |c| c.0)))
                         }))
                         .child(
                             div()
@@ -1346,7 +1366,7 @@ impl UsageView {
                                 .pl_4()
                                 .text_right()
                                 .text_color(theme.foreground)
-                                .child(model::format_usd(period.cost_usd)),
+                                .child(model::format_usd_local(period.cost_usd)),
                         )
                         .child(
                             div()
@@ -1368,7 +1388,7 @@ impl UsageView {
                 h_flex()
                     .justify_between()
                     .gap_3()
-                    .child(div().tw_sm().font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child("Breakdown"))
+                    .child(div().tw_sm().font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(t_jsx("Breakdown")))
                     .child(toggle),
             )
             .child(table)
@@ -1380,7 +1400,13 @@ impl UsageView {
         let theme = cx.theme();
         let bar = theme.muted_foreground.opacity(0.15);
         let skel = move |w: Length, h: f32| div().w(w).h(px(h)).rounded(px(6.)).bg(bar);
-        let labels = ["Processed tokens", "Cached input", "Uncached input", "Output", "Cache savings"];
+        let labels = [
+            t("Processed tokens"),
+            t("Cached input"),
+            t("Uncached input"),
+            t_ctx("Output", "output tokens"),
+            t("Cache savings"),
+        ];
         v_flex()
             .gap_6()
             .child(
@@ -1422,12 +1448,12 @@ impl UsageView {
             .child(
                 v_flex()
                     .gap_2()
-                    .child(div().tw_sm().font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child("Totals"))
-                    .child(h_flex().py_1().gap_6().children(labels.iter().map(|label| {
+                    .child(div().tw_sm().font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(t_jsx("Totals")))
+                    .child(h_flex().py_1().gap_6().children(labels.into_iter().map(|label| {
                         v_flex()
                             .flex_1()
                             .gap(px(2.))
-                            .child(div().tw_xs().text_color(theme.muted_foreground).child(*label))
+                            .child(div().tw_xs().text_color(theme.muted_foreground).child(label))
                             .child(skel(px(64.).into(), 24.))
                     }))),
             )
@@ -1440,21 +1466,21 @@ impl UsageView {
         let label = config.environment_label();
         let limits = self.prefs.metric == "limits";
         let status = if self.error.is_some() {
-            "Unavailable"
+            t("Unavailable")
         } else if self.summary.as_ref().is_some_and(|s| !s.compatible()) {
-            "Update required"
+            t("Update required")
         } else if self.loading && self.summary.is_none() {
-            "Scanning…"
+            t("Scanning…")
         } else if self.loading {
-            "Refreshing…"
+            t("Refreshing…")
         } else {
-            "Ready"
+            t_ctx("Ready", "environment usage status")
         };
         let mut panel = menu_panel(224., cx)
             .child(
                 item("usage-env-all", false, true, cx)
                     .child(super::check_slot(true, cx))
-                    .child("All environments"),
+                    .child(t_jsx("All environments")),
             )
             .child(popup::separator(cx))
             .child(
@@ -1491,7 +1517,10 @@ impl UsageView {
                     .border_color(theme.border)
                     .tw_xs()
                     .text_color(theme.muted_foreground)
-                    .child(format!("{}: {error}", config.environment_label())),
+                    .child(t_with(
+                        "{environment}: {error}",
+                        &[("environment", &config.environment_label()), ("error", &error)],
+                    )),
             );
         }
         panel
@@ -1503,7 +1532,7 @@ impl UsageView {
             .child(
                 item("usage-providers-all", false, true, cx)
                     .child(super::check_slot(all, cx))
-                    .child("All providers")
+                    .child(t_jsx("All providers"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.prefs.hidden_providers = if all {
                             Some(model::PROVIDERS.iter().map(|p| p.0.to_owned()).collect())
@@ -1577,7 +1606,7 @@ fn provider_color(kind: &str, cx: &App) -> Hsla {
 
 /// `UsageShareBar`: a split bar over its legend.
 fn share_bar(
-    label: &'static str,
+    label: String,
     segments: Vec<(&'static str, f64, Hsla)>,
     format: impl Fn(f64) -> String,
     cx: &App,
@@ -1594,7 +1623,7 @@ fn share_bar(
             .flex_1()
             .min_w_0()
             .gap(px(10.))
-            .child(div().tw_sm().font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(label))
+            .child(div().tw_sm().font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(label.clone()))
             .child(
                 h_flex()
                     .h(px(8.))
@@ -1611,7 +1640,8 @@ fn share_bar(
                             .when(index + 1 == count, |d| d.rounded_r_full())
                             .bg(*color)
                             .tooltip(tip(format!(
-                                "{name} · {} · {}",
+                                "{} · {} · {}",
+                                t(name),
                                 format(*value),
                                 model::format_percent(*value / total)
                             )))
@@ -1627,7 +1657,7 @@ fn share_bar(
                         h_flex()
                             .gap(px(6.))
                             .child(div().size(px(8.)).rounded(px(2.)).bg(*color))
-                            .child(div().text_color(theme.muted_foreground).child(*name))
+                            .child(div().text_color(theme.muted_foreground).child(t(name)))
                             .child(div().text_color(theme.foreground).child(format(*value)))
                     })),
             )
@@ -1647,9 +1677,9 @@ impl Render for UsageView {
                 .tw_sm()
                 .text_color(theme.muted_foreground)
                 .child(if self.prefs.metric == "limits" {
-                    "Connect an environment to see limits."
+                    t("Connect an environment to see limits.")
                 } else {
-                    "Connect an environment to see usage."
+                    t("Connect an environment to see usage.")
                 })
                 .into_any_element()
         } else if self.prefs.metric == "limits" {

@@ -842,11 +842,6 @@ pub fn resolve_decision(e: &GateEvidence) -> (Decision, bool) {
     }
 }
 
-/// The plural copy the page shows.
-pub fn plural(count: usize, one: &str, other: &str) -> String {
-    if count == 1 { one } else { other }.replace("{count}", &count.to_string())
-}
-
 /// `useProjectImport`'s warning after a run that left something out.
 pub fn import_warning(imported: usize, skipped: usize) -> String {
     let imported_text = || {

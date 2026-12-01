@@ -6,7 +6,9 @@
 use super::textarea::{CompletingTextarea, Frame, Scope, TextareaEvent};
 use crate::model::change_request::Reaction;
 use crate::model::pr_review as logic;
+use crate::i18n::t;
 use crate::ui::dialog::Variant;
+use crate::i18n::{t_jsx, t_jsx_ctx};
 use crate::ui::pages::Anchors;
 use crate::ui::popup;
 use crate::ui::widgets::{Typography, lucide, tip};
@@ -97,7 +99,10 @@ impl Render for MarkdownEditor {
         let preview = self.preview;
         let toggle = segmented(
             SharedString::from(format!("{}-mode", self.id)),
-            vec!["Write".into(), "Preview".into()],
+            vec![
+                t_jsx_ctx("Write", "verb, markdown editor mode").into(),
+                t_jsx_ctx("Preview", "markdown editor mode").into(),
+            ],
             usize::from(preview),
             !saving,
             cx.listener(|this, index: &usize, _, cx| {
@@ -114,7 +119,7 @@ impl Render for MarkdownEditor {
                 .px_3()
                 .py_2()
                 .child(if empty {
-                    div().tw_xs().text_color(theme.muted_foreground).child("Nothing to preview.").into_any_element()
+                    div().tw_xs().text_color(theme.muted_foreground).child(t_jsx("Nothing to preview.")).into_any_element()
                 } else {
                     div()
                         .tw_sm()
@@ -136,14 +141,14 @@ impl Render for MarkdownEditor {
                     .justify_end()
                     .gap_2()
                     .child(
-                        super::parts::xs_button(SharedString::from(format!("{}-cancel", self.id)), None, "Cancel", Variant::Ghost, !saving, cx)
+                        super::parts::xs_button(SharedString::from(format!("{}-cancel", self.id)), None, t_jsx("Cancel"), Variant::Ghost, !saving, cx)
                             .when(!saving, |b| b.on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Cancel)))),
                     )
                     .child(
                         super::parts::xs_button(
                             SharedString::from(format!("{}-save", self.id)),
                             None,
-                            if saving { "Saving..." } else { "Save" },
+                            if saving { t("Saving...") } else { t("Save") },
                             Variant::Outline,
                             can_save,
                             cx,
@@ -215,7 +220,7 @@ pub fn segmented(
 }
 
 /// `PullRequestEditButton`: a ghost pencil that shows while its `group` is hovered.
-pub fn edit_button(id: impl Into<ElementId>, group: impl Into<SharedString>, label: &'static str, cx: &App) -> Stateful<Div> {
+pub fn edit_button(id: impl Into<ElementId>, group: impl Into<SharedString>, label: String, cx: &App) -> Stateful<Div> {
     let group = group.into();
     let color = cx.theme().muted_foreground;
     crate::ui::dialog::button_with(id, None, "", Variant::GhostMuted, true, cx)
@@ -308,14 +313,14 @@ impl Render for TitleEditor {
                     .justify_end()
                     .gap_2()
                     .child(
-                        super::parts::xs_button("pr-title-cancel", None, "Cancel", Variant::Ghost, !saving, cx)
+                        super::parts::xs_button("pr-title-cancel", None, t_jsx("Cancel"), Variant::Ghost, !saving, cx)
                             .when(!saving, |b| b.on_click(cx.listener(|_, _, _, cx| cx.emit(TitleEvent::Cancel)))),
                     )
                     .child(
                         super::parts::xs_button(
                             "pr-title-save",
                             None,
-                            if saving { "Saving..." } else { "Save" },
+                            if saving { t("Saving...") } else { t("Save") },
                             Variant::Outline,
                             !saving && !empty,
                             cx,
@@ -432,7 +437,7 @@ pub fn reaction_bar(
                 .text_color(theme.muted_foreground)
                 .cursor_pointer()
                 .hover(move |s| s.border_color(primary.opacity(0.6)).text_color(foreground))
-                .tooltip(tip("Add a reaction"))
+                .tooltip(tip(t("Add a reaction")))
                 .child(svg().path("icons/smile-plus.svg").size(px(14.)).text_color(theme.muted_foreground))
                 .child(anchors.recorder(anchor))
                 .on_click(move |_, window, cx| on_picker(window, cx)),

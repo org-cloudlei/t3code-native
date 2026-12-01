@@ -258,7 +258,7 @@ pub fn actor_label(
     let login = actor.map_or("ghost", |a| a.login.as_str()).to_owned();
     let named = actor.map_or_else(|| login.clone(), Actor::named);
     let tooltip = match &profile {
-        Some(_) => format!("{named} · Open profile"),
+        Some(_) => format!("{named} · {}", crate::i18n::t("Open profile")),
         None => named,
     };
     let foreground = cx.theme().foreground;
@@ -292,7 +292,7 @@ pub fn actor_label(
 }
 
 /// `PullRequestCheckStatusIcon` for the check's label column.
-pub fn check_row_label(check: &Check) -> &'static str {
+pub fn check_row_label(check: &Check) -> String {
     crate::model::change_request::check_status_label(check)
 }
 

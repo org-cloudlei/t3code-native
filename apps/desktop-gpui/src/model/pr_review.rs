@@ -192,8 +192,8 @@ pub const REACTION_ORDER: [&str; 8] = [
     "thumbs-up", "thumbs-down", "laugh", "hooray", "confused", "heart", "rocket", "eyes",
 ];
 
-pub fn reaction_name(content: &str) -> &'static str {
-    match content {
+pub fn reaction_name(content: &str) -> String {
+    let name = match content {
         "thumbs-up" => "thumbs up",
         "thumbs-down" => "thumbs down",
         "laugh" => "laugh",
@@ -202,16 +202,31 @@ pub fn reaction_name(content: &str) -> &'static str {
         "heart" => "heart",
         "rocket" => "rocket",
         _ => "eyes",
-    }
+    };
+    crate::i18n::t_ctx(name, "reaction emoji name")
 }
 
-/// `formatConjunctionList` in English.
+/// `formatConjunctionList`: `Intl.ListFormat(locale, { type: "conjunction" })` in the active
+/// language.
 pub fn conjunction(parts: &[String]) -> String {
+    let (pair, last, separator) = match crate::i18n::locale() {
+        "de" => (" und ", " und ", ", "),
+        "es" => (" y ", " y ", ", "),
+        "fr" => (" et ", " et ", ", "),
+        "ja" => ("、", "、", "、"),
+        "ko" => (" 및 ", " 및 ", ", "),
+        "pl" => (" i ", " i ", ", "),
+        "pt-BR" => (" e ", " e ", ", "),
+        "ru" => (" и ", " и ", ", "),
+        "sv" => (" och ", " och ", ", "),
+        "zh" => ("和", "和", "、"),
+        _ => (" and ", ", and ", ", "),
+    };
     match parts {
         [] => String::new(),
         [one] => one.clone(),
-        [a, b] => format!("{a} and {b}"),
-        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+        [a, b] => format!("{a}{pair}{b}"),
+        [rest @ .., end] => format!("{}{last}{end}", rest.join(separator)),
     }
 }
 
@@ -221,21 +236,33 @@ pub fn reaction_tooltip(reaction: &Reaction) -> String {
     let count = reaction.count as usize;
     let mut names: Vec<String> = Vec::new();
     if reaction.viewer_has_reacted && reaction.actors.len() < count {
-        names.push("You".into());
+        names.push(crate::i18n::t_ctx("You", "the viewer, in a list of people who reacted"));
     }
     names.extend(reaction.actors.iter().cloned());
     let shown: Vec<String> = names.into_iter().take(3.min(count)).collect();
     let others = count.saturating_sub(shown.len());
     let mut parts = shown.clone();
     if others > 0 {
-        parts.push(match (shown.is_empty(), others) {
-            (false, 1) => "1 other".into(),
-            (false, n) => format!("{n} others"),
-            (true, 1) => "1 person".into(),
-            (true, n) => format!("{n} people"),
+        let others = crate::i18n::number(others);
+        parts.push(if shown.is_empty() {
+            crate::i18n::t_with("{count, plural, one {{count} person} other {{count} people}}", &[("count", &others)])
+        } else {
+            crate::i18n::t_with("{count, plural, one {{count} other} other {{count} others}}", &[("count", &others)])
         });
     }
-    format!("{} reacted with {} emoji", conjunction(&parts), reaction_name(&reaction.content))
+    let names = conjunction(&parts);
+    let names = [("names", names.as_str())];
+    let t_with = crate::i18n::t_with;
+    match reaction.content.as_str() {
+        "thumbs-up" => t_with("{names} reacted with thumbs up emoji", &names),
+        "thumbs-down" => t_with("{names} reacted with thumbs down emoji", &names),
+        "laugh" => t_with("{names} reacted with laugh emoji", &names),
+        "hooray" => t_with("{names} reacted with hooray emoji", &names),
+        "confused" => t_with("{names} reacted with confused emoji", &names),
+        "heart" => t_with("{names} reacted with heart emoji", &names),
+        "rocket" => t_with("{names} reacted with rocket emoji", &names),
+        _ => t_with("{names} reacted with eyes emoji", &names),
+    }
 }
 
 /// `pullRequestReactionsSignature`: changes whenever the host reports different reactions.
@@ -463,20 +490,23 @@ pub fn review_placeholder(verdict: Option<&str>, comments: usize, summary_requir
     }
 }
 
-pub fn verdict_label(verdict: &str) -> &'static str {
+pub fn verdict_label(verdict: &str) -> String {
     match verdict {
-        "approve" => "Approve",
-        "request-changes" => "Request changes",
-        _ => "Comment",
+        "approve" => crate::i18n::t_ctx("Approve", "review verdict"),
+        "request-changes" => crate::i18n::t("Request changes"),
+        _ => crate::i18n::t_ctx("Comment", "review verdict"),
     }
 }
 
 /// The toast a submitted review shows.
 pub fn verdict_sent(verdict: &str, provider: &str) -> String {
     match verdict {
-        "approve" => format!("{} approved", term(provider).title),
-        "request-changes" => "Changes requested".into(),
-        _ => "Review submitted".into(),
+        "approve" => crate::i18n::t_with(
+            "{term, select, mr {Merge request} cr {Change request} other {Pull request}} approved",
+            &[("term", term(provider).kind())],
+        ),
+        "request-changes" => crate::i18n::t("Changes requested"),
+        _ => crate::i18n::t("Review submitted"),
     }
 }
 
@@ -783,11 +813,14 @@ pub fn base_freshness(detail: &Detail) -> Option<(Option<u64>, Vec<String>)> {
 
 pub fn freshness_summary(base: &str, behind: Option<u64>) -> String {
     match behind {
-        None => format!("This branch is out-of-date with {base}."),
-        Some(1) => format!("This branch is out-of-date with {base} by 1 commit."),
-        Some(n) => format!(
-            "This branch is out-of-date with {base} by {} commits.",
-            super::usage::format_count(n as f64)
+        None => crate::i18n::t_with("This branch is out-of-date with {baseBranch}.", &[("baseBranch", base)]),
+        Some(n) => crate::i18n::t_with(
+            "{count, plural, one {This branch is out-of-date with {baseBranch} by {formatted} commit.} other {This branch is out-of-date with {baseBranch} by {formatted} commits.}}",
+            &[
+                ("count", &n.to_string()),
+                ("formatted", &super::usage::format_count_local(n as f64)),
+                ("baseBranch", base),
+            ],
         ),
     }
 }
@@ -1566,9 +1599,11 @@ pub fn stop_file_paths(stop: &GuideStop) -> Vec<String> {
 /// `stopSubline`.
 pub fn stop_subline(stop: &GuideStop) -> String {
     match stop_file_paths(stop).len() {
-        0 => "Context, no code".into(),
-        1 => "1 file".into(),
-        n => format!("{n} files"),
+        0 => crate::i18n::t("Context, no code"),
+        n => crate::i18n::t_with(
+            "{count, plural, one {{count} file} other {{count} files}}",
+            &[("count", &crate::i18n::number(n))],
+        ),
     }
 }
 
@@ -1581,14 +1616,14 @@ pub fn note_marker(index: usize) -> String {
     }
 }
 
-pub fn attention_label(kind: &str) -> &'static str {
-    match kind {
+pub fn attention_label(kind: &str) -> String {
+    crate::i18n::t(match kind {
         "tradeoff" => "A tradeoff to weigh",
         "contract" => "A contract to check",
         "product" => "A product call",
         "accessibility" => "An accessibility call",
         _ => "A risk to judge",
-    }
+    })
 }
 
 /// `excerptRows` on a file's numbered rows: the excerpt's lines, with the removals an added

@@ -3,6 +3,7 @@
 //! review or which labels exist; picks toggle a draft that is sent when the picker closes.
 
 use super::{PullRequestDetailView, parts};
+use crate::i18n::{t, t_with};
 use crate::state::Toast;
 use crate::ui::dialog::Variant;
 use crate::ui::widgets::{Typography, lucide, tip};
@@ -62,10 +63,10 @@ impl PullRequestDetailView {
         let (icon, label, reason) = match kind {
             Kind::Reviewers => (
                 Lucide::UserPlus,
-                "Request a review",
-                "Asking someone to review needs write access on this repository",
+                t("Request a review"),
+                t("Asking someone to review needs write access on this repository"),
             ),
-            Kind::Labels => (Lucide::Tag, "Change labels", "Changing labels needs triage access on this repository"),
+            Kind::Labels => (Lucide::Tag, t("Change labels"), t("Changing labels needs triage access on this repository")),
         };
         let open = self.menus.is_open(kind.menu());
         let accent = cx.theme().accent;
@@ -91,8 +92,8 @@ impl PullRequestDetailView {
         self.menus.toggle(kind.menu());
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(match kind {
-                Kind::Reviewers => "Search people with access",
-                Kind::Labels => "Search labels",
+                Kind::Reviewers => t("Search people with access"),
+                Kind::Labels => t("Search labels"),
             })
         });
         search.update(cx, |state, cx| state.focus(window, cx));
@@ -190,10 +191,12 @@ impl PullRequestDetailView {
                 let _ = this.update(cx, |this, cx| {
                     if let Err(error) = result {
                         let title = match (kind, on) {
-                            (Kind::Reviewers, true) => format!("Could not ask {names} for a review"),
-                            (Kind::Reviewers, false) => format!("Could not take back the review request to {names}"),
-                            (Kind::Labels, true) => format!("Could not add {names}"),
-                            (Kind::Labels, false) => format!("Could not remove {names}"),
+                            (Kind::Reviewers, true) => t_with("Could not ask {logins} for a review", &[("logins", &names)]),
+                            (Kind::Reviewers, false) => {
+                                t_with("Could not take back the review request to {logins}", &[("logins", &names)])
+                            }
+                            (Kind::Labels, true) => t_with("Could not put {names} on", &[("names", &names)]),
+                            (Kind::Labels, false) => t_with("Could not take {names} off", &[("names", &names)]),
                         };
                         this.stores.show_toast(Toast::error(title).error_description(error), cx);
                     }
@@ -226,9 +229,9 @@ impl PullRequestDetailView {
         match (&picker.candidates, &picker.error) {
             (_, Some(error)) => {
                 let label = if kind == Kind::Reviewers {
-                    "The people with access could not be read."
+                    t("The people with access could not be read.")
                 } else {
-                    "The labels could not be read."
+                    t("The labels could not be read.")
                 };
                 list = list.child(div().p_2().tw_xs().text_color(theme.muted_foreground).child(format!("{label} {error}")));
             }
@@ -257,10 +260,10 @@ impl PullRequestDetailView {
                     .collect();
                 if shown.is_empty() {
                     let text = match (kind, query.is_empty()) {
-                        (Kind::Reviewers, true) => "Nobody else has access to this repository.",
-                        (Kind::Reviewers, false) => "Nobody with access matches that.",
-                        (Kind::Labels, true) => "This repository has no labels.",
-                        (Kind::Labels, false) => "No labels match that.",
+                        (Kind::Reviewers, true) => t("Nobody else has access to this repository."),
+                        (Kind::Reviewers, false) => t("Nobody with access matches that."),
+                        (Kind::Labels, true) => t("This repository has no labels."),
+                        (Kind::Labels, false) => t("No label matches that."),
                     };
                     list = list.child(div().p_2().tw_xs().text_color(theme.muted_foreground).child(text));
                 }
@@ -328,7 +331,14 @@ impl PullRequestDetailView {
                             .py(px(6.))
                             .tw_xs()
                             .text_color(theme.muted_foreground)
-                            .child("Only the first page is shown; search to find more."),
+                            .child(match kind {
+                                Kind::Reviewers => t(
+                                    "This repository has more people with access than are listed here. Search to find them.",
+                                ),
+                                Kind::Labels => {
+                                    t("This repository has more labels than are listed here. Apply the rest on the host.")
+                                }
+                            }),
                     );
                 }
             }

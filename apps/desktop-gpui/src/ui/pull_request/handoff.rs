@@ -6,6 +6,7 @@
 use super::PullRequestDetailView;
 use crate::model::pr_review::{self as logic, Finding, Handoff, Subject};
 use crate::model::vcs::EnvMode;
+use crate::i18n::{t, t_ctx, t_with};
 use crate::state::{Route, Toast};
 use crate::ui::composer::ComposerView;
 use gpui_kit::*;
@@ -34,23 +35,26 @@ impl PullRequestDetailView {
         }
         let term = crate::model::change_request::term(&detail.provider);
         let description = if handoff.prompt.is_empty() {
-            format!("The {} is in the composer. Type your question, then send.", term.singular)
+            t_with(
+                "The {term, select, mr {merge request} cr {change request} other {pull request}} is in the composer. Type your question, then send.",
+                &[("term", term.kind())],
+            )
         } else {
-            "The question is in the composer. Read it over, then send.".to_owned()
+            t("The question is in the composer. Read it over, then send.")
         };
         self.menus.close();
         if let Some(thread) = self.attach_target(cx) {
             self.write_to_composer(Route::Thread(thread), &handoff, window, cx);
-            self.stores.show_toast(Toast::success("Added to the composer").description(description), cx);
+            self.stores.show_toast(Toast::success(t("Added to the composer")).description(description), cx);
             return;
         }
         let route = Route::Draft { project_id: Some(self.acting_project(&detail, cx)) };
         self.stores.navigate(route.clone(), cx);
         if self.write_to_composer(route, &handoff, window, cx) {
-            self.stores.show_toast(Toast::success("Asked in a thread").description(description), cx);
+            self.stores.show_toast(Toast::success(t("Asked in a thread")).description(description), cx);
         } else {
             self.stores.show_toast(
-                Toast::error("Could not open a thread").description("Try again from the project, or open a thread first."),
+                Toast::error(t("Could not open a thread")).description(t("Try again from the project, or open a thread first.")),
                 cx,
             );
         }
@@ -116,7 +120,7 @@ impl PullRequestDetailView {
         if let (Some(thread), Some(task)) = (self.attach_target(cx), task.as_ref()) {
             self.write_to_composer(Route::Thread(thread), task, window, cx);
             self.stores.show_toast(
-                Toast::success("Added to the composer").description("The task is in the composer. Read it over, then send."),
+                Toast::success(t("Added to the composer")).description(t("The task is in the composer. Read it over, then send.")),
                 cx,
             );
             return;
@@ -129,7 +133,14 @@ impl PullRequestDetailView {
         self.handoff = Some(kind);
         let loading = self
             .stores
-            .show_toast(Toast::loading(format!("Preparing the {} checkout...", term.singular)).sticky(), cx);
+            .show_toast(
+                Toast::loading(t_with(
+                    "Preparing the {term, select, mr {merge request} cr {change request} other {pull request}} checkout...",
+                    &[("term", term.kind())],
+                ))
+                .sticky(),
+                cx,
+            );
         let project_id = self.acting_project(&detail, cx);
         let env = self.acting_env_id(&detail, cx);
         let input = json!({"cwd": checkout_root, "reference": detail.url, "mode": mode});
@@ -148,12 +159,14 @@ impl PullRequestDetailView {
                             Ok(value) => value,
                             Err(error) => {
                                 this.stores.show_toast(
-                                    Toast::error(format!("Could not prepare the {} checkout", term.singular)).description(
-                                        super::store::readable_failure(
-                                            &error,
-                                            "Check that the branch still exists and is not checked out elsewhere, then try again.",
-                                        ),
-                                    ),
+                                    Toast::error(t_with(
+                                        "Could not prepare the {term, select, mr {merge request} cr {change request} other {pull request}} checkout",
+                                        &[("term", term.kind())],
+                                    ))
+                                    .description(super::store::readable_failure(
+                                        &error,
+                                        &t("Check that the branch still exists and is not checked out elsewhere, then try again."),
+                                    )),
                                     cx,
                                 );
                                 cx.notify();
@@ -176,27 +189,30 @@ impl PullRequestDetailView {
                         let route = Route::Draft { project_id: Some(project_id.clone()) };
                         this.stores.navigate(route.clone(), cx);
                         let off_head = || {
-                            Toast::warning("Checked out, but not confirmed on the latest commit").description(format!(
-                                "This checkout could not be confirmed at the {}'s latest commit, so its code may differ. Local commits or uncommitted work keep a checkout where it is.",
-                                term.singular
+                            Toast::warning(t("Checked out, but not confirmed on the latest commit")).description(t_with(
+                                "This checkout could not be confirmed at the {term, select, mr {merge request} cr {change request} other {pull request}}'s latest commit, so its code may differ. Local commits or uncommitted work keep a checkout where it is.",
+                                &[("term", term.kind())],
                             ))
                         };
                         let toast = match &task {
                             Some(task) => {
                                 this.write_to_composer(route, task, window, cx);
                                 if on_head {
-                                    Toast::success("Checkout ready").description("The task is in the composer. Read it over, then send.")
+                                    Toast::success(t("Checkout ready"))
+                                        .description(t("The task is in the composer. Read it over, then send."))
                                 } else {
                                     off_head()
                                 }
                             }
                             None if !on_head => off_head(),
-                            None if mode == "local" => Toast::success("Checked out here").description(format!(
-                                "This repository is on the {}'s branch, with a thread open on it.",
-                                term.singular
+                            None if mode == "local" => Toast::success(t("Checked out here")).description(t_with(
+                                "This repository is on the {term, select, mr {merge request} cr {change request} other {pull request}}'s branch, with a thread open on it.",
+                                &[("term", term.kind())],
                             )),
-                            None => Toast::success("Checked out")
-                                .description(format!("The {} is in its own worktree, with a thread open on it.", term.singular)),
+                            None => Toast::success(t("Checked out")).description(t_with(
+                                "The {term, select, mr {merge request} cr {change request} other {pull request}} is in its own worktree, with a thread open on it.",
+                                &[("term", term.kind())],
+                            )),
                         };
                         this.stores.show_toast(toast, cx);
                         cx.notify();
@@ -230,15 +246,16 @@ impl PullRequestDetailView {
         let Some(context) = logic::comment_context(&subject, thread.as_ref(), &comment) else { return };
         let handoff = Handoff { prompt: String::new(), contexts: vec![logic::pull_request_context(&subject), context] };
         self.write_to_composer(Route::Thread(target), &handoff, window, cx);
-        self.stores.show_toast(Toast::success("Added to the composer"), cx);
+        self.stores.show_toast(Toast::success(t("Added to the composer")), cx);
     }
 
     /// `pullRequestHandoffLabels`.
-    pub(super) fn handoff_labels(&self, cx: &App) -> (&'static str, &'static str, &'static str) {
+    pub(super) fn handoff_labels(&self, cx: &App) -> (String, String, String) {
+        let fix = || t_ctx("Fix", "verb, fix a review finding");
         if self.attach_target(cx).is_some() {
-            ("Fix", "Fix in this thread", "Fix findings in this thread")
+            (fix(), t("Fix in this thread"), t("Fix findings in this thread"))
         } else {
-            ("Fix in a thread", "Fix", "Fix findings in a thread")
+            (t("Fix in a thread"), fix(), t("Fix findings in a thread"))
         }
     }
 }

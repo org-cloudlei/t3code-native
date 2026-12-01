@@ -4,7 +4,9 @@
 
 use super::{PullRequestDetailView, parts};
 use crate::model::change_request::{self as model, Detail, Event, EventKind, Row};
+use crate::i18n::{t, t_text, t_with};
 use crate::ui::dialog::Variant;
+use crate::i18n::{t_jsx, t_jsx_ctx};
 use crate::ui::widgets::{Typography, lucide, tip};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
@@ -80,15 +82,15 @@ impl PullRequestDetailView {
                 parts::xs_button(
                     "pr-timeline-order",
                     Some(Lucide::ArrowDownUp),
-                    if self.newest_events_first { "Newest first" } else { "Oldest first" },
+                    if self.newest_events_first { t("Newest first") } else { t("Oldest first") },
                     Variant::GhostMuted,
                     true,
                     cx,
                 )
                 .tooltip(tip(if self.newest_events_first {
-                    "Show oldest activity first"
+                    t("Show oldest activity first")
                 } else {
-                    "Show newest activity first"
+                    t("Show newest activity first")
                 }))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.newest_events_first = !this.newest_events_first;
@@ -105,7 +107,7 @@ impl PullRequestDetailView {
         if activity.is_none() {
             if let Some(error) = slot.and_then(|s| s.activity_error.clone()) {
                 return crate::ui::pages::unavailable(
-                    "Activity unavailable",
+                    t_text("Could not load <Branch>pull request</Branch> activity", &[], Some(model::term(&detail.provider).kind())),
                     error,
                     None,
                     Lucide::GitPullRequestArrow,
@@ -137,7 +139,7 @@ impl PullRequestDetailView {
                 .items_center()
                 .text_color(theme.muted_foreground)
                 .child(lucide(Lucide::GitPullRequestArrow).size(px(20.)).mb_2())
-                .child(div().tw_xs().child("No activity yet."))
+                .child(div().tw_xs().child(t_jsx("No activity yet.")))
                 .into_any_element();
         }
         let view = cx.entity().downgrade();
@@ -263,7 +265,7 @@ impl PullRequestDetailView {
                 .justify_center()
                 .rounded(px(4.))
                 .cursor_pointer()
-                .tooltip(tip("Open on host"))
+                .tooltip(tip(t("Open on host")))
                 .child(lucide(Lucide::ExternalLink).size(px(12.)).text_color(color))
                 .on_click(move |_, _, cx| cx.open_url(&url))
                 .into_any_element(),
@@ -273,10 +275,20 @@ impl PullRequestDetailView {
     fn render_lifecycle(&mut self, event: &Event, detail: &Detail, last: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let term = model::term(&detail.provider);
+        let term = [("term", term.kind())];
         let (icon, label) = match event.kind {
-            EventKind::Opened => (Lucide::GitPullRequestArrow, format!("{} opened", term.title)),
-            EventKind::Merged => (Lucide::GitMerge, format!("{} merged", term.title)),
-            _ => (Lucide::GitPullRequestClosed, format!("{} closed", term.title)),
+            EventKind::Opened => (
+                Lucide::GitPullRequestArrow,
+                t_with("{term, select, mr {Merge request} cr {Change request} other {Pull request}} opened", &term),
+            ),
+            EventKind::Merged => (
+                Lucide::GitMerge,
+                t_with("{term, select, mr {Merge request} cr {Change request} other {Pull request}} merged", &term),
+            ),
+            _ => (
+                Lucide::GitPullRequestClosed,
+                t_with("{term, select, mr {Merge request} cr {Change request} other {Pull request}} closed", &term),
+            ),
         };
         let marker = self.marker(None, icon, false, window, cx);
         let content = v_flex()
@@ -307,7 +319,7 @@ impl PullRequestDetailView {
             .gap(px(10.))
             .py(px(6.))
             .cursor_pointer()
-            .tooltip(tip(format!("View commit {}", event.id)))
+            .tooltip(tip(t_with("View commit {sha}", &[("sha", &event.id)])))
             .child(
                 v_flex()
                     .flex_1()
@@ -320,7 +332,7 @@ impl PullRequestDetailView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.foreground)
                             .group_hover(group.clone(), move |s| s.text_color(primary))
-                            .child(event.body.clone().unwrap_or_else(|| "Untitled commit".into())),
+                            .child(event.body.clone().unwrap_or_else(|| t("Untitled commit"))),
                     )
                     .child(
                         h_flex()
@@ -357,7 +369,7 @@ impl PullRequestDetailView {
             .then_some(comment.clone())
             .flatten()
             .map(|c| {
-                parts::xs_button(SharedString::from(format!("pr-verdict-chat-{}", c.id)), Some(Lucide::MessageSquarePlus), "Add to chat", Variant::Ghost, true, cx)
+                parts::xs_button(SharedString::from(format!("pr-verdict-chat-{}", c.id)), Some(Lucide::MessageSquarePlus), t_jsx("Add to chat"), Variant::Ghost, true, cx)
                     .flex_none()
                     .on_click(cx.listener(move |this, _, window, cx| this.add_to_chat(None, c.clone(), window, cx)))
                     .into_any_element()
@@ -461,7 +473,13 @@ impl PullRequestDetailView {
                         div()
                             .tw_xs()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("{} {}", events.len(), if events.len() == 1 { "comment" } else { "comments" })),
+                            .child(t_with(
+                                "{count, plural, one {{formatted} comment} other {{formatted} comments}}",
+                                &[
+                                    ("count", &events.len().to_string()),
+                                    ("formatted", &crate::model::usage::format_count_local(events.len() as f64)),
+                                ],
+                            )),
                     )
                     .child(
                         div()
@@ -470,9 +488,14 @@ impl PullRequestDetailView {
                             .line_height(px(14.))
                             .text_color(theme.muted_foreground)
                             .child(format!(
-                                "{} {} · {}",
-                                actors.len(),
-                                if actors.len() == 1 { "author" } else { "authors" },
+                                "{} · {}",
+                                t_with(
+                                    "{count, plural, one {{formatted} author} other {{formatted} authors}}",
+                                    &[
+                                        ("count", &actors.len().to_string()),
+                                        ("formatted", &crate::model::usage::format_count_local(actors.len() as f64)),
+                                    ],
+                                ),
                                 crate::ui::pages::ago(&first.at)
                             )),
                     ),
@@ -508,14 +531,14 @@ impl PullRequestDetailView {
         let group = SharedString::from(format!("pr-event-card-{}", event.id));
         let edit = editable.filter(|_| editing.is_none()).map(|c| {
             let (id, kind, body) = (c.id.clone(), c.kind.clone(), c.body.clone());
-            super::editing::edit_button(SharedString::from(format!("pr-event-edit-{id}")), group.clone(), "Edit comment", cx)
+            super::editing::edit_button(SharedString::from(format!("pr-event-edit-{id}")), group.clone(), t("Edit comment"), cx)
                 .on_click(cx.listener(move |this, _, window, cx| this.edit_comment(&id, &kind, &body, window, cx)))
                 .into_any_element()
         });
-        let resolve = thread.filter(|t| crate::model::pr_review::can_resolve_thread(detail, t.can_resolve)).map(|t| {
-            let pending = self.resolving.contains(&t.id);
-            let (id, resolved) = (t.id.clone(), t.is_resolved);
-            parts::xs_button(SharedString::from(format!("pr-event-resolve-{id}")), None, if resolved { "Unresolve" } else { "Resolve" }, Variant::Ghost, !pending, cx)
+        let resolve = thread.filter(|t| crate::model::pr_review::can_resolve_thread(detail, t.can_resolve)).map(|thread| {
+            let pending = self.resolving.contains(&thread.id);
+            let (id, resolved) = (thread.id.clone(), thread.is_resolved);
+            parts::xs_button(SharedString::from(format!("pr-event-resolve-{id}")), None, if resolved { t("Unresolve") } else { t("Resolve") }, Variant::Ghost, !pending, cx)
                 .flex_none()
                 .when(!pending, |b| b.on_click(cx.listener(move |this, _, _, cx| this.set_thread_resolved(&id, !resolved, cx))))
                 .into_any_element()
@@ -524,7 +547,7 @@ impl PullRequestDetailView {
             .then_some(comment.clone())
             .flatten()
             .map(|c| {
-                parts::xs_button(SharedString::from(format!("pr-event-chat-{}", c.id)), Some(Lucide::MessageSquarePlus), "Add to chat", Variant::Ghost, true, cx)
+                parts::xs_button(SharedString::from(format!("pr-event-chat-{}", c.id)), Some(Lucide::MessageSquarePlus), t_jsx("Add to chat"), Variant::Ghost, true, cx)
                     .flex_none()
                     .on_click(cx.listener(move |this, _, window, cx| this.add_to_chat(None, c.clone(), window, cx)))
                     .into_any_element()
@@ -546,11 +569,34 @@ impl PullRequestDetailView {
                     .gap(px(6.))
                     .tw_xs()
                     .child(avatar)
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(login))
-                    .child(
-                        div()
-                            .text_color(theme.muted_foreground)
-                            .child(if event.kind == EventKind::Review { "reviewed" } else { "commented" }),
+                    // `<T>{actor} <span>reviewed</span></T>`: the name and the verb in the language's order.
+                    .children(
+                        crate::i18n::t_parts(if event.kind == EventKind::Review {
+                            "{1} <span>reviewed</span>"
+                        } else {
+                            "{1} <span>commented</span>"
+                        })
+                        .into_iter()
+                        .filter_map(|part| match part {
+                            crate::i18n::Rich::Value(_) => Some(
+                                div().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(login.clone()),
+                            ),
+                            crate::i18n::Rich::Text(text) if text.trim().is_empty() => None,
+                            crate::i18n::Rich::Text(text) => {
+                                Some(div().text_color(theme.muted_foreground).child(text.trim().to_owned()))
+                            }
+                            crate::i18n::Rich::Element { children, .. } => Some(
+                                div().text_color(theme.muted_foreground).child(
+                                    children
+                                        .into_iter()
+                                        .filter_map(|c| match c {
+                                            crate::i18n::Rich::Text(text) => Some(text),
+                                            _ => None,
+                                        })
+                                        .collect::<String>(),
+                                ),
+                            ),
+                        }),
                     )
                     .child(div().tw_2xs().text_color(theme.muted_foreground).child(crate::ui::pages::ago(&event.at)))
                     .child(div().flex_1())
@@ -626,16 +672,22 @@ impl PullRequestDetailView {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(crate::theme::extra(cx).success_foreground)
                     .child(lucide(Lucide::CircleCheck).size(px(12.)))
-                    .child("Resolved"),
+                    .child(t_jsx_ctx("Resolved", "review thread state")),
             );
         } else if dismissed {
-            summary = summary.child(div().flex_none().font_weight(FontWeight::MEDIUM).child("Dismissed"));
+            summary = summary.child(div().flex_none().font_weight(FontWeight::MEDIUM).child(t_jsx("Review dismissed")));
         }
         if thread.is_outdated {
-            summary = summary.child(div().flex_none().font_weight(FontWeight::MEDIUM).child("Outdated"));
+            summary = summary.child(div().flex_none().font_weight(FontWeight::MEDIUM).child(t_jsx_ctx("Outdated", "review thread state")));
         }
         if replies > 0 {
-            summary = summary.child(div().flex_none().child(format!("{replies} {}", if replies == 1 { "reply" } else { "replies" })));
+            summary = summary.child(div().flex_none().child(t_with(
+                "{count, plural, one {{formatted} reply} other {{formatted} replies}}",
+                &[
+                    ("count", &replies.to_string()),
+                    ("formatted", &crate::model::usage::format_count_local(replies as f64)),
+                ],
+            )));
         }
         let summary = summary
             .child(

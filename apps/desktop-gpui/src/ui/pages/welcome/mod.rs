@@ -13,7 +13,9 @@ use crate::model::welcome::{
     self as model, AgentState, Agents, Candidate, Decision, GateEvidence, GateState, ScanResult,
     Selection, ServerWelcome,
 };
+use crate::i18n::{t, t_ctx, t_parts, t_text, t_with};
 use crate::state::{Connection, Page, Route, Stores, Toast};
+use crate::i18n::t_jsx;
 use crate::ui::chrome;
 use crate::ui::dialog::{self, Variant};
 use crate::ui::settings::Pane;
@@ -40,7 +42,9 @@ const PROJECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// `AGENT_ONBOARDING_THREAD_ID`: the thread the setup terminals belong to.
 const SETUP_THREAD: &str = "onboarding-agent-setup";
 const PRIVACY_POLICY_URL: &str = "https://t3.codes/privacy-policy";
-const SCAN_LIMIT_MESSAGE: &str = "Scan limit reached. Some projects or conversations may be missing.";
+fn scan_limit_message() -> String {
+    t("Scan limit reached. Some projects or conversations may be missing.")
+}
 /// `max-w-3xl`.
 const COLUMN_MAX: f32 = 768.;
 /// Tailwind's `sm` breakpoint, where the bands put their label beside their rows.
@@ -561,7 +565,8 @@ impl WelcomeView {
                     }
                 }
                 Ok(Err(error)) => {
-                    let toast = Toast::error(format!("Could not turn on {name}")).description(error_text(&error));
+                    let toast = Toast::error(t_with("Could not turn on {agent}", &[("agent", &name)]))
+                        .description(error_text(&error));
                     this.stores.show_toast(toast, cx);
                 }
                 Err(_) => {}
@@ -607,7 +612,7 @@ impl WelcomeView {
             }
             // Discovery goes ahead either way; Usage asks again for any agent that did not save.
             if failed {
-                cx.update(|cx| stores.show_toast(Toast::error("Could not save usage access"), cx));
+                cx.update(|cx| stores.show_toast(Toast::error(t("Could not save usage access")), cx));
             }
         })
         .detach();
@@ -770,7 +775,7 @@ impl WelcomeView {
                 if let Ok(Err(error)) = reply.recv().await {
                     let _ = this.update(cx, |this, cx| {
                         this.page.cli_terminal_for = None;
-                        let toast = Toast::error("Could not save Codex setup").description(error_text(&error));
+                        let toast = Toast::error(t("Could not save Codex setup")).description(error_text(&error));
                         this.stores.show_toast(toast, cx);
                     });
                 }
@@ -1110,10 +1115,13 @@ impl WelcomeView {
         // `openNewThread(projectRef, { replace: true })`, else home.
         self.stores.replace(Route::Draft { project_id }, cx);
         if !warning.is_empty() {
-            let toast = Toast::warning("Some history was not imported").description(warning).sticky();
+            let toast = Toast::warning(t("Some history was not imported")).description(warning).sticky();
             self.stores.show_toast(toast, cx);
         } else if imported > 0 {
-            let title = model::plural(imported, "Imported {count} thread", "Imported {count} threads");
+            let title = t_with(
+                "{count, plural, one {Imported {count} thread} other {Imported {count} threads}}",
+                &[("count", &crate::i18n::number(imported))],
+            );
             self.stores.show_toast(Toast::success(title), cx);
         }
         self.page.finishing = false;
@@ -1203,7 +1211,7 @@ fn checkbox(checked: bool, indeterminate: bool, enabled: bool, window: &Window, 
 }
 
 /// `WelcomeSection`: one band, its label on the left and its rows on the right.
-fn section(title: &'static str, wide: bool, rows: Vec<AnyElement>, cx: &App) -> AnyElement {
+fn section(title: String, wide: bool, rows: Vec<AnyElement>, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let label = div()
         .w(px(96.))
@@ -1248,14 +1256,14 @@ impl WelcomeView {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(extra.success_foreground)
                     .child(lucide(Lucide::Check).size(px(14.)).text_color(extra.success_foreground))
-                    .child("Ready")
+                    .child(crate::i18n::t_jsx_ctx("Ready", "agent status"))
                     .into_any_element(),
             ),
             AgentState::Checking => Some(
                 div()
                     .tw_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Checking…")
+                    .child(t_jsx("Checking…"))
                     .into_any_element(),
             ),
             // The action sits in a block, a pixel under the row's middle.
@@ -1297,14 +1305,14 @@ impl WelcomeView {
         let settings = self.settings(cx);
         let config_loaded = !settings.is_null();
         let id = SharedString::from(format!("welcome-action-{}", provider.instance_id));
-        let settings_action = |label: &'static str, cx: &mut Context<Self>| {
+        let settings_action = |label: String, cx: &mut Context<Self>| {
             button_xs(id.clone(), None, label, Variant::Outline, true, cx)
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(WelcomeEvent::OpenSettings(Pane::Providers))))
                 .into_any_element()
         };
         if state == AgentState::Disabled {
             let provider = provider.clone();
-            return button_xs(id, None, "Turn on", Variant::Outline, config_loaded, cx)
+            return button_xs(id, None, t_jsx("Turn on"), Variant::Outline, config_loaded, cx)
                 .when(config_loaded, |b| {
                     b.on_click(cx.listener(move |this, _, _, cx| this.turn_on(&provider, cx)))
                 })
@@ -1312,11 +1320,11 @@ impl WelcomeView {
         }
         // Settings updates a broken CLI the way it was installed, including a custom path.
         if model::is_broken_version(provider) {
-            return settings_action("Update", cx);
+            return settings_action(t_ctx("Update", "verb, updates an agent CLI"), cx);
         }
         if config_loaded && model::codex_needs_setup(provider, &settings) {
             let instance_id = provider.instance_id.clone();
-            return button_xs(id, None, "Set up", Variant::Outline, true, cx)
+            return button_xs(id, None, t_jsx("Set up"), Variant::Outline, true, cx)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let open = this.page.codex_setup.as_deref() == Some(instance_id.as_str());
                     this.page.codex_setup = (!open).then(|| instance_id.clone());
@@ -1328,7 +1336,7 @@ impl WelcomeView {
             && !model::is_broken_version(provider)
             && matches!(state, AgentState::Install | AgentState::SignIn)
         {
-            let label = if state == AgentState::SignIn { "Sign in" } else { "Install" };
+            let label = if state == AgentState::SignIn { t("Sign in") } else { t("Install") };
             let open = self
                 .page
                 .terminal
@@ -1344,9 +1352,9 @@ impl WelcomeView {
         }
         settings_action(
             match state {
-                AgentState::SignIn => "Sign in",
-                AgentState::Attention => "Details",
-                _ => "Set up",
+                AgentState::SignIn => t("Sign in"),
+                AgentState::Attention => t("Details"),
+                _ => t("Set up"),
             },
             cx,
         )
@@ -1374,7 +1382,7 @@ impl WelcomeView {
                 div()
                     .tw(14., 40.)
                     .text_color(theme.muted_foreground)
-                    .child(format!("Checking {label}…"))
+                    .child(t_text("Checking {1}…", &[label], None))
                     .into_any_element(),
             );
         }
@@ -1408,7 +1416,7 @@ impl WelcomeView {
                         .tw_sm()
                         .text_color(if found_any { theme.muted_foreground } else { foreground })
                         .group_hover("welcome-more-agents", move |s| s.text_color(foreground))
-                        .child(if found_any { "Add more agents" } else { "Set up an agent" }),
+                        .child(if found_any { t("Add more agents") } else { t("Set up an agent") }),
                 )
                 .children(stack)
                 .child(
@@ -1457,10 +1465,10 @@ impl WelcomeView {
                                 .min_w_0()
                                 .tw_sm()
                                 .text_color(theme.muted_foreground)
-                                .child("More agents in the ACP Registry"),
+                                .child(t_jsx("More agents in the ACP Registry")),
                         )
                         .child(
-                            button_xs("welcome-acp-browse", None, "Browse", Variant::Outline, true, cx)
+                            button_xs("welcome-acp-browse", None, t_jsx("Browse"), Variant::Outline, true, cx)
                                 .on_click(cx.listener(|this, _, window, cx| this.open_add_provider(window, cx))),
                         )
                         .into_any_element(),
@@ -1477,7 +1485,7 @@ impl WelcomeView {
         if self.page.terminal.is_some() {
             rows.push(self.render_terminal(cx));
         }
-        section("Agents", wide, rows, cx)
+        section(t("Agents"), wide, rows, cx)
     }
 
     /// The managed Codex setup (`ManagedCodexSetup presentation="onboarding"`), once Codex uses
@@ -1577,15 +1585,15 @@ impl WelcomeView {
             .map(str::trim)
             .filter(|e| !e.is_empty());
         let description = if managed {
-            "Code with your ChatGPT subscription.".to_owned()
+            t("Code with your ChatGPT subscription.")
         } else if ready {
-            email.map_or_else(|| "Connected with your Codex CLI.".to_owned(), |e| format!("Signed in as {e}."))
+            email.map_or_else(|| t("Connected with your Codex CLI."), signed_in_as)
         } else if checking {
-            "Checking your Codex CLI...".into()
+            t("Checking your Codex CLI...")
         } else if provider.installed {
             headline.clone()
         } else {
-            "Code with your ChatGPT subscription.".into()
+            t("Code with your ChatGPT subscription.")
         };
         let chatgpt_provider = provider.clone();
         let chatgpt = dialog::button_with("welcome-codex-chatgpt", None, "", Variant::Primary, true, cx)
@@ -1593,7 +1601,7 @@ impl WelcomeView {
             .px(px(9.))
             .gap(px(6.))
             .child(agent_icon_fill("codex", theme.primary_foreground, 16., window, cx))
-            .child(tracked("Continue with ChatGPT", 0.))
+            .child(tracked(t_jsx("Continue with ChatGPT"), 0.))
             .on_click(cx.listener(move |this, _, window, cx| this.continue_with_chatgpt(&chatgpt_provider, window, cx)))
             .into_any_element();
         let control: Option<AnyElement> = if managed {
@@ -1606,11 +1614,11 @@ impl WelcomeView {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(extra.success_foreground)
                     .child(lucide(Lucide::Check).size(px(14.)).text_color(extra.success_foreground))
-                    .child("Ready")
+                    .child(t_jsx("Ready"))
                     .into_any_element(),
             )
         } else if checking {
-            Some(div().tw_xs().text_color(theme.muted_foreground).child("Checking...").into_any_element())
+            Some(div().tw_xs().text_color(theme.muted_foreground).child(t_jsx("Checking...")).into_any_element())
         } else if authenticated {
             Some(div().tw_xs().text_color(theme.muted_foreground).child(headline).into_any_element())
         } else {
@@ -1618,7 +1626,7 @@ impl WelcomeView {
         };
         let secondary = (managed || (!authenticated && !ready && !checking)).then(|| {
             let provider = provider.clone();
-            button_sm("welcome-codex-cli", "Use existing CLI", Variant::GhostMuted, true, cx)
+            button_sm("welcome-codex-cli", t_jsx("Use existing CLI"), Variant::GhostMuted, true, cx)
                 .on_click(cx.listener(move |this, _, window, cx| this.change_codex_mode(&provider, false, window, cx)))
                 .into_any_element()
         });
@@ -1667,22 +1675,23 @@ impl WelcomeView {
         let muted = theme.muted_foreground;
         let message: AnyElement = match terminal.step {
             TerminalStep::WriteFailed => {
-                let text = format!("Run {} in this terminal.", terminal.command);
-                let start = "Run ".len();
-                let range = start..start + terminal.command.len();
+                let (text, ranges) =
+                    crate::ui::pages::rich_ranges("Run <code>{2}</code> in this terminal.", &["", &terminal.command]);
                 StyledText::new(text)
-                    .with_highlights([(
-                        range,
-                        HighlightStyle {
-                            background_color: Some(theme.muted),
-                            ..Default::default()
-                        },
-                    )])
+                    .with_highlights(ranges.into_iter().map(|range| {
+                        (
+                            range,
+                            HighlightStyle {
+                                background_color: Some(theme.muted),
+                                ..Default::default()
+                            },
+                        )
+                    }))
                     .into_any_element()
             }
-            TerminalStep::Ready => "Review the command, then press Enter to run it.".into_any_element(),
-            TerminalStep::OpenFailed => "Could not open the setup terminal.".into_any_element(),
-            TerminalStep::Preparing => "Preparing command...".into_any_element(),
+            TerminalStep::Ready => t("Review the command, then press Enter to run it.").into_any_element(),
+            TerminalStep::OpenFailed => t("Could not open the setup terminal.").into_any_element(),
+            TerminalStep::Preparing => t("Preparing command...").into_any_element(),
         };
         let shown = matches!(terminal.step, TerminalStep::Ready | TerminalStep::WriteFailed);
         v_flex()
@@ -1713,12 +1722,12 @@ impl WelcomeView {
                             .gap_1()
                             .when(terminal.step == TerminalStep::OpenFailed, |d| {
                                 d.child(
-                                    button_xs("welcome-terminal-retry", None, "Retry", Variant::Ghost, true, cx)
+                                    button_xs("welcome-terminal-retry", None, t_jsx("Retry"), Variant::Ghost, true, cx)
                                         .on_click(cx.listener(|this, _, window, cx| this.start_terminal(window, cx))),
                                 )
                             })
                             .child(
-                                button_xs("welcome-terminal-close", None, "Close", Variant::GhostMuted, true, cx)
+                                button_xs("welcome-terminal-close", None, t_jsx("Close"), Variant::GhostMuted, true, cx)
                                     .on_click(cx.listener(|this, _, _, cx| this.close_terminal(true, cx))),
                             ),
                     ),
@@ -1751,14 +1760,16 @@ impl WelcomeView {
                                 .tw_sm()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.foreground)
-                                .child("Bring in your projects"),
+                                .child(t_jsx("Bring in your projects")),
                         )
-                        .child(div().tw_xs().text_color(theme.muted_foreground).child(format!(
-                            "T3 Code can read your {sources} session history to find the folders you worked in, and their git remotes."
+                        .child(div().tw_xs().text_color(theme.muted_foreground).child(t_text(
+                            "T3 Code can read your {1} session history to find the folders you worked in, and their git remotes.",
+                            &[sources],
+                            None,
                         ))),
                 )
                 .child(
-                    button_sm("welcome-find-projects", "Find my projects", Variant::Outline, !disabled, cx)
+                    button_sm("welcome-find-projects", t_jsx("Find my projects"), Variant::Outline, !disabled, cx)
                         .when(!disabled, |b| b.on_click(cx.listener(|this, _, _, cx| this.find_projects(cx)))),
                 )
                 .into_any_element(),
@@ -1778,11 +1789,11 @@ impl WelcomeView {
                 .child(
                     div()
                         .text_color(theme.muted_foreground)
-                        .child("Also show my usage stats from these agents, which can read their sign-in to check limits"),
+                        .child(t_jsx("Also show my usage stats from these agents, which can read their sign-in to check limits")),
                 )
                 .into_any_element(),
         ];
-        section("Projects", wide, rows, cx)
+        section(t("Projects"), wide, rows, cx)
     }
 
     /// `ImportRowMeta`: which agents saw the project, its thread count, and when.
@@ -2004,14 +2015,17 @@ impl WelcomeView {
                     .truncate()
                     .tw_sm()
                     .text_color(theme.muted_foreground)
-                    .child("Other folders")
+                    .child(t_jsx("Other folders"))
                     .into_any_element(),
                 div()
                     .ml_auto()
                     .flex_none()
                     .tw_xs()
                     .text_color(theme.muted_foreground)
-                    .child(model::plural(other.len(), "{count} folder", "{count} folders"))
+                    .child(t_with(
+                        "{count, plural, one {{count} folder} other {{count} folders}}",
+                        &[("count", &crate::i18n::number(other.len()))],
+                    ))
                     .into_any_element(),
                 |this, _| this.page.other_open = !this.page.other_open,
                 window,
@@ -2033,7 +2047,7 @@ impl WelcomeView {
         let candidates = self.candidates().to_vec();
         let scan = &self.page.scan;
         let retry = |cx: &mut Context<Self>| {
-            button_sm("welcome-scan-retry", "Retry", Variant::Ghost, true, cx)
+            button_sm("welcome-scan-retry", t_jsx("Retry"), Variant::Ghost, true, cx)
                 .on_click(cx.listener(|this, _, _, cx| this.refresh_scan(cx)))
         };
         if scan.data.is_none() && scan.error.is_none() && !scan.pending {
@@ -2043,9 +2057,9 @@ impl WelcomeView {
             let row = div()
                 .tw(14., 40.)
                 .text_color(muted)
-                .child(format!("Looking for projects in your {sources} history…"))
+                .child(t_text("Looking for projects in your {1} history…", &[sources], None))
                 .into_any_element();
-            return Some(section("Projects", wide, vec![row], cx));
+            return Some(section(t("Projects"), wide, vec![row], cx));
         }
         if let Some(error) = scan.error.clone().filter(|_| candidates.is_empty()) {
             let row = h_flex()
@@ -2054,16 +2068,16 @@ impl WelcomeView {
                 .gap_3()
                 .tw_sm()
                 .text_color(muted)
-                .child(div().child(format!("Could not check projects. {error}")))
+                .child(div().child(t_with("Could not check projects. {error}", &[("error", &error)])))
                 .child(retry(cx))
                 .into_any_element();
-            return Some(section("Projects", wide, vec![row], cx));
+            return Some(section(t("Projects"), wide, vec![row], cx));
         }
         let truncated = scan.data.as_ref().is_some_and(|d| d.truncated);
         if candidates.is_empty() {
             return truncated.then(|| {
-                let row = div().tw(12., 40.).text_color(muted).child(SCAN_LIMIT_MESSAGE).into_any_element();
-                section("Projects", wide, vec![row], cx)
+                let row = div().tw(12., 40.).text_color(muted).child(scan_limit_message()).into_any_element();
+                section(t("Projects"), wide, vec![row], cx)
             });
         }
         let scan_error = scan.error.clone();
@@ -2114,16 +2128,15 @@ impl WelcomeView {
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(theme.foreground)
                                         .child(if any {
-                                            model::plural(
-                                                selected.len(),
-                                                "Import {count} project and their threads",
-                                                "Import {count} projects and their threads",
+                                            t_with(
+                                                "{count, plural, one {Import {count} project and their threads} other {Import {count} projects and their threads}}",
+                                                &[("count", &crate::i18n::number(selected.len()))],
                                             )
                                         } else {
-                                            "Import projects and their threads".into()
+                                            t("Import projects and their threads")
                                         }),
                                 )
-                                .child(div().tw_xs().text_color(muted).child(format!("From your {sources} history"))),
+                                .child(div().tw_xs().text_color(muted).child(t_text("From your {1} history", &[sources], None))),
                         ),
                 )
                 .child(
@@ -2133,9 +2146,12 @@ impl WelcomeView {
                         .gap(px(6.))
                         .tw_xs()
                         .child(if reviewing {
-                            "Hide".to_owned()
+                            t("Hide")
                         } else {
-                            format!("Review all {}", candidates.len())
+                            t_with(
+                                "{count, plural, one {Review all {count}} other {Review all {count}}}",
+                                &[("count", &crate::i18n::number(candidates.len()))],
+                            )
                         })
                         .child(
                             lucide(if reviewing { Lucide::ChevronUp } else { Lucide::ChevronDown })
@@ -2166,12 +2182,15 @@ impl WelcomeView {
                             .px_2()
                             .tw_xs()
                             .text_color(muted)
-                            .child(format!("{count} of {total} selected"))
+                            .child(t_with(
+                                "{selected, plural, one {{selected} of {total} selected} other {{selected} of {total} selected}}",
+                                &[("selected", &crate::i18n::number(count)), ("total", &crate::i18n::number(total))],
+                            ))
                             .child(
                                 h_flex()
                                     .gap_1()
                                     .child(
-                                        button_xs("welcome-select-all", None, "Select all", Variant::Ghost, count < total && !importing, cx)
+                                        button_xs("welcome-select-all", None, t_jsx("Select all"), Variant::Ghost, count < total && !importing, cx)
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 if count < total {
                                                     let keys = this.candidates().iter().map(|c| c.key.clone()).collect();
@@ -2180,7 +2199,7 @@ impl WelcomeView {
                                             })),
                                     )
                                     .child(
-                                        button_xs("welcome-select-none", None, "Select none", Variant::Ghost, count > 0 && !importing, cx)
+                                        button_xs("welcome-select-none", None, t_jsx("Select none"), Variant::Ghost, count > 0 && !importing, cx)
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 if count > 0 {
                                                     this.set_selected_keys(Vec::new(), false, cx);
@@ -2207,7 +2226,7 @@ impl WelcomeView {
             );
         }
         if truncated {
-            rows.push(div().pl_8().tw_xs().text_color(muted).child(SCAN_LIMIT_MESSAGE).into_any_element());
+            rows.push(div().pl_8().tw_xs().text_color(muted).child(scan_limit_message()).into_any_element());
         }
         if let Some(error) = scan_error {
             rows.push(
@@ -2217,12 +2236,12 @@ impl WelcomeView {
                     .pl_8()
                     .tw_sm()
                     .text_color(muted)
-                    .child(div().child(format!("Could not check projects again. {error}")))
+                    .child(div().child(t_with("Could not check projects again. {error}", &[("error", &error)])))
                     .child(retry(cx))
                     .into_any_element(),
             );
         }
-        Some(section("Projects", wide, rows, cx))
+        Some(section(t("Projects"), wide, rows, cx))
     }
 
     /// `TelemetryNotice`, with the policy's own sentence when it turned usage data off.
@@ -2238,33 +2257,38 @@ impl WelcomeView {
             .pointer("/managedPolicy")
             .filter(|p| p.pointer("/limits/telemetry") == Some(&json!(false)))
             .map(|p| p.get("organization").and_then(Value::as_str).unwrap_or("Your organization").to_owned());
-        let (lead, link) = match organization {
-            None => (
-                "T3 Code collects pseudonymous product usage data to improve the app. To opt out, see the ".to_owned(),
-                "privacy policy",
+        let (text, ranges) = match organization {
+            None => crate::ui::pages::rich_ranges(
+                "T3 Code collects pseudonymous product usage data to improve the app. To opt out, see the <a>privacy policy</a>.",
+                &[],
             ),
-            Some(org) => (format!("{org} turned off product usage data. See the "), "privacy policy"),
+            Some(org) => {
+                let lead = format!("{} ", t_with("{organization} turned off product usage data.", &[("organization", &org)]));
+                let (rest, ranges) = crate::ui::pages::rich_ranges("See the <a>privacy policy</a>.", &[]);
+                let shift = lead.len();
+                (format!("{lead}{rest}"), ranges.into_iter().map(|r| r.start + shift..r.end + shift).collect())
+            }
         };
-        let text = format!("{lead}{link}.");
-        let range = lead.len()..lead.len() + link.len();
-        let styled = StyledText::new(text).with_highlights([(
-            range.clone(),
-            HighlightStyle {
-                underline: Some(UnderlineStyle {
-                    color: Some(color.opacity(0.4)),
-                    thickness: px(1.),
-                    wavy: false,
-                }),
-                ..Default::default()
-            },
-        )]);
+        let styled = StyledText::new(text).with_highlights(ranges.iter().map(|range| {
+            (
+                range.clone(),
+                HighlightStyle {
+                    underline: Some(UnderlineStyle {
+                        color: Some(color.opacity(0.4)),
+                        thickness: px(1.),
+                        wavy: false,
+                    }),
+                    ..Default::default()
+                },
+            )
+        }));
         div()
             .mt_auto()
             .pt(px(48.))
             .tw(11., 17.875)
             .text_color(color)
             .child(
-                InteractiveText::new("welcome-telemetry", styled).on_click(vec![range], |_, _, cx| {
+                InteractiveText::new("welcome-telemetry", styled).on_click(ranges, |_, _, cx| {
                     cx.open_url(PRIVACY_POLICY_URL)
                 }),
             )
@@ -2278,7 +2302,7 @@ impl Render for WelcomeView {
         let wide = f32::from(window.viewport_size().width) >= SM;
         let label = {
             let label = self.stores.config.read(cx).config.raw.pointer("/environment/label").and_then(Value::as_str);
-            label.map(str::to_owned).unwrap_or_else(|| "this computer".into())
+            label.map(str::to_owned).unwrap_or_else(|| t("this computer"))
         };
         let agents = self.agents(cx);
         let agent_ready = agents.ready_count > 0;
@@ -2295,22 +2319,28 @@ impl Render for WelcomeView {
         let new_count = selected.iter().filter(|c| self.is_new(c, cx)).count();
         let importing = self.page.importing;
         let start_label = if importing {
-            if selected.is_empty() { "Starting…".into() } else { "Importing…".into() }
+            if selected.is_empty() { t("Starting…") } else { t("Importing…") }
         } else if new_count > 0 {
-            model::plural(new_count, "Import {count} project and start", "Import {count} projects and start")
+            t_with(
+                "{count, plural, one {Import {count} project and start} other {Import {count} projects and start}}",
+                &[("count", &crate::i18n::number(new_count))],
+            )
         } else if !selected.is_empty() {
-            "Import threads and start".into()
+            t("Import threads and start")
         } else {
-            "Start".into()
+            t_ctx("Start", "verb, finishes setup")
         };
         let can_start = agent_ready && !importing;
-        let setting_up = StyledText::new(format!("Setting up {label}.")).with_highlights([(
-            "Setting up ".len().."Setting up ".len() + label.len(),
-            HighlightStyle {
-                color: Some(theme.foreground),
-                ..Default::default()
-            },
-        )]);
+        let (setting_up_text, setting_up_ranges) = crate::ui::pages::rich_ranges("Setting up <span>{2}</span>.", &["", &label]);
+        let setting_up = StyledText::new(setting_up_text).with_highlights(setting_up_ranges.into_iter().map(|range| {
+            (
+                range,
+                HighlightStyle {
+                    color: Some(theme.foreground),
+                    ..Default::default()
+                },
+            )
+        }));
         let footer = h_flex()
             .mt_6()
             .flex_wrap()
@@ -2319,7 +2349,7 @@ impl Render for WelcomeView {
             .child(if agent_ready {
                 div().into_any_element()
             } else {
-                button_with_start("welcome-start-without", "Start without an agent", Variant::GhostMuted, !importing, cx)
+                button_with_start("welcome-start-without", t_jsx("Start without an agent"), Variant::GhostMuted, !importing, cx)
                     .when(!importing, |b| b.on_click(cx.listener(|this, _, _, cx| this.start(cx))))
                     .into_any_element()
             })
@@ -2327,7 +2357,7 @@ impl Render for WelcomeView {
                 h_flex()
                     .gap_3()
                     .when(!agent_ready, |d| {
-                        d.child(div().tw_xs().text_color(theme.muted_foreground).child("Set up one agent to start."))
+                        d.child(div().tw_xs().text_color(theme.muted_foreground).child(t_jsx("Set up one agent to start.")))
                     })
                     .child(
                         button_with_start("welcome-start", start_label, Variant::Primary, can_start, cx)
@@ -2347,7 +2377,7 @@ impl Render for WelcomeView {
                     .tw_2xl()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.foreground)
-                    .child(tracked("Welcome to T3 Code", TIGHT)),
+                    .child(tracked(t_jsx("Welcome to T3 Code"), TIGHT)),
             )
             .child(div().mt(px(6.)).tw_sm().text_color(theme.muted_foreground).child(setting_up))
             .child(
@@ -2390,6 +2420,18 @@ impl Render for WelcomeView {
     }
 }
 
+/// `Signed in as <RedactedSensitiveText/>.` with the account's email in its place.
+fn signed_in_as(email: &str) -> String {
+    t_parts("Signed in as <RedactedSensitiveText/>.")
+        .into_iter()
+        .map(|part| match part {
+            crate::i18n::Rich::Text(text) => text,
+            crate::i18n::Rich::Element { .. } => email.to_owned(),
+            crate::i18n::Rich::Value(_) => String::new(),
+        })
+        .collect()
+}
+
 /// `Button` at its default size (32px). Labels keep Chromium's rounded text width.
 fn button_with_start(
     id: impl Into<ElementId>,
@@ -2418,16 +2460,16 @@ pub fn recovery(view: &Entity<WelcomeView>, cx: &App) -> AnyElement {
                 .max_w(px(384.))
                 .items_center()
                 .text_center()
-                .child(div().tw_lg().font_weight(FontWeight::SEMIBOLD).child("Still connecting"))
+                .child(div().tw_lg().font_weight(FontWeight::SEMIBOLD).child(t("Still connecting")))
                 .child(
                     div()
                         .mt_2()
                         .tw_sm()
                         .text_color(theme.muted_foreground)
-                        .child("T3 Code could not confirm this workspace."),
+                        .child(t("T3 Code could not confirm this workspace.")),
                 )
                 .child(
-                    dialog::button_with("first-run-reload", Some(Lucide::RefreshCw), "Reload", Variant::Outline, true, cx)
+                    dialog::button_with("first-run-reload", Some(Lucide::RefreshCw), t("Reload"), Variant::Outline, true, cx)
                         .mt_5()
                         .h(px(28.))
                         .px(px(9.))

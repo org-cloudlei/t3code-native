@@ -4,6 +4,7 @@
 use super::parts::{self, Look, Size};
 use super::{PageState, WorkflowsView};
 use crate::environment::EnvId;
+use crate::i18n::{t, t_ctx};
 use crate::model::workflows::{self as model, PaneTab, Reference};
 use crate::state::{Page, Route, Stores};
 use crate::ui::chat::ChatView;
@@ -58,10 +59,14 @@ impl WorkflowsView {
             .and_then(|w| w.get("step"))
             .and_then(|s| s.as_str())
         {
-            Some(step) => format!("{step} · transcript"),
+            Some(step) => crate::i18n::t_ctx_with(
+                "{step} · transcript",
+                "tab: the agent thread of a workflow step",
+                &[("step", step)],
+            ),
             None => shell
                 .map(|s| s.title.clone())
-                .unwrap_or_else(|| "Agent".into()),
+                .unwrap_or_else(|| t_ctx("Agent", "fallback title of a coding agent's thread")),
         }
     }
 
@@ -223,7 +228,7 @@ impl WorkflowsView {
                             true,
                             cx,
                         )
-                        .tooltip(crate::ui::widgets::tip("Close tab"))
+                        .tooltip(crate::ui::widgets::tip(t("Close tab")))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.set_pane(&close_page, close_state.close(index), cx)
                         })),
@@ -234,9 +239,9 @@ impl WorkflowsView {
             .filter(|tab| self.can_open_full(env, tab, cx))
             .map(|tab| {
                 let label = if matches!(tab, PaneTab::Thread { .. }) {
-                    "Open as a full thread"
+                    t("Open as a full thread")
                 } else {
-                    "Open on its own page"
+                    t("Open on its own page")
                 };
                 let env = env.clone();
                 parts::button(
@@ -263,7 +268,7 @@ impl WorkflowsView {
             true,
             cx,
         )
-        .tooltip(crate::ui::widgets::tip("Close the pane"))
+        .tooltip(crate::ui::widgets::tip(t("Close the pane")))
         .on_click(
             cx.listener(move |this, _, _, cx| this.set_pane(&close_page, Default::default(), cx)),
         );
@@ -296,9 +301,9 @@ impl WorkflowsView {
                         .and_then(|run| self.detail(env, run));
                     let text = slot.and_then(|s| s.error.clone()).unwrap_or_else(|| {
                         if slot.and_then(|s| s.detail.as_ref()).is_none() {
-                            "Loading…".into()
+                            t("Loading…")
                         } else {
-                            "This run no longer lists it.".into()
+                            t("This run no longer lists it.")
                         }
                     });
                     div()
@@ -375,9 +380,9 @@ impl WorkflowsView {
                 .tw_xs()
                 .text_color(theme.muted_foreground)
                 .child(if loaded {
-                    "This thread is no longer there."
+                    t("This thread is no longer there.")
                 } else {
-                    "Loading the thread…"
+                    t("Loading the thread…")
                 })
                 .into_any_element();
         }
@@ -512,7 +517,7 @@ impl WorkflowsView {
                     parts::button(
                         "workflows-reference-open",
                         None,
-                        "Open",
+                        crate::i18n::t_jsx("Open"),
                         Look::Outline,
                         Size::Sm,
                         true,

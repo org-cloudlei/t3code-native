@@ -385,6 +385,17 @@ pub fn tracker_name(tracker: &str) -> &str {
 }
 
 /// `hostOptionsFor`: one choice per host, the readable tracker kept where a host has several.
+/// `issueTrackerDetailText`: the server's fixed sentence in the active language; any other
+/// tracker's own English stays as it came.
+pub fn tracker_detail_text(detail: &str) -> String {
+    const KNOWN: [&str; 1] = ["Issues cannot be browsed for this host yet."];
+    if KNOWN.contains(&detail) {
+        crate::i18n::t(detail)
+    } else {
+        detail.to_owned()
+    }
+}
+
 pub fn host_options(trackers: &[Tracker], chosen: Option<&str>) -> Vec<(String, String, Option<String>, String)> {
     let mut ordered = trackers.to_vec();
     ordered.sort_by_key(|t| t.key());
@@ -396,7 +407,7 @@ pub fn host_options(trackers: &[Tracker], chosen: Option<&str>) -> Vec<(String, 
             None => hosts.push(tracker),
         }
     }
-    let mut options = vec![("".to_owned(), "All".to_owned(), None, String::new())];
+    let mut options = vec![("".to_owned(), crate::i18n::t_ctx("All", "issue filter"), None, String::new())];
     if let Some(chosen) = chosen.filter(|c| !hosts.iter().any(|h| h.host == *c)) {
         options.push((chosen.to_owned(), chosen.to_owned(), None, String::new()));
     }
@@ -411,8 +422,8 @@ pub fn host_options(trackers: &[Tracker], chosen: Option<&str>) -> Vec<(String, 
         let unavailable = (!tracker.configured).then(|| {
             tracker
                 .detail
-                .clone()
-                .unwrap_or_else(|| "Unavailable".to_owned())
+                .as_deref()
+                .map_or_else(|| crate::i18n::t("Unavailable"), tracker_detail_text)
         });
         options.push((tracker.host.clone(), label, unavailable, tracker.tracker.clone()));
     }

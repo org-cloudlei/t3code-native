@@ -4,6 +4,8 @@
 use super::parts::{self, Look, Size};
 use super::{PageState, WorkflowsView};
 use crate::environment::EnvId;
+use crate::i18n::{t, t_with};
+use crate::i18n::{t_jsx, t_jsx_ctx};
 use crate::model::workflows::{self as model, DefinitionFiles, DiskChange, Problem, StaleChange};
 use crate::ui::dialog;
 use crate::ui::widgets::{Typography, lucide};
@@ -220,7 +222,7 @@ impl WorkflowsView {
         let then = Rc::new(then);
         crate::ui::pull_request::parts::open_confirm(
             dialog::Confirm {
-                title: "Leave without saving? Your changes to this file are lost.".into(),
+                title: t("Leave without saving? Your changes to this file are lost.").into(),
                 description: None,
                 destructive: true,
                 on_confirm: Rc::new(move |_, cx| {
@@ -268,7 +270,7 @@ impl WorkflowsView {
         }
         let path = format!("{directory}/{file}");
         let mut items = vec![MenuItem::action(
-            "Copy path",
+            t("Copy path"),
             WorkflowFileMenu {
                 reveal: false,
                 path: path.clone(),
@@ -277,11 +279,11 @@ impl WorkflowsView {
         // Only a file on this machine has a folder to open here.
         if env.is_primary() && crate::backend::http_base().is_some() {
             let reveal = if cfg!(target_os = "macos") {
-                "Reveal in Finder"
+                t("Reveal in Finder")
             } else if cfg!(target_os = "windows") {
-                "Show in File Explorer"
+                t("Reveal in File Explorer")
             } else {
-                "Open containing folder"
+                t("Reveal in Files")
             };
             items.push(MenuItem::action(
                 reveal,
@@ -381,8 +383,9 @@ impl WorkflowsView {
         };
         crate::ui::pull_request::parts::open_confirm(
             dialog::Confirm {
-                title: format!(
-                    "Delete {target}? The workflows it defines can no longer be started."
+                title: t_with(
+                    "Delete {file}? The workflows it defines can no longer be started.",
+                    &[("file", &target)],
                 )
                 .into(),
                 description: None,
@@ -457,20 +460,20 @@ impl WorkflowsView {
         let (dirty, saving, deleting) =
             (surface.dirty(), surface.saving.is_some(), surface.deleting);
         let status = if offline {
-            Some("Not connected")
+            Some(t("Not connected"))
         } else if saving {
-            Some("Checking…")
+            Some(t("Checking…"))
         } else if dirty {
-            Some("Unsaved changes")
+            Some(t("Unsaved changes"))
         } else if surface.saved_once && surface.problems.is_empty() {
-            Some("Saved and running")
+            Some(t("Saved and running"))
         } else {
             None
         };
         let status = if can || offline {
             status
         } else {
-            Some("Read-only")
+            Some(t("Read-only"))
         };
         let mut row = h_flex().gap_2().children(status.map(|s| {
             div()
@@ -486,7 +489,7 @@ impl WorkflowsView {
                 parts::button(
                     "workflows-file-delete",
                     None,
-                    "Delete",
+                    t_jsx_ctx("Delete", "verb, delete the workflow file"),
                     Look::Ghost,
                     Size::Sm,
                     enabled,
@@ -506,7 +509,7 @@ impl WorkflowsView {
                 parts::button(
                     "workflows-file-save",
                     None,
-                    "Save",
+                    t_jsx_ctx("Save", "verb, save the workflow file"),
                     Look::Default,
                     Size::Sm,
                     enabled,
@@ -578,21 +581,21 @@ impl WorkflowsView {
         let Some(files) = files else {
             if let Some(away) = &page.away {
                 return parts::empty(
-                    format!("{away} is not connected"),
-                    vec![("Its workflows show again when it reconnects. Pick another environment to see its runs.".into(), None)],
+                    t_with("{name} is not connected", &[("name", away)]),
+                    vec![(t("Its workflows show again when it reconnects. Pick another environment to see its runs."), None)],
                     window,
                     cx,
                 );
             }
             if let Some(error) = error {
                 return parts::empty(
-                    "Could not read the workflow files",
+                    t("Could not read the workflow files"),
                     vec![(error, None)],
                     window,
                     cx,
                 );
             }
-            return parts::status("Loading the workflow files…", cx);
+            return parts::status(t_jsx("Loading the workflow files…"), cx);
         };
         let file = self.search.file.clone();
         let refused = self.defs.refusal.as_ref().filter(|r| r.at == file);
@@ -607,14 +610,17 @@ impl WorkflowsView {
                     .py_2()
                     .tw_xs()
                     .text_color(theme.muted_foreground)
-                    .child(format!("{away} is not connected. What you write here stays, and saves once it is back."))
+                    .child(t_with(
+                        "{name} is not connected. What you write here stays, and saves once it is back.",
+                        &[("name", away)],
+                    ))
                     .into_any_element(),
             );
         }
         if let (Some(error), None) = (&error, &page.away) {
             between.push(parts::problem_list(
                 "workflows-read",
-                "Could not read the workflow files",
+                t("Could not read the workflow files"),
                 &[Problem {
                     message: error.clone(),
                     line: None,
@@ -625,15 +631,15 @@ impl WorkflowsView {
         if !files.problems.is_empty() || refused.is_some() {
             let (title, problems) = match refused {
                 Some(refused) if refused.deleted => (
-                    "Deleted, but what runs has not caught up yet.",
+                    t("Deleted, but what runs has not caught up yet."),
                     refused.problems.clone(),
                 ),
                 Some(refused) => (
-                    "Not deleted. Nothing changed on the server.",
+                    t("Not deleted. Nothing changed on the server."),
                     refused.problems.clone(),
                 ),
                 None => (
-                    "These files do not fit together. What ran before keeps running.",
+                    t("These files do not fit together. What ran before keeps running."),
                     files.problems.clone(),
                 ),
             };
@@ -677,10 +683,11 @@ impl WorkflowsView {
         let theme = cx.theme().clone();
         let extra = crate::theme::extra(cx);
         let can = self.can_change(env);
-        let (head, tail) = (
-            "Every file in ",
-            " defines workflows. A change to one is picked up without a restart.",
+        let (text, code) = crate::ui::pages::rich_ranges(
+            "Every file in <code>{2}</code> defines workflows. A change to one is picked up without a restart.",
+            &["", &files.directory],
         );
+        let code = code.into_iter().next().unwrap_or(0..0);
         let run = |len: usize, family: SharedString, color: Hsla| TextRun {
             len,
             font: font(family),
@@ -689,23 +696,12 @@ impl WorkflowsView {
             underline: None,
             strikethrough: None,
         };
-        let intro = StyledText::new(format!("{head}{}{tail}", files.directory)).with_runs(vec![
-            run(
-                head.len(),
-                theme.font_family.clone(),
-                theme.muted_foreground,
-            ),
-            run(
-                files.directory.len(),
-                theme.mono_font_family.clone(),
-                theme.foreground,
-            ),
-            run(
-                tail.len(),
-                theme.font_family.clone(),
-                theme.muted_foreground,
-            ),
-        ]);
+        let runs = [
+            run(code.start, theme.font_family.clone(), theme.muted_foreground),
+            run(code.len(), theme.mono_font_family.clone(), theme.foreground),
+            run(text.len() - code.end, theme.font_family.clone(), theme.muted_foreground),
+        ];
+        let intro = StyledText::new(text).with_runs(runs.into_iter().filter(|r| r.len > 0).collect());
         let control: Option<AnyElement> = if files.single || !can {
             None
         } else if let Some(input) = self.defs.naming.clone() {
@@ -745,7 +741,7 @@ impl WorkflowsView {
                         parts::button(
                             "workflows-file-create",
                             None,
-                            "Create",
+                            t_jsx_ctx("Create", "verb, create the workflow file"),
                             Look::Outline,
                             Size::Sm,
                             true,
@@ -763,7 +759,7 @@ impl WorkflowsView {
                 parts::button(
                     "workflows-new-file",
                     Some(lucide(Lucide::Plus)),
-                    "New file",
+                    t_jsx("New file"),
                     Look::Outline,
                     Size::Sm,
                     true,
@@ -783,7 +779,7 @@ impl WorkflowsView {
                 .text_center()
                 .tw_sm()
                 .text_color(theme.muted_foreground)
-                .child("No workflows yet. Make the first file here, or ask an agent to write one in that folder.")
+                .child(t_jsx("No workflows yet. Make the first file here, or ask an agent to write one in that folder."))
                 .into_any_element()
         } else {
             let hover = theme.accent.opacity(0.5);
@@ -796,7 +792,7 @@ impl WorkflowsView {
                     let page = page.clone();
                     let name = candidate.name.clone();
                     let defines = if candidate.workflows.is_empty() {
-                        "Defines no workflows".to_owned()
+                        t("Defines no workflows")
                     } else {
                         candidate
                             .workflows
@@ -854,7 +850,7 @@ impl WorkflowsView {
                                     .tw_xs()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(extra.error_foreground)
-                                    .child("Does not load"),
+                                    .child(t_jsx("Does not load")),
                             )
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -981,10 +977,10 @@ impl WorkflowsView {
                             .min_w_0()
                             .flex_1()
                             .text_color(theme.muted_foreground)
-                            .child("The file changed on disk while you were editing. Saving replaces that change."),
+                            .child(t_jsx("The file changed on disk while you were editing. Saving replaces that change.")),
                     )
                     .child(
-                        parts::button("workflows-file-reload", None, "Load the file and drop my changes", Look::Outline, Size::Xs, !saving, cx)
+                        parts::button("workflows-file-reload", None, t_jsx("Load the file and drop my changes"), Look::Outline, Size::Xs, !saving, cx)
                             .when(!saving, |b| {
                                 b.on_click(cx.listener(move |this, _, _, cx| {
                                     let _ = &stale;
@@ -1000,7 +996,7 @@ impl WorkflowsView {
         if !on_disk.is_empty() && surface.problems.is_empty() {
             column = column.child(parts::problem_list(
                 "workflows-on-disk",
-                "The file on disk does not load. The last version that did keeps running.",
+                t("The file on disk does not load. The last version that did keeps running."),
                 &on_disk,
                 cx,
             ));
@@ -1009,9 +1005,9 @@ impl WorkflowsView {
             column = column.child(parts::problem_list(
                 "workflows-save",
                 if surface.written {
-                    "Saved, but it does not run yet."
+                    t("Saved, but it does not run yet.")
                 } else {
-                    "Not saved. Nothing changed on the server."
+                    t("Not saved. Nothing changed on the server.")
                 },
                 &surface.problems,
                 cx,
@@ -1020,7 +1016,7 @@ impl WorkflowsView {
         if let Some(failure) = &surface.failure {
             column = column.child(parts::problem_list(
                 "workflows-save-failure",
-                "Could not save",
+                t("Could not save"),
                 &[Problem {
                     message: failure.clone(),
                     line: None,

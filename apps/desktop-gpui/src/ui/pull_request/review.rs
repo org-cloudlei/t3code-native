@@ -6,6 +6,7 @@ use super::textarea::TextareaEvent;
 use super::{PullRequestDetailView, parts};
 use crate::model::change_request::{Detail, Reference, term};
 use crate::model::pr_review::{self as logic, PendingComment};
+use crate::i18n::{t, t_ctx, t_with};
 use crate::state::{Stores, Toast};
 use crate::ui::dialog::Variant;
 use crate::ui::popup;
@@ -276,9 +277,9 @@ impl PullRequestDetailView {
                         match result {
                             Err(error) => {
                                 this.stores.show_toast(
-                                    Toast::error("The review could not be submitted").description(super::store::readable_failure(
+                                    Toast::error(t("The review could not be submitted")).description(super::store::readable_failure(
                                         &error,
-                                        "The host refused the review. Your draft is still here to try again.",
+                                        &t("The host refused the review. Your draft is still here to try again."),
                                     )),
                                     cx,
                                 );
@@ -321,9 +322,11 @@ impl PullRequestDetailView {
             return None;
         }
         let theme = cx.theme().clone();
-        let term = term(&detail.provider);
+        let term = [("term", term(&detail.provider).kind())];
         let pending = self.pending_comments(cx);
         let key = self.review_key();
+        let comment_placeholder = t("Leave a comment");
+        self.comment_field.update(cx, |field, cx| field.sync_placeholder(comment_placeholder, window, cx));
         let summary_started = self.drafts.read(cx).summaries.get(&key).is_some_and(|s| !s.trim().is_empty());
         let review_started = !pending.is_empty() || summary_started;
         let mode = if !can_comment {
@@ -334,16 +337,14 @@ impl PullRequestDetailView {
             self.composer_mode
         };
         let trigger_label = if !pending.is_empty() {
-            format!(
-                "Review {}, {} {} pending",
-                term.singular,
-                pending.len(),
-                if pending.len() == 1 { "comment" } else { "comments" }
+            t_with(
+                "{count, plural, one {Review {term, select, mr {merge request} cr {change request} other {pull request}}, {count} comment pending} other {Review {term, select, mr {merge request} cr {change request} other {pull request}}, {count} comments pending}}",
+                &[("count", &crate::i18n::number(pending.len())), term[0]],
             )
         } else if review_started || !can_comment {
-            format!("Review {}", term.singular)
+            t_with("Review {term, select, mr {merge request} cr {change request} other {pull request}}", &term)
         } else {
-            format!("Comment on {}", term.singular)
+            t_with("Comment on {term, select, mr {merge request} cr {change request} other {pull request}}", &term)
         };
         let info = crate::theme::extra(cx).info_foreground;
         let trigger = div()
@@ -391,13 +392,13 @@ impl PullRequestDetailView {
         let form = self.composer_open.then(|| {
             let header_left: AnyElement = if can_comment && !verdicts.is_empty() {
                 let review_label: SharedString = if pending.is_empty() {
-                    "Review".into()
+                    t_ctx("Review", "noun, composer mode").into()
                 } else {
-                    format!("Review ({})", pending.len()).into()
+                    t_with("Review ({count})", &[("count", &crate::i18n::number(pending.len()))]).into()
                 };
                 super::editing::segmented(
                     "pr-composer-mode",
-                    vec!["Comment".into(), review_label],
+                    vec![crate::i18n::t_jsx_ctx("Comment", "noun, composer mode").into(), review_label],
                     usize::from(mode == Mode::Review),
                     true,
                     cx.listener(|this, index: &usize, window, cx| {
@@ -413,9 +414,9 @@ impl PullRequestDetailView {
                     .tw_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(if mode == Mode::Review {
-                        format!("Review {}", term.singular)
+                        t_with("Review {term, select, mr {merge request} cr {change request} other {pull request}}", &term)
                     } else {
-                        format!("Comment on {}", term.singular)
+                        t_with("Comment on {term, select, mr {merge request} cr {change request} other {pull request}}", &term)
                     })
                     .into_any_element()
             };
@@ -444,7 +445,7 @@ impl PullRequestDetailView {
                                 .when(mode == Mode::Review && !pending.is_empty(), |d| {
                                     d.child(
                                         parts::icon_xs_path("pr-composer-discard", "icons/trash-2.svg", Variant::Ghost, cx)
-                                            .tooltip(tip("Discard pending line comments"))
+                                            .tooltip(tip(t("Discard pending line comments")))
                                             .when(!review_pending, |b| {
                                                 b.on_click(cx.listener(|this, _, _, cx| {
                                                     let key = this.review_key();
@@ -455,7 +456,7 @@ impl PullRequestDetailView {
                                 })
                                 .child(
                                     parts::icon_xs("pr-composer-close", Lucide::X, Variant::Ghost, cx)
-                                        .tooltip(tip("Close composer"))
+                                        .tooltip(tip(t("Close composer")))
                                         .on_click(cx.listener(|this, _, _, cx| this.close_composer(cx))),
                                 ),
                         ),
@@ -501,11 +502,11 @@ impl PullRequestDetailView {
                     .children(follow_up.map(|action| {
                         let close = action == "close";
                         let label = match (close, submitting) {
-                            (true, Some("close")) => "Closing...",
-                            (true, _) if armed => "Confirm close?",
-                            (true, _) => "Close with comment",
-                            (false, Some("reopen")) => "Reopening...",
-                            (false, _) => "Reopen with comment",
+                            (true, Some("close")) => t("Closing..."),
+                            (true, _) if armed => t("Confirm close?"),
+                            (true, _) => t("Close with comment"),
+                            (false, Some("reopen")) => t("Reopening..."),
+                            (false, _) => t("Reopen with comment"),
                         };
                         parts::xs_button(
                             "pr-composer-follow-up",
@@ -536,7 +537,7 @@ impl PullRequestDetailView {
                         parts::xs_button(
                             "pr-composer-send",
                             Some(Lucide::Send),
-                            if submitting == Some("comment") { "Posting..." } else { "Comment" },
+                            if submitting == Some("comment") { t("Posting...") } else { t_ctx("Comment", "verb, submit button") },
                             Variant::Outline,
                             !disabled,
                             cx,
@@ -558,11 +559,8 @@ impl PullRequestDetailView {
         let theme = cx.theme().clone();
         let selected = self.selected_verdict(verdicts);
         let required = selected.as_deref().is_some_and(|v| logic::summary_required(&detail.provider, v));
-        let placeholder = logic::review_placeholder(selected.as_deref(), pending, required);
-        if self.review_placeholder != placeholder {
-            self.review_placeholder = placeholder;
-            self.review_field.update(cx, |field, cx| field.set_placeholder(placeholder, window, cx));
-        }
+        let placeholder = t(logic::review_placeholder(selected.as_deref(), pending, required));
+        self.review_field.update(cx, |field, cx| field.sync_placeholder(placeholder, window, cx));
         let body = self.review_field.read(cx).value(cx);
         let busy = self.review_pending;
         let can = selected
@@ -609,7 +607,7 @@ impl PullRequestDetailView {
                         parts::xs_button(
                             "pr-review-submit",
                             None,
-                            if busy { "Submitting..." } else { "Submit review" },
+                            if busy { t("Submitting...") } else { t("Submit review") },
                             Variant::Primary,
                             !busy && can,
                             cx,

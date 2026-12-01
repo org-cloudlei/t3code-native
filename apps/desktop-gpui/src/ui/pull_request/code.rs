@@ -8,7 +8,9 @@
 use super::editing::{EditorEvent, MarkdownEditor};
 use super::textarea::{self, CompletingTextarea, Frame, TextareaEvent};
 use super::{PullRequestDetailView, parts};
+use crate::i18n::{t, t_ctx, t_text, t_with};
 use crate::model::change_request::{Detail, ReviewThread, ThreadComment};
+use crate::i18n::{t_jsx, t_jsx_ctx};
 use crate::model::diff::{DiffLine, DiffPreview, FileStat};
 use crate::model::pr_review::{self as logic, CodeRow, LineMeta, PendingComment, RowPoint, RowSide};
 use crate::state::{Stores, Toast};
@@ -175,7 +177,7 @@ impl PullRequestDetailView {
             .filter(|_| detail.capabilities.review.inline_comment);
         let (field, subscription) = textarea::make(
             (2, 8),
-            "Add a comment…",
+            t("Add a comment…"),
             scope,
             Frame::Small,
             window,
@@ -304,13 +306,23 @@ impl PullRequestDetailView {
         let Some(diff) = diff else {
             let body = match error {
                 Some(error) if !pending => message(error),
-                _ => message(format!("Loading {} diff...", self.term(cx).singular)),
+                _ => message(t_with(
+                    "Loading {term, select, mr {merge request} cr {change request} other {pull request}} diff...",
+                    &[("term", self.term(cx).kind())],
+                )),
             };
             return v_flex().size_full().child(toolbar).child(body).into_any_element();
         };
         if diff.files.is_empty() {
-            let text = if self.commit_scope.is_none() { "No changes" } else { "This commit has no file changes." };
-            return v_flex().size_full().child(toolbar).child(message(text.into())).into_any_element();
+            let text = if self.commit_scope.is_none() {
+                t_with(
+                    "This {term, select, mr {merge request} cr {change request} other {pull request}} has no file changes.",
+                    &[("term", self.term(cx).kind())],
+                )
+            } else {
+                t("This commit has no file changes.")
+            };
+            return v_flex().size_full().child(toolbar).child(message(text)).into_any_element();
         }
         let rows = self.code_rows.clone();
         let items = self.code_items.clone();
@@ -401,7 +413,7 @@ impl PullRequestDetailView {
         let mut left = h_flex().flex_1().min_w_0().gap_3().overflow_hidden();
         if !commits.is_empty() {
             let open = self.menus.is_open("pr-commit-scope");
-            let label = selected.map_or("All commits".to_owned(), |c| c.message_headline.clone());
+            let label = selected.map_or_else(|| t("All commits"), |c| c.message_headline.clone());
             let secondary = theme.secondary;
             let hover = theme.secondary_hover;
             left = left.child(
@@ -421,7 +433,7 @@ impl PullRequestDetailView {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.secondary_foreground)
                     .cursor_pointer()
-                    .tooltip(tip(format!("Diff scope: {label}")))
+                    .tooltip(tip(t_with("Diff scope: {scope}", &[("scope", &label)])))
                     .child(div().min_w_0().truncate().child(label))
                     .when_some(selected, |d, c| {
                         d.child(div().flex_none().font_family(theme.mono_font_family.clone()).child(c.oid.chars().take(7).collect::<String>()))
@@ -438,7 +450,10 @@ impl PullRequestDetailView {
         let count = (reported as usize).max(files);
         let mut segments = vec![div()
             .flex_none()
-            .child(format!("{count} {}", if count == 1 { "file" } else { "files" }))
+            .child(t_with(
+                "{count, plural, one {{count} file} other {{count} files}}",
+                &[("count", &crate::i18n::number(count))],
+            ))
             .into_any_element()];
         let viewed = self.slot(cx).map(|s| s.files_viewed.clone()).unwrap_or_default();
         if detail.capabilities.viewed_files.is_some() && files > 0 {
@@ -454,13 +469,17 @@ impl PullRequestDetailView {
                     .min_w_0()
                     .gap_1()
                     .child(div().flex_none().child(format!("{shown} / {count}")))
-                    .child(div().truncate().child(if store == Some("environment") { "viewed in T3 Code" } else { "viewed" }))
+                    .child(div().truncate().child(if store == Some("environment") {
+                        t_with("viewed in {app}", &[("app", "T3 Code")])
+                    } else {
+                        t_ctx("viewed", "files marked as viewed")
+                    }))
                     .when(store == Some("environment"), |d| {
                         d.child(
                             div()
                                 .id("pr-viewed-kept-here")
                                 .flex_none()
-                                .tooltip(tip("This host keeps no shared record of which files you have read, so these ticks are kept by this environment. They follow you between the apps connected to it, but the host's own web UI will not show them."))
+                                .tooltip(tip(t_jsx("This host keeps no shared record of which files you have read, so these ticks are kept by this environment. They follow you between the apps connected to it, but the host's own web UI will not show them.")))
                                 .child(lucide(Lucide::Info).size(px(14.)).text_color(theme.muted_foreground)),
                         )
                     })
@@ -469,7 +488,11 @@ impl PullRequestDetailView {
                             div()
                                 .id("pr-viewed-error")
                                 .flex_none()
-                                .tooltip(tip(format!("The boxes below are whatever was last read, and empty if nothing has been read yet. {error}")))
+                                .tooltip(tip(t_text(
+                                    "The boxes below are whatever was last read, and empty if nothing has been read yet. {1}",
+                                    &[&error],
+                                    None,
+                                )))
                                 .child(lucide(Lucide::TriangleAlert).size(px(14.)).text_color(warning)),
                         )
                     })
@@ -478,7 +501,7 @@ impl PullRequestDetailView {
                             div()
                                 .id("pr-viewed-truncated")
                                 .flex_none()
-                                .tooltip(tip("This change has more files than the host will report ticks for in one read, so the count is short and some boxes below start empty."))
+                                .tooltip(tip(t_jsx("This change has more files than the host will report ticks for in one read, so the count is short and some boxes below start empty.")))
                                 .child(lucide(Lucide::TriangleAlert).size(px(14.)).text_color(warning)),
                         )
                     })
@@ -490,7 +513,7 @@ impl PullRequestDetailView {
                 div()
                     .id("pr-commit-no-comments")
                     .flex_none()
-                    .tooltip(tip("A comment is anchored to the whole change, so switch to All commits to write one."))
+                    .tooltip(tip(t_jsx("A comment is anchored to the whole change, so switch to All commits to write one.")))
                     .child(lucide(Lucide::MessageSquareOff).size(px(14.)))
                     .into_any_element(),
             );
@@ -513,7 +536,7 @@ impl PullRequestDetailView {
                 parts::xs_button(
                     "pr-code-expand",
                     None,
-                    if all_open { "Collapse all" } else { "Expand all" },
+                    if all_open { t("Collapse all files") } else { t("Expand all files") },
                     Variant::GhostMuted,
                     files > 0,
                     cx,
@@ -545,7 +568,7 @@ impl PullRequestDetailView {
         panel = panel.child(
             crate::ui::pages::item("pr-scope-all", false, true, cx)
                 .child(crate::ui::pages::check_slot(all, cx))
-                .child("All commits")
+                .child(t_jsx("All commits"))
                 .on_click(cx.listener(|this, _, _, cx| this.set_commit_scope(None, cx))),
         );
         let shown = self.commit_menu_shown.max(COMMIT_PAGE);
@@ -585,7 +608,10 @@ impl PullRequestDetailView {
             let left = commits.len() - shown;
             panel = panel.child(
                 crate::ui::pages::item("pr-scope-more", false, true, cx)
-                    .child(div().text_color(theme.muted_foreground).child(format!("Show more ({left} left)")))
+                    .child(div().text_color(theme.muted_foreground).child(t_with(
+                        "{count, plural, one {Show more ({count} left)} other {Show more ({count} left)}}",
+                        &[("count", &crate::i18n::number(left))],
+                    )))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.commit_menu_shown = this.commit_menu_shown.max(COMMIT_PAGE) + COMMIT_PAGE;
                         cx.notify();
@@ -636,13 +662,17 @@ impl PullRequestDetailView {
                         div()
                             .id(("pr-viewed-changed", index))
                             .text_color(warning)
-                            .tooltip(tip("This file has been pushed to since you marked it viewed."))
-                            .child("Changed")
+                            .tooltip(tip(t_jsx("This file has been pushed to since you marked it viewed.")))
+                            .child(t_jsx_ctx("Changed", "file changed since viewed"))
                             .into_any_element()
                     } else {
-                        div().child("Viewed").into_any_element()
+                        div().child(t_jsx_ctx("Viewed", "file marked as viewed")).into_any_element()
                     })
-                    .tooltip(tip(if stale { "Changed" } else { "Viewed" }))
+                    .tooltip(tip(if stale {
+                        t_ctx("Changed", "file changed since viewed")
+                    } else {
+                        t_ctx("Viewed", "file marked as viewed")
+                    }))
                     .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         this.set_file_viewed(&path, !checked, event.modifiers().shift, cx)
@@ -790,11 +820,11 @@ impl PullRequestDetailView {
                     .tw_xs()
                     .text_color(theme.muted_foreground)
                     .child(lucide(Lucide::MessageSquare).size(px(14.)))
-                    .child("Pending. Sent when you submit the review")
+                    .child(t_jsx("Pending. Sent when you submit the review"))
                     .child(div().flex_1())
                     .child(
                         parts::icon_xs_path(SharedString::from(format!("pr-pending-remove-{id}")), "icons/trash-2.svg", Variant::Ghost, cx)
-                            .tooltip(tip("Discard this comment"))
+                            .tooltip(tip(t("Discard this comment")))
                             .on_click(cx.listener(move |this, _, _, cx| this.remove_pending(&id, cx))),
                     ),
             )
@@ -816,13 +846,13 @@ impl PullRequestDetailView {
                     .mt(px(6.))
                     .flex_wrap()
                     .gap_1()
-                    .child(div().mr_auto().text_size(px(9.)).text_color(theme.muted_foreground.opacity(0.7)).child("⌘/Ctrl Enter to send"))
+                    .child(div().mr_auto().text_size(px(9.)).text_color(theme.muted_foreground.opacity(0.7)).child(t_jsx("⌘/Ctrl Enter to send")))
                     .child(
-                        parts::xs_button("pr-draft-cancel", None, "Cancel", Variant::GhostMuted, true, cx)
+                        parts::xs_button("pr-draft-cancel", None, t_jsx("Cancel"), Variant::GhostMuted, true, cx)
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_draft(cx))),
                     )
                     .child(
-                        parts::xs_button("pr-draft-add", None, "Add to review", Variant::Primary, !empty, cx)
+                        parts::xs_button("pr-draft-add", None, t("Add to review"), Variant::Primary, !empty, cx)
                             .when(!empty, |b| b.on_click(cx.listener(|this, _, window, cx| this.add_draft_to_review(window, cx)))),
                     ),
             )
@@ -846,7 +876,10 @@ impl PullRequestDetailView {
                     authors.push(comment.author.clone().unwrap_or_else(|| crate::model::change_request::Actor { login: "ghost".into(), ..Default::default() }));
                 }
             }
-            let label = if resolved.len() == 1 { "Resolved conversation".to_owned() } else { format!("{} resolved conversations", resolved.len()) };
+            let label = t_with(
+                "{count, plural, =1 {Resolved conversation} other {{count} resolved conversations}}",
+                &[("count", &crate::i18n::number(resolved.len()))],
+            );
             let ids: Vec<String> = resolved.iter().map(|t| t.id.clone()).collect();
             let open_ids: Vec<String> = threads.iter().filter(|t| !t.is_resolved).map(|t| t.id.clone()).collect();
             let mut avatars = h_flex();
@@ -940,9 +973,16 @@ impl PullRequestDetailView {
                     .cursor_pointer()
                     .hover(move |s| s.text_color(foreground))
                     .child(format!(
-                        "{} · {count} {}",
-                        if thread.is_resolved { "Resolved" } else { "Open" },
-                        if count == 1 { "comment" } else { "comments" }
+                        "{} {}",
+                        if thread.is_resolved {
+                            t_ctx("Resolved", "review thread state")
+                        } else {
+                            t_ctx("Open", "review thread state")
+                        },
+                        t_with(
+                            "{count, plural, one {{count} comment} other {{count} comments}}",
+                            &[("count", &crate::i18n::number(count))],
+                        )
                     ))
                     .on_click({
                         let id = id.clone();
@@ -952,11 +992,11 @@ impl PullRequestDetailView {
                         })
                     }),
             )
-            .when(thread.is_outdated, |d| d.child("Outdated"))
+            .when(thread.is_outdated, |d| d.child(t_jsx_ctx("Outdated", "review thread state")))
             .child(div().flex_1());
         if can_fix && !thread.is_resolved {
             header = header.child(
-                parts::xs_button(SharedString::from(format!("pr-thread-fix-{id}")), Some(Lucide::Hammer), if fixing { "Preparing..." } else { fix_label }, Variant::Ghost, self.handoff.is_none(), cx)
+                parts::xs_button(SharedString::from(format!("pr-thread-fix-{id}")), Some(Lucide::Hammer), if fixing { t("Preparing...") } else { fix_label }, Variant::Ghost, self.handoff.is_none(), cx)
                     .when(self.handoff.is_none(), |b| b.on_click(cx.listener(move |this, _, window, cx| this.fix_finding(finding.clone(), window, cx)))),
             );
         }
@@ -1014,7 +1054,7 @@ impl PullRequestDetailView {
                 let tid = id.clone();
                 card = card.child(
                     h_flex().mt_2().child(
-                        parts::xs_button(SharedString::from(format!("pr-thread-more-{id}")), None, if loading { "Loading..." } else { "Load more comments" }, Variant::Ghost, !loading, cx)
+                        parts::xs_button(SharedString::from(format!("pr-thread-more-{id}")), None, if loading { t("Loading...") } else { t("Load more comments") }, Variant::Ghost, !loading, cx)
                             .when(!loading, |b| b.on_click(cx.listener(move |this, _, _, cx| this.load_more_replies(&tid, &cursor, cx)))),
                     ),
                 );
@@ -1044,7 +1084,7 @@ impl PullRequestDetailView {
                     .child(div().min_w_0().flex_1().tw_sm().child(crate::ui::markdown::markdown(format!("pr-thread-comment:{}", comment.id), &comment.body)))
                     .when(editable, |d| {
                         d.child(
-                            super::editing::edit_button(SharedString::from(format!("pr-thread-edit-{cid}")), group.clone(), "Edit comment", cx)
+                            super::editing::edit_button(SharedString::from(format!("pr-thread-edit-{cid}")), group.clone(), t("Edit comment"), cx)
                                 .on_click(cx.listener(move |this, _, window, cx| this.edit_comment(&cid, "review-comment", &body, window, cx))),
                         )
                     })
@@ -1085,14 +1125,14 @@ impl PullRequestDetailView {
                             .justify_end()
                             .gap_2()
                             .child(
-                                parts::xs_button("pr-reply-cancel", None, "Cancel", Variant::Ghost, true, cx)
+                                parts::xs_button("pr-reply-cancel", None, t_jsx("Cancel"), Variant::Ghost, true, cx)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.replying = None;
                                         cx.notify();
                                     })),
                             )
                             .child(
-                                parts::xs_button("pr-reply-send", None, "Reply", Variant::Primary, !pending && !empty, cx)
+                                parts::xs_button("pr-reply-send", None, t_jsx_ctx("Reply", "verb, button"), Variant::Primary, !pending && !empty, cx)
                                     .when(!pending && !empty, |b| b.on_click(cx.listener(|this, _, window, cx| this.send_reply(window, cx)))),
                             ),
                     )
@@ -1103,7 +1143,7 @@ impl PullRequestDetailView {
                 h_flex()
                     .mt_2()
                     .child(
-                        parts::xs_button(SharedString::from(format!("pr-reply-{id}")), None, "Reply", Variant::Ghost, true, cx)
+                        parts::xs_button(SharedString::from(format!("pr-reply-{id}")), None, t_jsx_ctx("Reply", "verb, button"), Variant::Ghost, true, cx)
                             .on_click(cx.listener(move |this, _, window, cx| this.open_reply(&id, window, cx))),
                     )
                     .into_any_element()
@@ -1114,7 +1154,7 @@ impl PullRequestDetailView {
     fn open_reply(&mut self, thread_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(detail) = self.detail(cx) else { return };
         let scope = textarea::scope_for(&detail.project_id, logic::completion_support(&detail));
-        let (field, subscription) = textarea::make((2, 8), "Reply", scope, Frame::Small, window, cx, |this: &mut Self, event, window, cx| match event {
+        let (field, subscription) = textarea::make((2, 8), t_ctx("Reply", "noun, placeholder"), scope, Frame::Small, window, cx, |this: &mut Self, event, window, cx| match event {
             TextareaEvent::Change => cx.notify(),
             TextareaEvent::Submit => this.send_reply(window, cx),
             TextareaEvent::Cancel => {
@@ -1149,7 +1189,7 @@ impl PullRequestDetailView {
                             this.refresh(cx);
                         }
                         Err(error) => {
-                            this.stores.show_toast(Toast::error("Could not post the reply").error_description(error), cx);
+                            this.stores.show_toast(Toast::error(t("Reply could not be posted")).error_description(error), cx);
                         }
                     }
                     cx.notify();
@@ -1186,7 +1226,7 @@ impl PullRequestDetailView {
                             entry.1 = next;
                         }
                         Err(error) => {
-                            this.stores.show_toast(Toast::error("Could not load more comments").error_description(error), cx);
+                            this.stores.show_toast(Toast::error(t("More comments could not be loaded")).error_description(error), cx);
                         }
                     }
                     cx.notify();
@@ -1213,7 +1253,7 @@ impl PullRequestDetailView {
                     match result {
                         Ok(_) => this.refresh_activity(cx),
                         Err(_) => {
-                            this.stores.show_toast(Toast::error("The conversation could not be updated"), cx);
+                            this.stores.show_toast(Toast::error(t("The conversation could not be updated")), cx);
                         }
                     }
                     cx.notify();
@@ -1268,7 +1308,7 @@ impl PullRequestDetailView {
                             this.refresh_activity(cx);
                         }
                         Err(_) => {
-                            this.stores.show_toast(Toast::error("Could not save the comment"), cx);
+                            this.stores.show_toast(Toast::error(t("The comment could not be saved")), cx);
                         }
                     }
                     cx.notify();

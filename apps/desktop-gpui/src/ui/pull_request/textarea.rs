@@ -154,6 +154,13 @@ impl CompletingTextarea {
         }
     }
 
+    /// Sets the placeholder only when it changed, so a field made earlier follows a locale switch.
+    pub fn sync_placeholder(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.input.read(cx).presentation().placeholder().as_ref() != text {
+            self.set_placeholder(text, window, cx);
+        }
+    }
+
     pub fn set_placeholder(&mut self, text: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |state, cx| state.set_placeholder(text, window, cx));
     }
@@ -345,12 +352,12 @@ impl CompletingTextarea {
         let width = if trigger.mention { 256. } else { 320. };
         let body: AnyElement = if list.is_empty() {
             let text = match (trigger.mention, pending, failed) {
-                (true, true, _) => "Searching users...",
-                (true, _, true) => "Couldn't search users on the host",
-                (true, _, _) => "No matching users",
-                (false, true, _) => "Searching...",
-                (false, _, true) => "Couldn't search the host",
-                (false, _, _) => "No matching issues or change requests",
+                (true, true, _) => crate::i18n::t("Searching users..."),
+                (true, _, true) => crate::i18n::t("Couldn't search users on the host"),
+                (true, _, _) => crate::i18n::t("No matching users"),
+                (false, true, _) => crate::i18n::t("Searching..."),
+                (false, _, true) => crate::i18n::t("Couldn't search the host"),
+                (false, _, _) => crate::i18n::t("No matching issues or change requests"),
             };
             div().px_1().tw_xs().text_color(theme.muted_foreground).child(text).into_any_element()
         } else {

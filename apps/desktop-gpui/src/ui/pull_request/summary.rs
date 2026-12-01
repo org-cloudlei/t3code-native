@@ -6,7 +6,9 @@ use super::{PullRequestDetailView, parts};
 use crate::model::change_request::{
     self as model, Activity, Comment, Detail, Item, Reference, ReviewThread,
 };
+use crate::i18n::{t, t_ctx, t_text, t_with};
 use crate::state::Stores;
+use crate::i18n::{t_jsx, t_jsx_ctx};
 use crate::ui::dialog::Variant;
 use crate::ui::widgets::{Typography, lucide, tip};
 use gpui_kit::assets::IconName as Lucide;
@@ -99,13 +101,22 @@ pub fn unavailable(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    // With no detail read there is no provider; a GitLab host still says merge request.
+    let gitlab = reference.host.as_deref().is_some_and(|host| host.contains("gitlab"));
+    let term = [("term", if gitlab { "mr" } else { "pr" })];
     let (title, error) = if not_found {
         (
-            format!("Pull request #{} not found", reference.number),
-            "It may be an issue rather than a pull request, or this account can't see it.".to_owned(),
+            t_with(
+                "{term, select, mr {Merge request} cr {Change request} other {Pull request}} #{number} not found",
+                &[term[0], ("number", &crate::i18n::number(reference.number))],
+            ),
+            t_with(
+                "It may be an issue rather than a {term, select, mr {merge request} cr {change request} other {pull request}}, or this account can't see it.",
+                &term,
+            ),
         )
     } else {
-        ("Could not load pull requests".to_owned(), error)
+        (t("Could not load pull requests"), error)
     };
     let retry: crate::ui::dialog::Handler = std::rc::Rc::new(move |_, cx| {
         let _ = view.update(cx, |this, cx| {
@@ -126,8 +137,8 @@ pub fn unavailable(
 /// `REVIEW_STATE_LABELS` and `reviewStateLabel` for states that are not verdicts.
 fn review_state_label(state: &str) -> String {
     match state.trim().to_lowercase().as_str() {
-        "commented" => "Commented".into(),
-        "pending" => "Pending".into(),
+        "commented" => t_ctx("Commented", "review state"),
+        "pending" => t_ctx("Pending", "review state"),
         other => {
             let words = other.replace('_', " ");
             let mut chars = words.chars();
@@ -148,7 +159,7 @@ fn preview(body: &str) -> String {
 
 impl PullRequestDetailView {
     /// `PullRequestMetaRow`: a 6rem label column and the value.
-    fn meta_row(icon: Lucide, label: &'static str, value: impl IntoElement, cx: &App) -> Div {
+    fn meta_row(icon: Lucide, label: String, value: impl IntoElement, cx: &App) -> Div {
         let theme = cx.theme();
         h_flex()
             .min_h(px(24.))
@@ -219,19 +230,19 @@ impl PullRequestDetailView {
     }
 
     pub(super) fn render_comment_filter(&self, cx: &mut Context<Self>) -> Div {
-        let row = |id: &'static str, checked: bool, label: &'static str, cx: &mut Context<Self>| {
+        let row = |id: &'static str, checked: bool, label: String, cx: &mut Context<Self>| {
             crate::ui::pages::item(id, false, true, cx)
                 .child(crate::ui::pages::check_slot(checked, cx))
                 .child(label)
         };
         crate::ui::pages::menu_panel(180., cx)
-            .child(crate::ui::popup::label("Show", cx))
-            .child(row("pr-filter-bots", self.show_bots, "Bot comments", cx).on_click(cx.listener(|this, _, _, cx| {
+            .child(crate::ui::popup::label(t_jsx_ctx("Show", "which comments to show"), cx))
+            .child(row("pr-filter-bots", self.show_bots, t_jsx("Bot comments"), cx).on_click(cx.listener(|this, _, _, cx| {
                 this.show_bots = !this.show_bots;
                 cx.notify();
             })))
             .child(
-                row("pr-filter-resolved", self.show_resolved, "Resolved or dismissed", cx).on_click(cx.listener(|this, _, _, cx| {
+                row("pr-filter-resolved", self.show_resolved, t_jsx("Resolved or dismissed"), cx).on_click(cx.listener(|this, _, _, cx| {
                     this.show_resolved = !this.show_resolved;
                     cx.notify();
                 })),
@@ -249,7 +260,7 @@ impl PullRequestDetailView {
         // Reviewers: avatars ringed by their latest verdict.
         let reviewers = model::reviewer_entries(detail, activity_ref);
         let reviewer_value: AnyElement = if reviewers.is_empty() {
-            div().text_color(theme.muted_foreground).child("None").into_any_element()
+            div().text_color(theme.muted_foreground).child(t_jsx_ctx("None", "no reviewers")).into_any_element()
         } else {
             let mut row = h_flex();
             for (index, entry) in reviewers.iter().enumerate() {
@@ -320,7 +331,7 @@ impl PullRequestDetailView {
             .then(|| self.picker_trigger(super::picker::Kind::Labels, detail.viewer_permissions.labels != Some(false), cx));
         let labels_row = (!detail.labels.is_empty() || detail.capabilities.labels == Some(true)).then(|| {
             let value: AnyElement = if detail.labels.is_empty() {
-                div().text_color(theme.muted_foreground).child("None").into_any_element()
+                div().text_color(theme.muted_foreground).child(t_jsx_ctx("None", "no labels")).into_any_element()
             } else {
                 h_flex()
                     .flex_wrap()
@@ -342,7 +353,7 @@ impl PullRequestDetailView {
             };
             Self::meta_row(
                 Lucide::Tag,
-                "Labels",
+                t("Labels"),
                 h_flex().min_w_0().flex_wrap().gap_1().child(value).children(label_picker),
                 cx,
             )
@@ -352,7 +363,7 @@ impl PullRequestDetailView {
             .pt(px(10.))
             .pb_1()
             .gap_2()
-            .child(Self::meta_row(Lucide::Users, "Reviewers", reviewer_value, cx))
+            .child(Self::meta_row(Lucide::Users, t("Reviewers"), reviewer_value, cx))
             .children(labels_row);
 
         self.description_draft =
@@ -371,7 +382,7 @@ impl PullRequestDetailView {
             Some(editor) => div().w_full().child(editor).into_any_element(),
             None => {
                 let text = if description.trim().is_empty() {
-                    "_No description provided._".to_owned()
+                    t("_No description provided._")
                 } else {
                     description.clone()
                 };
@@ -390,14 +401,14 @@ impl PullRequestDetailView {
                     }))
                     .when(can_edit_description, |d| {
                         d.child(
-                            super::editing::edit_button("pr-description-edit", "pr-description", "Edit description", cx)
+                            super::editing::edit_button("pr-description-edit", "pr-description", t("Edit description"), cx)
                                 .on_click(cx.listener(move |this, _, window, cx| this.edit_description(&body, window, cx))),
                         )
                     })
                     .into_any_element()
             }
         });
-        let description = self.section("description", "Description".into(), None, description_body, cx);
+        let description = self.section("description", t("Description"), None, description_body, cx);
 
         let checks = self.slot(cx).map(|s| s.checks()).unwrap_or_default();
         let checks_body = self.is_open("checks").then(|| {
@@ -405,7 +416,7 @@ impl PullRequestDetailView {
                     return div()
                         .tw_xs()
                         .text_color(theme.muted_foreground)
-                        .child("No checks reported.")
+                        .child(t_jsx("No checks reported."))
                         .into_any_element();
                 }
                 let hover = theme.accent.opacity(0.6);
@@ -419,7 +430,7 @@ impl PullRequestDetailView {
                         let finding = crate::model::pr_review::Finding::Check(check.clone());
                         let preparing = handoff.as_deref() == Some(finding.key().as_str());
                         let fix = (can_fix && failing).then(|| {
-                            parts::xs_button(("pr-check-fix", index), Some(Lucide::Hammer), if preparing { "Preparing..." } else { fix_check }, Variant::Ghost, handoff.is_none(), cx)
+                            parts::xs_button(("pr-check-fix", index), Some(Lucide::Hammer), if preparing { t("Preparing...") } else { fix_check.clone() }, Variant::Ghost, handoff.is_none(), cx)
                                 .flex_none()
                                 .when(handoff.is_none(), |b| {
                                     b.on_click(cx.listener(move |this, _, window, cx| {
@@ -451,7 +462,7 @@ impl PullRequestDetailView {
                     }))
                     .into_any_element()
         });
-        let checks_section = self.section("checks", "Checks".into(), None, checks_body, cx);
+        let checks_section = self.section("checks", t_ctx("Checks", "CI checks section"), None, checks_body, cx);
 
         // Comments.
         let items = model::conversation_items(&activity_ref.comments, &activity_ref.threads());
@@ -475,7 +486,14 @@ impl PullRequestDetailView {
                 parts::xs_button(
                     "pr-comment-filter",
                     Some(Lucide::ListFilter),
-                    if hidden_by_filter > 0 { format!("{hidden_by_filter} hidden") } else { "Filter".into() },
+                    if hidden_by_filter > 0 {
+                        t_with(
+                            "{count, plural, one {{count} hidden} other {{count} hidden}}",
+                            &[("count", &crate::i18n::number(hidden_by_filter))],
+                        )
+                    } else {
+                        t_ctx("Filter", "noun, filter menu")
+                    },
                     Variant::GhostMuted,
                     true,
                     cx,
@@ -492,15 +510,15 @@ impl PullRequestDetailView {
                 parts::xs_button(
                     "pr-comment-order",
                     Some(Lucide::ArrowDownUp),
-                    if self.newest_comments_first { "Newest first" } else { "Oldest first" },
+                    if self.newest_comments_first { t("Newest first") } else { t("Oldest first") },
                     Variant::GhostMuted,
                     true,
                     cx,
                 )
                 .tooltip(tip(if self.newest_comments_first {
-                    "Show oldest comments first"
+                    t("Show oldest comments first")
                 } else {
-                    "Show newest comments first"
+                    t("Show newest comments first")
                 }))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.newest_comments_first = !this.newest_comments_first;
@@ -529,8 +547,11 @@ impl PullRequestDetailView {
                         .gap_2()
                         .tw_xs()
                         .text_color(theme.muted_foreground)
-                        .child(div().flex_1().child(format!("Comments are unavailable: {error}")))
-                        .child(parts::xs_button("pr-activity-retry", None, "Retry", Variant::Outline, true, cx).on_click(
+                        .child(div().flex_1().child(format!(
+                            "{}: {error}",
+                            t_text("Could not load <Branch>pull request</Branch> activity", &[], Some(self.term(cx).kind()))
+                        )))
+                        .child(parts::xs_button("pr-activity-retry", None, t_jsx("Retry"), Variant::Outline, true, cx).on_click(
                             cx.listener(|this, _, _, cx| {
                                 let reference = this.reference.clone();
                                 this.store.update(cx, |store, cx| store.load(&reference, true, cx));
@@ -549,22 +570,25 @@ impl PullRequestDetailView {
                             .px_2()
                             .py(px(6.))
                             .tw_xs()
-                            .child(format!(
-                                "This conversation is only partially loaded. {total_comments} {} loaded; open it on the host to read the rest.",
-                                if total_comments == 1 { "comment is" } else { "comments are" }
+                            .child(t_with(
+                                "{count, plural, one {This conversation is only partially loaded. {count} comment is loaded; open it on the host to read the rest.} other {This conversation is only partially loaded. {count} comments are loaded; open it on the host to read the rest.}}",
+                                &[("count", &crate::i18n::number(total_comments))],
                             )),
                     );
                 }
                 if items.is_empty() {
                     return list
-                        .child(div().py_2().tw_xs().text_color(theme.muted_foreground).child("No comments yet."))
+                        .child(div().py_2().tw_xs().text_color(theme.muted_foreground).child(t_jsx("No comments yet.")))
                         .into_any_element();
                 }
                 if visible.is_empty() {
                     let text = if hidden_by_filter == 1 {
-                        "The only comment is hidden by the filter.".to_owned()
+                        t("The only comment is hidden by the filter.")
                     } else {
-                        format!("All {hidden_by_filter} comments are hidden by the filter.")
+                        t_with(
+                            "{count, plural, one {All {count} comments are hidden by the filter.} other {All {count} comments are hidden by the filter.}}",
+                            &[("count", &crate::i18n::number(hidden_by_filter))],
+                        )
                     };
                     return list
                         .child(div().py_2().tw_xs().text_color(theme.muted_foreground).child(text))
@@ -574,9 +598,9 @@ impl PullRequestDetailView {
                     let more = hidden.min(COMMENT_PAGE);
                     parts::sm_button(
                         "pr-older-comments",
-                        format!(
-                            "Show {more} older {} ({hidden} hidden)",
-                            if hidden == 1 { "conversation" } else { "conversations" }
+                        t_with(
+                            "{count, plural, one {Show {shown} older conversation ({count} hidden)} other {Show {shown} older conversations ({count} hidden)}}",
+                            &[("count", &crate::i18n::number(hidden)), ("shown", &crate::i18n::number(more))],
                         ),
                         Variant::Outline,
                         true,
@@ -603,7 +627,7 @@ impl PullRequestDetailView {
                     list = list.child(
                         parts::sm_button(
                             "pr-recent-comments",
-                            format!("Show only {COMMENT_PAGE} recent conversations"),
+                            t_text("Show only {1} recent conversations", &[&COMMENT_PAGE.to_string()], None),
                             Variant::Ghost,
                             true,
                             cx,
@@ -619,7 +643,7 @@ impl PullRequestDetailView {
         });
         let comments = self.section(
             "comments",
-            format!("Comments ({comment_count})"),
+            t_with("Comments ({count})", &[("count", &crate::i18n::number(comment_count))]),
             Some(actions),
             comments_body,
             cx,
@@ -683,7 +707,7 @@ impl PullRequestDetailView {
                     .flex_none()
                     .text_color(theme.muted_foreground)
                     .tooltip(tip(if url.is_some() {
-                        format!("{} · Open comment on host", comment.created_at)
+                        format!("{} · {}", comment.created_at, t("Open comment on host"))
                     } else {
                         comment.created_at.clone()
                     }))
@@ -712,7 +736,9 @@ impl PullRequestDetailView {
                 .tw_xs()
                 .text_color(theme.muted_foreground)
                 .child(div().min_w_0().truncate().font_family(theme.mono_font_family.clone()).child(label))
-                .when(thread.is_some_and(|t| t.is_outdated), |d| d.child(div().flex_none().child("Outdated"))),
+                .when(thread.is_some_and(|t| t.is_outdated), |d| {
+                    d.child(div().flex_none().child(t_jsx_ctx("Outdated", "review thread state")))
+                }),
         )
     }
 
@@ -743,7 +769,7 @@ impl PullRequestDetailView {
                 )
                 .when(editable, |d| {
                     d.child(
-                        super::editing::edit_button(SharedString::from(format!("pr-comment-edit-{id}")), group.clone(), "Edit comment", cx)
+                        super::editing::edit_button(SharedString::from(format!("pr-comment-edit-{id}")), group.clone(), t("Edit comment"), cx)
                             .on_click(cx.listener(move |this, _, window, cx| this.edit_comment(&id, &kind, &raw, window, cx))),
                     )
                 })
@@ -760,7 +786,7 @@ impl PullRequestDetailView {
         let pending = self.resolving.contains(&thread.id);
         let (id, resolved) = (thread.id.clone(), thread.is_resolved);
         Some(
-            parts::xs_button(SharedString::from(format!("pr-resolve-{id}")), None, if resolved { "Unresolve" } else { "Resolve" }, Variant::Ghost, !pending, cx)
+            parts::xs_button(SharedString::from(format!("pr-resolve-{id}")), None, if resolved { t("Unresolve") } else { t("Resolve") }, Variant::Ghost, !pending, cx)
                 .flex_none()
                 .when(!pending, |b| b.on_click(cx.listener(move |this, _, _, cx| this.set_thread_resolved(&id, !resolved, cx))))
                 .into_any_element(),
@@ -779,7 +805,7 @@ impl PullRequestDetailView {
         }
         let (comment, thread) = (comment.clone(), thread.cloned());
         Some(
-            parts::xs_button(SharedString::from(format!("pr-chat-{}", comment.id)), Some(Lucide::MessageSquarePlus), "Add to chat", Variant::Ghost, true, cx)
+            parts::xs_button(SharedString::from(format!("pr-chat-{}", comment.id)), Some(Lucide::MessageSquarePlus), t_jsx("Add to chat"), Variant::Ghost, true, cx)
                 .flex_none()
                 .on_click(cx.listener(move |this, _, window, cx| this.add_to_chat(thread.clone(), comment.clone(), window, cx)))
                 .into_any_element(),
@@ -811,7 +837,7 @@ impl PullRequestDetailView {
             let (label, _, _) = self.handoff_labels(cx);
             let preparing = self.handoff.as_deref() == Some(finding.key().as_str());
             let free = self.handoff.is_none();
-            parts::xs_button(SharedString::from(format!("pr-fix-{}", comment.id)), Some(Lucide::Hammer), if preparing { "Preparing..." } else { label }, Variant::Ghost, free, cx)
+            parts::xs_button(SharedString::from(format!("pr-fix-{}", comment.id)), Some(Lucide::Hammer), if preparing { t("Preparing...") } else { label }, Variant::Ghost, free, cx)
                 .flex_none()
                 .when(free, |b| b.on_click(cx.listener(move |this, _, window, cx| this.fix_finding(finding.clone(), window, cx))))
                 .into_any_element()
@@ -869,13 +895,15 @@ impl PullRequestDetailView {
                 .tw_xs()
                 .text_color(theme.muted_foreground)
                 .child(if *more_replies > 0 {
-                    format!(
-                        "{} more {}",
-                        crate::model::usage::format_count(*more_replies as f64),
-                        if *more_replies == 1 { "reply" } else { "replies" }
+                    t_with(
+                        "{count, plural, one {{formatted} more reply} other {{formatted} more replies}}",
+                        &[
+                            ("count", &more_replies.to_string()),
+                            ("formatted", &crate::model::usage::format_count_local(*more_replies as f64)),
+                        ],
                     )
                 } else {
-                    "More replies".into()
+                    t("More replies")
                 })
                 .when_some(url.clone(), |d, url| {
                     d.child(
@@ -883,7 +911,7 @@ impl PullRequestDetailView {
                             .id(SharedString::from(format!("pr-more-replies-{}", thread.id)))
                             .cursor_pointer()
                             .hover(move |s| s.text_color(foreground).underline())
-                            .child("View on host")
+                            .child(t_jsx("View on host"))
                             .on_click(move |_, _, cx| cx.open_url(&url)),
                     )
                 })
@@ -917,7 +945,7 @@ impl PullRequestDetailView {
         if model::is_finished(comment, thread) {
             let key = format!("{}:{}", detail.url, item.id());
             let open = self.opened_cards.contains(&key);
-            let label = if thread.is_some_and(|t| t.is_resolved) { "Resolved" } else { "Review dismissed" };
+            let label = if thread.is_some_and(|t| t.is_resolved) { t_ctx("Resolved", "review thread state") } else { t("Review dismissed") };
             let reply_count = replies.len() as u64 + more_count;
             let body = model::visible_body(&comment.body);
             let muted = theme.muted;
@@ -965,7 +993,10 @@ impl PullRequestDetailView {
                                             .py_1()
                                             .tw_xs()
                                             .text_color(theme.muted_foreground)
-                                            .child(format!("{reply_count} {}", if reply_count == 1 { "reply" } else { "replies" })),
+                                            .child(t_with(
+                                                "{count, plural, one {{count} reply} other {{count} replies}}",
+                                                &[("count", &crate::i18n::number(reply_count))],
+                                            )),
                                     )
                                 })
                                 .children(resolve)

@@ -159,7 +159,7 @@ fn every_call_site_names_a_catalog_message() {
             let text = std::fs::read_to_string(&path).unwrap_or_default();
             for call in calls(&text) {
                 let found = match call.function {
-                    "t_parts" | "t_text" | "t_fill" => rich.contains(&call.source),
+                    "t_parts" | "t_text" | "t_fill" | "rich_ranges" | "rich_links" => rich.contains(&call.source),
                     "t_jsx" | "t_jsx_ctx" => english
                         .get(&gt_hash(&call.source, call.context.as_deref(), "JSX"))
                         .is_some_and(|v| super::plain_text(v).is_some()),
@@ -183,7 +183,9 @@ struct Call {
 /// `t("…")`, `t_with("…"`, `t_ctx("…", "…")`, `t_ctx_with(…)`, `t_parts("…")` and `t_text("…"`
 /// calls whose message is a string literal.
 fn calls(text: &str) -> Vec<Call> {
-    const FUNCTIONS: [&str; 9] = ["t_ctx_with", "t_jsx_ctx", "t_parts", "t_with", "t_text", "t_fill", "t_jsx", "t_ctx", "t"];
+    const FUNCTIONS: [&str; 11] = [
+        "t_ctx_with", "t_jsx_ctx", "rich_ranges", "rich_links", "t_parts", "t_with", "t_text", "t_fill", "t_jsx", "t_ctx", "t",
+    ];
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;

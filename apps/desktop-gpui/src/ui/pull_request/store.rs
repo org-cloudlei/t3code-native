@@ -391,11 +391,8 @@ impl PullRequests {
                 this.slot_mut(&reference).action = None;
                 let term = term(&provider);
                 let toast = match &result {
-                    Ok(_) => Toast::success(success_label(&action, term.singular, term.title)),
-                    Err(error) => Toast::error(crate::model::change_request::action_failure_label(
-                        &action,
-                        term.singular,
-                    ))
+                    Ok(_) => Toast::success(success_label(&action, term)),
+                    Err(error) => Toast::error(crate::model::change_request::action_failure_label(&action, term))
                     .error_description(error.clone()),
                 };
                 if report || result.is_err() {
@@ -439,13 +436,15 @@ impl PullRequests {
             let detail = reply.recv().await.ok().and_then(|r| r.ok()).and_then(|v| Detail::parse(&v));
             let _ = this.update(cx, |this, cx| {
                 let Some(detail) = detail else {
-                    Stores::get(cx).show_toast(Toast::error("Could not merge this pull request"), cx);
+                    let failed = crate::model::change_request::action_failure_label("merge", term("github"));
+                    Stores::get(cx).show_toast(Toast::error(failed), cx);
                     return;
                 };
                 let allowed = detail.allowed_merge_methods();
                 if allowed.is_empty() {
-                    let toast = Toast::error("Could not merge this pull request")
-                        .error_description("No merge method is available for this repository.");
+                    let failed = crate::model::change_request::action_failure_label("merge", term(&detail.provider));
+                    let toast = Toast::error(failed)
+                        .error_description(crate::i18n::t("No merge method is available for this repository."));
                     Stores::get(cx).show_toast(toast, cx);
                     return;
                 }
@@ -480,7 +479,7 @@ impl PullRequests {
                 this.slot_mut(&reference).commenting = false;
                 if let Err(error) = result {
                     Stores::get(cx).show_toast(
-                        Toast::error("Could not post the comment").error_description(error),
+                        Toast::error(crate::i18n::t("Could not post the comment")).error_description(error),
                         cx,
                     );
                 } else {
@@ -567,7 +566,7 @@ impl PullRequests {
                         }
                     }
                     Stores::get(cx).show_toast(
-                        Toast::error(if viewed { "Could not mark the file viewed" } else { "Could not unmark the file" })
+                        Toast::error(crate::i18n::t("Could not update viewed files"))
                             .error_description(error),
                         cx,
                     );
@@ -683,9 +682,9 @@ impl PullRequests {
                 match result {
                     Err(error) => {
                         Stores::get(cx).show_toast(
-                            Toast::error("Could not start a review guide").description(readable_failure(
+                            Toast::error(crate::i18n::t("Could not start a review guide")).description(readable_failure(
                                 &error,
-                                "Check the review guide model in Settings → Source control & issues.",
+                                &crate::i18n::t("Check the review guide model in Settings → Source control & issues."),
                             )),
                             cx,
                         );
@@ -752,18 +751,23 @@ fn answer(
 }
 
 /// `actionSuccessLabels`.
-fn success_label(action: &str, term: &str, title: &str) -> String {
+fn success_label(action: &str, term: crate::model::change_request::Term) -> String {
+    use crate::i18n::{t, t_with};
+    let term = [("term", term.kind())];
     match action {
-        "merge" => "Merge requested".into(),
-        "ready" => "Marked ready for review".into(),
-        "draft" => "Converted to draft".into(),
-        "close" => format!("{title} closed"),
-        "reopen" => format!("{title} reopened"),
-        "update-branch" => "Branch updated with the base branch".into(),
-        "enable-auto-merge" => "Auto-merge enabled".into(),
-        "disable-auto-merge" => "Auto-merge disabled".into(),
-        "revert" => format!("Revert {term} opened"),
-        "delete-branch" => "Branch deleted".into(),
-        _ => "Workflows approved".into(),
+        "merge" => t("Merge requested"),
+        "ready" => t("Marked ready for review"),
+        "draft" => t("Converted to draft"),
+        "close" => t_with("{term, select, mr {Merge request} cr {Change request} other {Pull request}} closed", &term),
+        "reopen" => t_with("{term, select, mr {Merge request} cr {Change request} other {Pull request}} reopened", &term),
+        "update-branch" => t("Branch updated with the base branch"),
+        "enable-auto-merge" => t("Auto-merge enabled"),
+        "disable-auto-merge" => t("Auto-merge disabled"),
+        "revert" => t_with(
+            "Revert {term, select, mr {merge request} cr {change request} other {pull request}} opened",
+            &term,
+        ),
+        "delete-branch" => t("Branch deleted"),
+        _ => t("Workflows approved"),
     }
 }

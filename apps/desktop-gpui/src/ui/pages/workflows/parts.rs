@@ -371,6 +371,31 @@ pub fn linked_text(
         .on_click(ranges, move |index, window, cx| handlers[index](window, cx))
 }
 
+/// A rich (`<T>`) message cut into [`linked_text`] parts: each top-level element in order takes
+/// the next of `links`, and `{i}` reads `values[i - 1]`.
+pub fn rich_links(key: &str, values: &[&str], links: Vec<Link>) -> Vec<(String, Option<Link>)> {
+    let mut links = links.into_iter();
+    crate::i18n::t_parts(key)
+        .iter()
+        .map(|part| {
+            let link = matches!(part, crate::i18n::Rich::Element { .. }).then(|| links.next()).flatten();
+            (rich_text(part, values), link)
+        })
+        .collect()
+}
+
+fn rich_text(part: &crate::i18n::Rich, values: &[&str]) -> String {
+    use crate::i18n::Rich;
+    match part {
+        Rich::Text(text) => text.clone(),
+        Rich::Value(index) => {
+            let value = (*index as usize).checked_sub(1).and_then(|i| values.get(i));
+            value.copied().unwrap_or_default().to_owned()
+        }
+        Rich::Element { children, .. } => children.iter().map(|c| rich_text(c, values)).collect(),
+    }
+}
+
 /// `WorkflowsEmpty`: the workflow icon over a title and what to do, in the middle of the page.
 pub fn empty(
     title: impl Into<SharedString>,
@@ -456,7 +481,7 @@ pub fn problem_list(
                             .flex_none()
                             .font_family(theme.mono_font_family.clone())
                             .text_color(theme.foreground)
-                            .child(format!("Line {line}: "))
+                            .child(format!("{} ", crate::i18n::t_text("Line {1}:", &[&line.to_string()], None)))
                     });
                     div()
                         .flex()

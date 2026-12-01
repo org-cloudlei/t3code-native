@@ -23,7 +23,9 @@ mod timeline;
 use crate::model::change_request::{
     self as model, Detail, Primary, Reference, Term, checks_state, term,
 };
+use crate::i18n::{t, t_ctx, t_text, t_with};
 use crate::state::{Stores, Toast};
+use crate::i18n::t_jsx;
 use crate::ui::dialog::Variant;
 use crate::ui::pages::{Menus, menu_layer, menu_panel};
 use crate::ui::popup;
@@ -73,13 +75,14 @@ impl Tab {
         }
     }
 
-    fn label(self) -> &'static str {
-        match self {
+    fn label(self) -> String {
+        let label = match self {
             Tab::Summary => "Summary",
             Tab::Guide => "Guide",
             Tab::Timeline => "Timeline",
             Tab::Code => "Code",
-        }
+        };
+        t_ctx(label, "pull request tab")
     }
 }
 
@@ -176,7 +179,6 @@ pub struct PullRequestDetailView {
     review_field: Entity<CompletingTextarea>,
     comment_submitting: Option<&'static str>,
     review_pending: bool,
-    review_placeholder: &'static str,
     verdict: Option<String>,
     linked_threads: Vec<(String, String)>,
     picker: Option<picker::Picker>,
@@ -198,7 +200,7 @@ impl PullRequestDetailView {
         // and take them when it lands (`set_scope`).
         let (comment_field, comment_sub) = textarea::make(
             (3, 12),
-            "Leave a comment",
+            t("Leave a comment"),
             None,
             Frame::Default,
             window,
@@ -207,7 +209,7 @@ impl PullRequestDetailView {
         );
         let (review_field, review_sub) = textarea::make(
             (3, 12),
-            "Summarize your review (optional)",
+            t("Summarize your review (optional)"),
             None,
             Frame::Default,
             window,
@@ -292,7 +294,6 @@ impl PullRequestDetailView {
             review_field,
             comment_submitting: None,
             review_pending: false,
-            review_placeholder: "Summarize your review (optional)",
             verdict: None,
             linked_threads: Vec::new(),
             picker: None,
@@ -486,7 +487,7 @@ impl PullRequestDetailView {
                         Ok(_) => this.refresh_activity(cx),
                         Err(_) => {
                             this.reactions.refused(&subject, &content_owned);
-                            this.stores.show_toast(Toast::error("The reaction could not be saved"), cx);
+                            this.stores.show_toast(Toast::error(t("The reaction could not be saved")), cx);
                         }
                     }
                     cx.notify();
@@ -502,7 +503,10 @@ impl PullRequestDetailView {
         let Some(detail) = self.detail(cx) else { return };
         let term = model::term(&detail.provider);
         let scope = textarea::scope_for(&detail.project_id, crate::model::pr_review::completion_support(&detail));
-        let placeholder = format!("Describe this {}", term.singular);
+        let placeholder = t_with(
+            "Describe this {term, select, mr {merge request} cr {change request} other {pull request}}",
+            &[("term", term.kind())],
+        );
         let editor = cx.new(|cx| MarkdownEditor::new("pr-description-editor", body, Some(&placeholder), scope, true, window, cx));
         let subscription = cx.subscribe(&editor, |this, editor, event: &EditorEvent, cx| match event {
             EditorEvent::Cancel => {
@@ -534,7 +538,7 @@ impl PullRequestDetailView {
                     match result {
                         Ok(_) => this.description_editor = None,
                         Err(_) => {
-                            this.stores.show_toast(Toast::error("Could not save the description"), cx);
+                            this.stores.show_toast(Toast::error(t("Could not save the description")), cx);
                         }
                     }
                     this.refresh_activity(cx);
@@ -570,7 +574,7 @@ impl PullRequestDetailView {
                     this.description_draft =
                         crate::model::pr_review::settle_description_save(this.description_draft.take(), &key, saved);
                     if !saved {
-                        this.stores.show_toast(Toast::error("Could not save the description"), cx);
+                        this.stores.show_toast(Toast::error(t("Could not save the description")), cx);
                     }
                     if this.description_draft.as_ref().is_none_or(|d| d.saves == 0) {
                         this.refresh_activity(cx);
@@ -730,7 +734,7 @@ impl PullRequestDetailView {
                     .when_some(repository_url, |d, url| {
                         d.cursor_pointer()
                             .hover(move |s| s.text_color(foreground))
-                            .tooltip(tip(format!("Open {repository} repository")))
+                            .tooltip(tip(t_with("Open {repository} repository", &[("repository", &repository)])))
                             .on_click(move |_, _, cx| cx.open_url(&url))
                     })
                     .child(detail.repository.clone()),
@@ -757,7 +761,7 @@ impl PullRequestDetailView {
         let armed_label = detail
             .auto_merge_method
             .as_deref()
-            .map_or("Auto-merge", model::auto_merge_label);
+            .map_or_else(|| t("Auto-merge"), model::auto_merge_label);
         let primary = model::primary_control(detail, checks, self.stack_owns_merge(detail, cx));
         let blocked = self.merge_blocked_reason(detail, cx);
         let auto_armed = detail.state == "open" && detail.auto_merge_enabled == Some(true);
@@ -774,11 +778,12 @@ impl PullRequestDetailView {
                 .tw_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(info)
-                .tooltip(tip(format!(
-                    "{armed_label}: the host will merge this on its own once its requirements are met"
+                .tooltip(tip(t_with(
+                    "{label}: the host will merge this on its own once its requirements are met",
+                    &[("label", &armed_label)],
                 )))
                 .child(lucide(Lucide::GitMerge).size(px(14.)))
-                .child(armed_label)
+                .child(armed_label.clone())
                 .into_any_element()
         };
         let mut out = Vec::new();
@@ -788,10 +793,10 @@ impl PullRequestDetailView {
         match primary {
             Some(Primary::Resolve) => {
                 let preparing = self.handoff.as_deref() == Some("conflicts");
-                let label = if preparing { "Preparing..." } else { "Resolve conflicts" };
+                let label = if preparing { t("Preparing...") } else { t("Resolve conflicts") };
                 let enabled = self.handoff.is_none() && self.can_fix(cx);
                 out.push(
-                    parts::xs_button("pr-resolve-conflicts", Some(Lucide::TriangleAlert), label, Variant::DestructiveOutline, enabled, cx)
+                    parts::xs_button("pr-resolve-conflicts", Some(Lucide::TriangleAlert), label.clone(), Variant::DestructiveOutline, enabled, cx)
                         .tooltip(tip(label))
                         .when(enabled, |b| b.on_click(cx.listener(|this, _, window, cx| this.resolve_conflicts(window, cx))))
                         .into_any_element(),
@@ -801,12 +806,12 @@ impl PullRequestDetailView {
                 parts::xs_button(
                     "pr-ready",
                     Some(Lucide::GitPullRequestArrow),
-                    "Ready for review",
+                    t_jsx("Ready for review"),
                     Variant::Primary,
                     !busy,
                     cx,
                 )
-                .tooltip(tip("Ready for review"))
+                .tooltip(tip(t("Ready for review")))
                 .when(!busy, |b| {
                     b.on_click(cx.listener(|this, _, _, cx| this.perform("ready", None, cx)))
                 })
@@ -814,9 +819,9 @@ impl PullRequestDetailView {
             ),
             Some(primary @ (Primary::Merge | Primary::EnableAutoMerge)) => {
                 let (key, idle, pending_label, confirm) = if primary == Primary::Merge {
-                    ("merge", model::merge_method_label(&method), "Merging...", "Confirm merge?")
+                    ("merge", model::merge_method_label(&method), t("Merging..."), t("Confirm merge?"))
                 } else {
-                    ("enable-auto-merge", model::auto_merge_label(&method), "Enabling...", "Confirm auto-merge?")
+                    ("enable-auto-merge", model::auto_merge_label(&method), t("Enabling..."), t("Confirm auto-merge?"))
                 };
                 let armed = self.armed == Some(key);
                 let label = if pending.as_deref() == Some(key) {
@@ -831,12 +836,12 @@ impl PullRequestDetailView {
                     parts::xs_button(
                         SharedString::from(format!("pr-primary-{key}")),
                         Some(if armed { Lucide::Check } else { Lucide::GitMerge }),
-                        label,
+                        label.clone(),
                         Variant::Primary,
                         !busy,
                         cx,
                     )
-                    .tooltip(tip(blocked.unwrap_or(label)))
+                    .tooltip(tip(blocked.map(t).unwrap_or(label)))
                     .when(!busy && blocked.is_none(), |b| {
                         b.on_click(cx.listener(move |this, _, _, cx| {
                             let method = method.clone();
@@ -881,9 +886,15 @@ impl PullRequestDetailView {
         .relative()
         .when(open, |b| b.bg(accent))
         .tooltip(tip(if refreshing {
-            format!("Refreshing {}", term.singular)
+            t_with(
+                "Refreshing {term, select, mr {merge request} cr {change request} other {pull request}}",
+                &[("term", term.kind())],
+            )
         } else {
-            format!("More {} actions", term.singular)
+            t_with(
+                "More {term, select, mr {merge request} cr {change request} other {pull request}} actions",
+                &[("term", term.kind())],
+            )
         }))
         .child(self.menus.anchors.recorder("pr-actions"))
         .on_click(cx.listener(|this, _, _, cx| {
@@ -937,11 +948,11 @@ impl PullRequestDetailView {
         let thread = self.placement.thread_id.clone();
         let linked_here = self.in_thread(cx);
         let link_label = if linked_here {
-            "Unlink from this thread"
+            t("Unlink from this thread")
         } else if thread.is_some() {
-            "Link to this thread"
+            t("Link to this thread")
         } else {
-            "Link to thread"
+            t("Link to thread")
         };
         panel = panel.child(
             parts::menu_row(
@@ -970,7 +981,7 @@ impl PullRequestDetailView {
             parts::menu_row(
                 "pr-menu-refresh",
                 Some(icon(if refreshing { Lucide::LoaderCircle } else { Lucide::RefreshCw })),
-                "Refresh",
+                crate::i18n::t_jsx_ctx("Refresh", "verb, menu item"),
                 false,
                 !refreshing,
                 cx,
@@ -1001,11 +1012,17 @@ impl PullRequestDetailView {
             described(
                 "pr-menu-ask",
                 svg().path("icons/message-circle-question.svg").size(px(14.)).text_color(theme.foreground).into_any_element(),
-                if handoff.as_deref() == Some("ask") { "Opening...".into() } else { "Ask a question".into() },
+                if handoff.as_deref() == Some("ask") { t("Opening...") } else { t("Ask a question") },
                 if attaches {
-                    format!("Adds the {} to this thread's composer.", term.singular)
+                    t_with(
+                        "Adds the {term, select, mr {merge request} cr {change request} other {pull request}} to this thread's composer.",
+                        &[("term", term.kind())],
+                    )
                 } else {
-                    format!("Opens a thread that knows which {} you mean.", term.singular)
+                    t_with(
+                        "Opens a thread that knows which {term, select, mr {merge request} cr {change request} other {pull request}} you mean.",
+                        &[("term", term.kind())],
+                    )
                 },
                 free,
                 cx,
@@ -1016,8 +1033,15 @@ impl PullRequestDetailView {
             described(
                 "pr-menu-explain",
                 icon(Lucide::BookOpen),
-                if handoff.as_deref() == Some("explain") { "Opening...".into() } else { format!("Explain this {}", term.short) },
-                "A walk through the diff and what to read closely.".into(),
+                if handoff.as_deref() == Some("explain") {
+                    t("Opening...")
+                } else {
+                    t_with(
+                        "Explain this {term, select, mr {MR} cr {change request} other {PR}}",
+                        &[("term", term.kind())],
+                    )
+                },
+                t_jsx("A walk through the diff and what to read closely."),
                 free,
                 cx,
             )
@@ -1029,7 +1053,7 @@ impl PullRequestDetailView {
             parts::menu_row(
                 "pr-menu-fix",
                 Some(icon(Lucide::Hammer)),
-                if handoff.as_deref() == Some("findings") { "Preparing..." } else { fix_findings },
+                if handoff.as_deref() == Some("findings") { t("Preparing...") } else { fix_findings },
                 false,
                 free && can_fix,
                 cx,
@@ -1043,7 +1067,7 @@ impl PullRequestDetailView {
                 parts::menu_row(
                     "pr-menu-guide",
                     Some(icon(Lucide::ScrollText)),
-                    if running { "Writing guide..." } else if written { "Rewrite guide" } else { "Write guide" },
+                    if running { t("Writing guide...") } else if written { t("Rewrite guide") } else { t("Write guide") },
                     false,
                     !running,
                     cx,
@@ -1069,7 +1093,7 @@ impl PullRequestDetailView {
                         } else {
                             Lucide::GitPullRequestDraft
                         })),
-                        if detail.is_draft { "Ready for review" } else { "Convert to draft" },
+                        if detail.is_draft { t("Ready for review") } else { t("Convert to draft") },
                         false,
                         !busy,
                         cx,
@@ -1086,7 +1110,7 @@ impl PullRequestDetailView {
                     parts::menu_row(
                         "pr-menu-merge-now",
                         Some(icon(Lucide::GitMerge)),
-                        if armed { "Confirm merge?" } else { "Merge now" },
+                        if armed { t("Confirm merge?") } else { t("Merge now") },
                         false,
                         !busy,
                         cx,
@@ -1101,7 +1125,7 @@ impl PullRequestDetailView {
             }
             if auto_armed && detail.can("disable-auto-merge") {
                 panel = panel.child(
-                    parts::menu_row("pr-menu-auto-off", Some(icon(Lucide::GitMerge)), "Disable auto-merge", false, !busy, cx)
+                    parts::menu_row("pr-menu-auto-off", Some(icon(Lucide::GitMerge)), t_jsx("Disable auto-merge"), false, !busy, cx)
                         .when(!busy, |row| {
                             row.on_click(cx.listener(|this, _, _, cx| this.perform("disable-auto-merge", None, cx)))
                         }),
@@ -1113,7 +1137,7 @@ impl PullRequestDetailView {
                     parts::menu_row(
                         "pr-menu-auto-on",
                         Some(icon(Lucide::GitMerge)),
-                        if armed { "Confirm auto-merge?" } else { "Enable auto-merge" },
+                        if armed { t("Confirm auto-merge?") } else { t("Enable auto-merge") },
                         false,
                         !busy,
                         cx,
@@ -1167,7 +1191,7 @@ impl PullRequestDetailView {
         );
         let url = detail.url.clone();
         panel = panel.child(
-            parts::menu_row("pr-menu-copy-link", Some(icon(Lucide::Link)), "Copy link", false, true, cx).on_click(
+            parts::menu_row("pr-menu-copy-link", Some(icon(Lucide::Link)), t_jsx("Copy link"), false, true, cx).on_click(
                 cx.listener(move |this, _, _, cx| {
                     this.menus.close();
                     this.copy("link", url.clone(), cx);
@@ -1176,7 +1200,14 @@ impl PullRequestDetailView {
         );
         let number = format!("#{}", detail.number);
         panel = panel.child(
-            parts::menu_row("pr-menu-copy-number", Some(icon(Lucide::Copy)), format!("Copy {} number", term.short), false, true, cx)
+            parts::menu_row(
+                "pr-menu-copy-number",
+                Some(icon(Lucide::Copy)),
+                t_text("Copy <Branch>PR</Branch> number", &[], Some(term.kind())),
+                false,
+                true,
+                cx,
+            )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.menus.close();
                     this.copy("number", number.clone(), cx);
@@ -1188,7 +1219,14 @@ impl PullRequestDetailView {
                 parts::menu_row(
                     "pr-menu-close",
                     Some(icon(Lucide::GitPullRequestClosed)),
-                    if armed { "Confirm close?".to_owned() } else { format!("Close {}", term.singular) },
+                    if armed {
+                        t("Confirm close?")
+                    } else {
+                        t_with(
+                            "Close {term, select, mr {merge request} cr {change request} other {pull request}}",
+                            &[("term", term.kind())],
+                        )
+                    },
                     true,
                     !busy,
                     cx,
@@ -1201,7 +1239,14 @@ impl PullRequestDetailView {
             );
         } else if detail.state == "closed" && detail.can("reopen") {
             panel = panel.child(popup::separator(cx)).child(
-                parts::menu_row("pr-menu-reopen", Some(icon(Lucide::GitPullRequestArrow)), format!("Reopen {}", term.singular), false, !busy, cx)
+                parts::menu_row(
+                    "pr-menu-reopen",
+                    Some(icon(Lucide::GitPullRequestArrow)),
+                    t_text("Reopen <Branch>pull request</Branch>", &[], Some(term.kind())),
+                    false,
+                    !busy,
+                    cx,
+                )
                     .when(!busy, |row| {
                         row.on_click(cx.listener(|this, _, _, cx| this.perform("reopen", None, cx)))
                     }),
@@ -1209,7 +1254,7 @@ impl PullRequestDetailView {
         } else if detail.state == "merged" && detail.can("revert") {
             let armed = self.armed == Some("revert");
             panel = panel.child(popup::separator(cx)).child(
-                parts::menu_row("pr-menu-revert", Some(icon(Lucide::RotateCcw)), if armed { "Confirm revert?" } else { "Revert changes" }, armed, !busy, cx)
+                parts::menu_row("pr-menu-revert", Some(icon(Lucide::RotateCcw)), if armed { t("Confirm revert?") } else { t("Revert changes") }, armed, !busy, cx)
                     .when(!busy, |row| {
                         row.on_click(cx.listener(|this, _, _, cx| {
                             this.confirm("revert", |this, cx| this.perform("revert", None, cx), cx)
@@ -1223,7 +1268,7 @@ impl PullRequestDetailView {
                 .head_repository_name_with_owner
                 .clone()
                 .unwrap_or_else(|| detail.repository.clone());
-            let label = if pending.as_deref() == Some("delete-branch") { "Deleting branch..." } else { "Delete branch" };
+            let label = if pending.as_deref() == Some("delete-branch") { t("Deleting branch...") } else { t("Delete branch") };
             panel = panel.child(popup::separator(cx)).child(
                 crate::ui::pages::item("pr-menu-delete-branch", false, !busy, cx)
                     .items_start()
@@ -1252,12 +1297,13 @@ impl PullRequestDetailView {
                         row.on_click(cx.listener(move |this, _, window, cx| {
                             this.menus.close();
                             let view = cx.entity().downgrade();
-                            let description = format!(
-                                "This deletes {branch} from {repository}. Local branches and worktrees are not changed."
+                            let description = t_with(
+                                "This deletes {branch} from {repository}. Local branches and worktrees are not changed.",
+                                &[("branch", &branch), ("repository", &repository)],
                             );
                             parts::open_confirm(
                                 crate::ui::dialog::Confirm {
-                                    title: format!("Delete branch {branch}?").into(),
+                                    title: t_with("Delete branch {branch}?", &[("branch", &branch)]).into(),
                                     description: Some(description.into()),
                                     destructive: true,
                                     on_confirm: Rc::new(move |_, cx| {
@@ -1311,7 +1357,7 @@ impl PullRequestDetailView {
         let author = parts::actor_label("pr-detail-author", detail.author.as_ref(), profile, false, window, cx);
         let updated = div()
             .flex_none()
-            .child(format!("updated {}", crate::ui::pages::ago(&detail.updated_at)));
+            .child(t_text("updated {1}", &[&crate::ui::pages::ago(&detail.updated_at)], None));
         let checkout = model::checkout_command(&detail.provider, detail.number).map(|command| {
             let copied = self.is_copied("checkout");
             let accent = theme.accent.opacity(0.45);
@@ -1328,8 +1374,8 @@ impl PullRequestDetailView {
                 .font_family(mono.clone())
                 .cursor_pointer()
                 .hover(move |s| s.bg(accent).text_color(foreground))
-                .tooltip(tip(if copied { "Checkout command copied" } else { "Copy checkout command" }))
-                .child(div().truncate().child(if copied { "Copied".to_owned() } else { command }))
+                .tooltip(tip(if copied { t("Checkout command copied") } else { t("Copy checkout command") }))
+                .child(div().truncate().child(if copied { t("Copied") } else { command }))
                 .on_click(cx.listener(move |this, _, _, cx| this.copy("checkout", text.clone(), cx)))
         });
         let head_copied = self.is_copied("head");
@@ -1388,11 +1434,14 @@ impl PullRequestDetailView {
                                     .cursor_pointer()
                                     .hover(move |s| s.bg(accent).text_color(foreground))
                                     .tooltip(tip(if head_copied {
-                                        "Branch name copied".to_owned()
+                                        t("Branch name copied")
                                     } else {
-                                        format!("Copy {} branch", self.term(cx).singular)
+                                        t_with(
+                                            "Copy {term, select, mr {merge request} cr {change request} other {pull request}} branch",
+                                            &[("term", self.term(cx).kind())],
+                                        )
                                     }))
-                                    .child(div().truncate().child(if head_copied { "Copied".to_owned() } else { head.clone() }))
+                                    .child(div().truncate().child(if head_copied { t("Copied") } else { head.clone() }))
                                     .on_click(cx.listener(move |this, _, _, cx| this.copy("head", head.clone(), cx))),
                             ),
                     )
@@ -1407,10 +1456,12 @@ impl PullRequestDetailView {
                                     .justify_end()
                                     .gap(px(6.))
                                     .child(lucide(Lucide::FileDiff).size(px(14.)))
-                                    .child(format!(
-                                        "{} {}",
-                                        crate::model::usage::format_count(files as f64),
-                                        if files == 1 { "file" } else { "files" }
+                                    .child(t_with(
+                                        "{count, plural, one {{formatted} file} other {{formatted} files}}",
+                                        &[
+                                            ("count", &files.to_string()),
+                                            ("formatted", &crate::model::usage::format_count_local(files as f64)),
+                                        ],
                                     )),
                             )
                             .children(self.render_breakdown_stat(detail, cx)),
@@ -1538,7 +1589,7 @@ impl PullRequestDetailView {
                     parts::xs_button(
                         "pr-approve-workflows",
                         Some(Lucide::Play),
-                        if armed { "Confirm approve?" } else { "Approve workflows to run" },
+                        if armed { t("Confirm approve?") } else { t("Approve workflows to run") },
                         Variant::Outline,
                         !busy,
                         cx,
@@ -1641,7 +1692,7 @@ impl PullRequestDetailView {
                                 .flex_none()
                                 .text_color(primary)
                                 .cursor_pointer()
-                                .child("Details")
+                                .child(t_jsx("Details"))
                                 .on_click(move |_, _, cx| cx.open_url(&url)),
                         )
                     }),
@@ -1654,7 +1705,7 @@ impl PullRequestDetailView {
             .child(div().mb_2().tw_sm().font_weight(FontWeight::MEDIUM).child(model::checks_state_label(state)))
             .child(div().mb_2().tw_xs().text_color(theme.muted_foreground).child(model::summarize_checks(&checks)))
             .child(if checks.is_empty() {
-                div().tw_xs().text_color(theme.muted_foreground).child("No checks reported").into_any_element()
+                div().tw_xs().text_color(theme.muted_foreground).child(t_jsx("No checks reported")).into_any_element()
             } else {
                 div()
                     .id("pr-checks-list")
@@ -1665,7 +1716,7 @@ impl PullRequestDetailView {
             })
             .when(can_collapse, |d| {
                 d.child(
-                    parts::xs_button("pr-checks-all", None, if show_all { "Show less" } else { "Show all" }, Variant::Ghost, true, cx)
+                    parts::xs_button("pr-checks-all", None, if show_all { t("Show less") } else { t("Show all") }, Variant::Ghost, true, cx)
                         .mt_1()
                         .self_start()
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1819,7 +1870,7 @@ impl Render for PullRequestDetailView {
                         .gap_1()
                         .text_color(theme.muted_foreground)
                         .child(lucide(Lucide::Lock).size(px(14.)))
-                        .child("Private"),
+                        .child(t("Private")),
                 ),
             );
         }

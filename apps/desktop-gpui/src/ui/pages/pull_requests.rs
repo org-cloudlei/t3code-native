@@ -12,6 +12,8 @@ use crate::model::page_prefs::{self, PULL_REQUEST_PREFERENCES, PULL_REQUEST_VIEW
 use crate::model::pull_requests::{
     self as model, AuthorFacet, Entry, Filters, Group, LabelFacet, ListPrefs, ListResult,
 };
+use crate::i18n::t_jsx;
+use crate::i18n::{t, t_ctx, t_text, t_with};
 use crate::state::{Page, Route, Stores};
 use crate::theme;
 use crate::ui::popup;
@@ -42,42 +44,46 @@ enum Line {
     More,
 }
 
-const STATE_OPTIONS: [(&str, &str, Lucide); 4] = [
-    ("all", "All", Lucide::Layers),
-    ("open", "Open", Lucide::GitPullRequestArrow),
-    ("closed", "Closed", Lucide::GitPullRequestClosed),
-    ("merged", "Merged", Lucide::GitMerge),
+fn all_label() -> String {
+    t_ctx("All", "pull request filter")
+}
+
+const STATE_OPTIONS: [super::StaticOption; 4] = [
+    ("all", all_label, Lucide::Layers),
+    ("open", || t_ctx("Open", "pull request state"), Lucide::GitPullRequestArrow),
+    ("closed", || t_ctx("Closed", "pull request state"), Lucide::GitPullRequestClosed),
+    ("merged", || t_ctx("Merged", "pull request state"), Lucide::GitMerge),
 ];
-const INVOLVEMENT_OPTIONS: [(&str, &str, Lucide); 3] = [
-    ("all", "All", Lucide::Layers),
-    ("reviewing", "Reviewing", Lucide::Eye),
-    ("authored", "Authored", Lucide::PenLine),
+const INVOLVEMENT_OPTIONS: [super::StaticOption; 3] = [
+    ("all", all_label, Lucide::Layers),
+    ("reviewing", || t_ctx("Reviewing", "pull request filter"), Lucide::Eye),
+    ("authored", || t_ctx("Authored", "pull request filter"), Lucide::PenLine),
 ];
-const SORT_OPTIONS: [(&str, &str, Lucide); 7] = [
-    ("ready", "Merge readiness", Lucide::ListChecks),
-    ("blocked", "Blocked on me", Lucide::UserLock),
-    ("updated", "Recently updated", Lucide::Clock),
-    ("newest", "Newest shown", Lucide::CalendarArrowDown),
-    ("oldest", "Oldest shown", Lucide::CalendarArrowUp),
-    ("largest", "Largest shown", Lucide::Maximize2),
-    ("smallest", "Smallest shown", Lucide::Minimize2),
+const SORT_OPTIONS: [super::StaticOption; 7] = [
+    ("ready", || t("Merge readiness"), Lucide::ListChecks),
+    ("blocked", || t("Blocked on me"), Lucide::UserLock),
+    ("updated", || t("Recently updated"), Lucide::Clock),
+    ("newest", || t("Newest shown"), Lucide::CalendarArrowDown),
+    ("oldest", || t("Oldest shown"), Lucide::CalendarArrowUp),
+    ("largest", || t("Largest shown"), Lucide::Maximize2),
+    ("smallest", || t("Smallest shown"), Lucide::Minimize2),
 ];
-const DRAFT_OPTIONS: [(&str, &str, Lucide); 3] = [
-    ("all", "All", Lucide::Layers),
-    ("only", "Drafts only", Lucide::GitPullRequestDraft),
-    ("hide", "Hide drafts", Lucide::EyeOff),
+const DRAFT_OPTIONS: [super::StaticOption; 3] = [
+    ("all", all_label, Lucide::Layers),
+    ("only", || t("Drafts only"), Lucide::GitPullRequestDraft),
+    ("hide", || t("Hide drafts"), Lucide::EyeOff),
 ];
-const REVIEW_OPTIONS: [(&str, &str, Lucide); 5] = [
-    ("all", "All", Lucide::Layers),
-    ("approved", "Approved", Lucide::CircleCheck),
-    ("changes-requested", "Changes requested", Lucide::CircleX),
-    ("review-required", "Review required", Lucide::CircleDashed),
-    ("none", "No reviews", Lucide::CircleSlash),
+const REVIEW_OPTIONS: [super::StaticOption; 5] = [
+    ("all", all_label, Lucide::Layers),
+    ("approved", || t_ctx("Approved", "review decision"), Lucide::CircleCheck),
+    ("changes-requested", || t("Changes requested"), Lucide::CircleX),
+    ("review-required", || t("Review required"), Lucide::CircleDashed),
+    ("none", || t("No reviews"), Lucide::CircleSlash),
 ];
-const CHECKS_OPTIONS: [(&str, &str, Lucide); 3] = [
-    ("all", "All", Lucide::Layers),
-    ("passing", "Passing", Lucide::CircleCheck),
-    ("failing", "Failing", Lucide::CircleX),
+const CHECKS_OPTIONS: [super::StaticOption; 3] = [
+    ("all", all_label, Lucide::Layers),
+    ("passing", || t_ctx("Passing", "checks filter"), Lucide::CircleCheck),
+    ("failing", || t_ctx("Failing", "checks filter"), Lucide::CircleX),
 ];
 
 /// The submenus of the Filters menu.
@@ -165,11 +171,11 @@ impl PullRequestsView {
         let query = prefs.q.clone().unwrap_or_default();
         let search = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Search pull requests, or label:bug")
+                .placeholder(t("Search pull requests, or label:bug"))
                 .default_value(query.clone())
         });
-        let author_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search authors"));
-        let label_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search labels"));
+        let author_search = cx.new(|cx| InputState::new(window, cx).placeholder(t("Search authors")));
+        let label_search = cx.new(|cx| InputState::new(window, cx).placeholder(t("Search labels")));
         let subscriptions = vec![
             cx.subscribe_in(&search, window, |this, state, event: &InputEvent, _, cx| {
                 match event {
@@ -296,8 +302,8 @@ impl PullRequestsView {
     fn render_condensed_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let expanded = self.search_open || !self.prefs.query().is_empty();
-        let find = |options: &[(&str, &str, Lucide)], value: &str| {
-            options.iter().find(|o| o.0 == value).map_or("All".to_owned(), |o| o.1.to_owned())
+        let find = |options: &[super::StaticOption], value: &str| {
+            options.iter().find(|o| o.0 == value).map_or_else(all_label, |o| (o.1)())
         };
         let state = self.compact_trigger("c-state", find(&STATE_OPTIONS, &self.prefs.state), cx).flex_none();
         let involvement =
@@ -307,7 +313,7 @@ impl PullRequestsView {
             let label = hosts
                 .iter()
                 .find(|o| Some(&o.0) == self.prefs.host.as_ref())
-                .map_or("All".to_owned(), |o| o.1.clone());
+                .map_or_else(|| t_ctx("All", "all hosts"), |o| o.1.clone());
             self.compact_trigger("c-host", label, cx)
         });
         let accent = theme.accent;
@@ -333,7 +339,7 @@ impl PullRequestsView {
                 .into_any_element()
         } else {
             ghost("c-search", Lucide::Search)
-                .tooltip(tip("Search pull requests"))
+                .tooltip(tip(t("Search pull requests")))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.search_open = true;
                     this.focus_search(window, cx);
@@ -342,7 +348,7 @@ impl PullRequestsView {
                 .into_any_element()
         };
         let refresh = ghost("c-refresh", Lucide::RefreshCw)
-            .tooltip(tip("Refresh pull requests"))
+            .tooltip(tip(t("Refresh pull requests")))
             .when(self.refreshing || self.pending, |d| d.opacity(0.64))
             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
         let toggle = div()
@@ -353,7 +359,7 @@ impl PullRequestsView {
             .items_center()
             .justify_center()
             .rounded(px(8.))
-            .tooltip(tip("Select a pull request first"))
+            .tooltip(tip(t("Select a pull request first")))
             .child(lucide(Lucide::PanelRight).size(px(16.)).text_color(theme.muted_foreground));
         crate::ui::chrome::drag_area(h_flex().id("pull-requests-header"))
             .h(px(crate::ui::chrome::top_bar()))
@@ -370,7 +376,7 @@ impl PullRequestsView {
                     .tw_sm()
                     .font_weight(FontWeight::MEDIUM)
                     .when(!expanded, |d| {
-                        d.child(div().flex_none().text_color(theme.foreground).child("Pull requests"))
+                        d.child(div().flex_none().text_color(theme.foreground).child(t("Pull requests")))
                             .child(
                                 div()
                                     .flex_none()
@@ -739,7 +745,7 @@ impl PullRequestsView {
                 div()
                     .pb_3()
                     .child(super::kept_rows_warning(
-                        format!("{error} Showing the last pull requests loaded."),
+                        t_with("{error} Showing the last pull requests loaded.", &[("error", &error)]),
                         Rc::new(move |_, cx| {
                             let _ = view.update(cx, |this, cx| this.fetch(false, cx));
                         }),
@@ -797,7 +803,7 @@ impl PullRequestsView {
             None => (None, false),
         };
         let provider_label = match &self.prefs.host {
-            None => "All".to_owned(),
+            None => t_ctx("All", "all hosts"),
             Some(_) => String::new(),
         };
         let host_icon = self
@@ -807,20 +813,20 @@ impl PullRequestsView {
             .map(|host| self.host_icon(host));
         let sort = self.menu_trigger(
             "sort",
-            super::toolbar_button("pr-sort", Lucide::ArrowDownUp, "Sort", cx)
-                .tooltip(tip("Sort pull requests")),
+            super::toolbar_button("pr-sort", Lucide::ArrowDownUp, t_ctx("Sort", "verb, sort a list"), cx)
+                .tooltip(tip(t("Sort pull requests"))),
             cx,
         );
         let filters_button = self.menu_trigger(
             "filters",
-            super::toolbar_button("pr-filters", Lucide::ListFilter, "Filters", cx)
+            super::toolbar_button("pr-filters", Lucide::ListFilter, t_jsx("Filters"), cx)
                 .when(filters > 0, |d| d.child(super::count_pill(filters, cx))),
             cx,
         );
         let views_button = self.menu_trigger(
             "views",
             views::trigger("pr-views", view.as_deref(), modified, cx)
-                .tooltip(tip(view.clone().unwrap_or_else(|| Kind::PullRequest.label().into()))),
+                .tooltip(tip(view.clone().unwrap_or_else(|| Kind::PullRequest.label()))),
             cx,
         );
         let provider = self.menu_trigger(
@@ -832,17 +838,27 @@ impl PullRequestsView {
                     .child(icon),
                 None => super::toolbar_button("pr-provider", Lucide::Plug2, provider_label, cx),
             }
-            .tooltip(tip("Filter by provider")),
+            .tooltip(tip(t("Filter by provider"))),
             cx,
         );
-        let refresh = super::refresh_button("pr-refresh", self.refreshing || self.pending, "Refresh pull requests", cx)
+        let refresh = super::refresh_button("pr-refresh", self.refreshing || self.pending, t("Refresh pull requests"), cx)
             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
         let _ = theme;
+        // `@lg/pr-list`: below it the search takes its own row and the buttons wrap under it.
+        let narrow = self.menus.anchors.narrower("pr-toolbar", super::LIST_LG);
         h_flex()
+            .relative()
             .w_full()
+            .flex_wrap()
             .gap_2()
             .pb(px(17.))
-            .child(div().flex_1().min_w_0().child(super::search_field(&self.search, busy, cx)))
+            .child(self.menus.anchors.width_recorder("pr-toolbar", super::LIST_LG))
+            .child(
+                div()
+                    .min_w_0()
+                    .map(|d| if narrow { d.w_full() } else { d.flex_1() })
+                    .child(super::search_field(&self.search, busy, cx)),
+            )
             .child(sort)
             .child(filters_button)
             .child(views_button)
@@ -901,7 +917,7 @@ impl PullRequestsView {
             .font_weight(FontWeight::MEDIUM)
             .text_color(muted)
             .child(lucide(icon).size(px(14.)).flex_none().text_color(muted))
-            .child(div().flex_none().child(group.label))
+            .child(div().flex_none().child(t(group.label)))
             .child(
                 div()
                     .flex_none()
@@ -934,22 +950,22 @@ impl PullRequestsView {
         }
         if let Some(checks) = &entry.checks_state {
             let (icon, tone_, label) = match checks.as_str() {
-                "passing" => (Lucide::CircleCheck, tone(Tone::Open, cx), "All checks have passed"),
-                "failing" => (Lucide::CircleX, tone(Tone::Destructive, cx), "Some checks were not successful"),
-                _ => (Lucide::CircleDot, tone(Tone::Amber, cx), "Some checks haven't completed yet"),
+                "passing" => (Lucide::CircleCheck, tone(Tone::Open, cx), checks_passed as fn() -> String),
+                "failing" => (Lucide::CircleX, tone(Tone::Destructive, cx), checks_failed as fn() -> String),
+                _ => (Lucide::CircleDot, tone(Tone::Amber, cx), checks_pending as fn() -> String),
             };
             signals.push(
                 div()
                     .id(SharedString::from(format!("checks-{}", entry.key())))
                     .flex()
-                    .tooltip(tip(label))
+                    .tooltip(super::lazy_tip(label))
                     .child(lucide(icon).size(px(14.)).text_color(tone_))
                     .into_any_element(),
             );
         }
         if let Some(decision) = &entry.review_decision {
             let (icon, color, label) = match decision.as_str() {
-                "approved" => (Lucide::UserCheck, tone(Tone::Open, cx), "Approved"),
+                "approved" => (Lucide::UserCheck, tone(Tone::Open, cx), review_approved as fn() -> String),
                 "changes-requested" => (
                     Lucide::UserRoundX,
                     if theme.is_dark() {
@@ -957,15 +973,15 @@ impl PullRequestsView {
                     } else {
                         Hsla::from(rgb(0xe17100)).opacity(0.9)
                     },
-                    "Changes requested",
+                    review_changes as fn() -> String,
                 ),
-                _ => (Lucide::UserRound, theme.muted_foreground.opacity(0.6), "Awaiting review"),
+                _ => (Lucide::UserRound, theme.muted_foreground.opacity(0.6), review_awaiting as fn() -> String),
             };
             signals.push(
                 div()
                     .id(SharedString::from(format!("review-{}", entry.key())))
                     .flex()
-                    .tooltip(tip(label))
+                    .tooltip(super::lazy_tip(label))
                     .child(lucide(icon).size(px(14.)).text_color(color))
                     .into_any_element(),
             );
@@ -983,10 +999,12 @@ impl PullRequestsView {
                     .gap_1()
                     .text_color(theme.muted_foreground)
                     .cursor_pointer()
-                    .tooltip(tip(format!(
-                        "View stack #{}, layer {} of {}",
-                        stack.number, stack.position, stack.size
-                    )))
+                    .tooltip({
+                        let values = [stack.number, stack.position, stack.size].map(|n| n.to_string());
+                        super::lazy_tip(move || {
+                            t_text("View stack #{1}, layer {2} of {3}", &[&values[0], &values[1], &values[2]], None)
+                        })
+                    })
                     .child(lucide(Lucide::Layers).size(px(12.)))
                     .child(format!("{}/{}", stack.position, stack.size))
                     .child(self.menus.anchors.recorder(menu_id))
@@ -1029,7 +1047,7 @@ impl PullRequestsView {
                     .text_size(px(10.))
                     .line_height(px(14.))
                     .child(lucide(Lucide::Search).size(px(12.)))
-                    .child("matched in the description")
+                    .child(t_jsx("matched in the description"))
                     .into_any_element(),
             );
         }
@@ -1067,7 +1085,7 @@ impl PullRequestsView {
             .child(
                 div()
                     .id(SharedString::from(format!("state-{}", entry.key())))
-                    .tooltip(tip(state_label))
+                    .tooltip(super::lazy_tip(state_label))
                     .child(lucide(state_icon).size(px(16.)).text_color(state_tone)),
             )
             .when(conflict, |d| {
@@ -1210,19 +1228,26 @@ impl PullRequestsView {
         let mut group = h_flex().flex_none().gap_1().pr_3();
         for action in actions {
             let (label, icon) = match action {
-                "close" => ("Close", Lucide::GitPullRequestClosed),
-                "merge" => ("Merge", Lucide::GitMerge),
-                "ready" => ("Ready for review", Lucide::GitPullRequestArrow),
-                _ => ("Reopen", Lucide::GitPullRequestArrow),
+                "close" => (t_ctx("Close", "verb, close a pull request"), Lucide::GitPullRequestClosed),
+                "merge" => (t_ctx("Merge", "verb, merge a pull request"), Lucide::GitMerge),
+                "ready" => (t("Ready for review"), Lucide::GitPullRequestArrow),
+                _ => (t("Reopen"), Lucide::GitPullRequestArrow),
             };
             let stacked_merge = action == "merge" && entry.stack.is_some();
             let enabled = !busy && !stacked_merge;
+            let term = crate::model::change_request::term(&entry.provider).kind();
             let tooltip = if stacked_merge {
-                "Open this pull request to merge its stack".to_owned()
-            } else if action == "close" {
-                "Close immediately, or drag across rows to close several".to_owned()
+                t_with(
+                    "Open this {term, select, mr {merge request} cr {change request} other {pull request}} to merge its stack",
+                    &[("term", term)],
+                )
             } else {
-                format!("{label} immediately")
+                match action {
+                    "close" => t("Close immediately, or drag across rows to close several"),
+                    "merge" => t("Merge immediately"),
+                    "ready" => t("Ready for review immediately"),
+                    _ => t("Reopen immediately"),
+                }
             };
             let entry_click = entry.clone();
             let start_key = key.clone();
@@ -1308,12 +1333,15 @@ impl PullRequestsView {
                             this.acting.remove(&key);
                             if settled == total {
                                 let toast = if closed == total {
-                                    crate::state::Toast::success(format!(
-                                        "Closed {closed} pull request{}",
-                                        if closed == 1 { "" } else { "s" }
+                                    crate::state::Toast::success(t_with(
+                                        "{closed, plural, one {Closed {closed} pull request} other {Closed {closed} pull requests}}",
+                                        &[("closed", &crate::i18n::number(closed))],
                                     ))
                                 } else {
-                                    crate::state::Toast::error(format!("Closed {closed} of {total} pull requests"))
+                                    crate::state::Toast::error(t_with(
+                                        "Closed {closed} of {total} pull requests",
+                                        &[("closed", &crate::i18n::number(closed)), ("total", &crate::i18n::number(total))],
+                                    ))
                                 };
                                 this.stores.show_toast(toast, cx);
                                 this.fetch(false, cx);
@@ -1369,7 +1397,7 @@ impl PullRequestsView {
             .and_then(Value::as_u64)
             .or(entry.stack.as_ref().map(|s| s.number))
             .unwrap_or(0);
-        panel = panel.child(popup::label(format!("Stack #{number}"), cx));
+        panel = panel.child(popup::label(t_text("Stack #{1}", &[&number.to_string()], None), cx));
         let layers = stack
             .as_ref()
             .filter(|s| !s.is_null())
@@ -1379,9 +1407,9 @@ impl PullRequestsView {
         let Some(layers) = layers else {
             let text = error.clone().unwrap_or_else(|| {
                 if stack.is_some() {
-                    "This pull request is no longer in a stack.".into()
+                    t("This pull request is no longer in a stack.")
                 } else {
-                    "Loading stack…".into()
+                    t("Loading stack…")
                 }
             });
             return panel.child(popup::label(text, cx));
@@ -1427,12 +1455,7 @@ impl PullRequestsView {
     /// The row's `#number`, whose context menu copies or opens the link (`openOnHostLabel`).
     fn row_number(&self, entry: &Entry, cx: &App) -> Stateful<Div> {
         let url = entry.url.clone();
-        let host = model::provider_name(&entry.provider).to_owned();
-        let open = if host == entry.provider || host.is_empty() {
-            "Open on host".to_owned()
-        } else {
-            format!("Open on {host}")
-        };
+        let provider = entry.provider.clone();
         let focus = self.focus.clone();
         super::row_number(format!("#{}", entry.number), cx)
             .id(SharedString::from(format!("pr-number-{}", entry.key())))
@@ -1443,14 +1466,14 @@ impl PullRequestsView {
                 }
                 gpui_kit::component::native_menu::NativeMenu::from(Menu::new("").items(vec![
                     MenuItem::action(
-                        "Copy link",
+                        t("Copy link"),
                         PullRequestLink {
                             url: url.clone(),
                             copy: true,
                         },
                     ),
                     MenuItem::action(
-                        open.clone(),
+                        crate::model::change_request::open_on_host_label(&provider),
                         PullRequestLink {
                             url: url.clone(),
                             copy: false,
@@ -1480,18 +1503,18 @@ impl PullRequestsView {
                             .gap_2()
                             .child(lucide(Lucide::LoaderCircle).size(px(14.)))
                             .child(if self.continuing {
-                                "Loading more"
+                                t("Loading more")
                             } else {
-                                "Updating pull requests"
+                                t("Updating pull requests")
                             }),
                     )
                 } else if can_grow {
                     d.child(
-                        super::small_button("pr-load-more", None, "Load more pull requests", true, cx)
+                        super::small_button("pr-load-more", None, t_jsx("Load more pull requests"), true, cx)
                             .on_click(cx.listener(|this, _, _, cx| this.fetch(true, cx))),
                     )
                 } else {
-                    d.child("Narrow your search to find more pull requests.")
+                    d.child(t_jsx("Narrow your search to find more pull requests."))
                 }
             })
             .into_any_element()
@@ -1503,19 +1526,19 @@ impl PullRequestsView {
         let query = self.prefs.query().to_owned();
         let searching = !query.is_empty() && (self.sent != query || self.pending);
         if !known || (self.pending && self.result.is_none()) {
-            return super::ghost_list(7, Some("Loading pull requests…".into()), cx);
+            return super::ghost_list(7, Some(t("Loading pull requests…").into()), cx);
         }
         if !supported {
             return super::unavailable(
-                "Pull requests unavailable",
-                "Update your T3 Code servers to browse pull requests.",
+                t("Pull requests unavailable"),
+                t("Update your T3 Code servers to browse pull requests."),
                 None,
                 Lucide::GitPullRequestArrow, window, cx);
         }
         if let Some(error) = self.error.clone() {
             let view = cx.entity().downgrade();
             return super::unavailable(
-                "Could not load pull requests",
+                t("Could not load pull requests"),
                 error,
                 Some((
                     self.pending,
@@ -1534,7 +1557,7 @@ impl PullRequestsView {
             super::small_button(
                 "pr-check-again",
                 Some(Lucide::RefreshCw),
-                if refreshing { "Checking..." } else { "Check again" },
+                if refreshing { t("Checking...") } else { t("Check again") },
                 !refreshing,
                 cx,
             )
@@ -1544,13 +1567,13 @@ impl PullRequestsView {
             return super::empty()
                 .child(super::branch_mark(cx))
                 .child(super::empty_header(
-                    "No projects in this workspace",
-                    Some("Add a project, and the pull requests from its repository appear here.".into()), window, cx))
+                    t_jsx("No projects in this workspace"),
+                    Some(t_jsx("Add a project, and the pull requests from its repository appear here.").into()), window, cx))
                 .child(
                     crate::ui::dialog::button(
                         "pr-add-project",
                         Some(Lucide::Plus),
-                        "Add project",
+                        t_jsx("Add project"),
                         crate::ui::dialog::Variant::Primary,
                         cx,
                     )
@@ -1562,12 +1585,12 @@ impl PullRequestsView {
         if searching {
             return super::ghost_list(
                 5,
-                Some(format!("Searching every host for “{}”", model::shown_query(&query)).into()),
+                Some(t_with("Searching every host for “{query}”", &[("query", &model::shown_query(&query))]).into()),
                 cx,
             );
         }
         if !query.is_empty() {
-            let clear = super::small_button("pr-clear-search", Some(Lucide::Search), "Clear search", true, cx)
+            let clear = super::small_button("pr-clear-search", Some(Lucide::Search), t_jsx("Clear search"), true, cx)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.search.update(cx, |s, cx| s.set_value("", window, cx));
                     this.set_query(String::new(), cx);
@@ -1575,9 +1598,9 @@ impl PullRequestsView {
             return super::empty()
                 .child(super::branch_mark(cx))
                 .child(super::empty_header(
-                    format!("Nothing matches “{}”", model::shown_query(&query)),
+                    t_text("Nothing matches “{1}”", &[&model::shown_query(&query)], None),
                     Some(
-                        "The hosts were searched for it. Try fewer words, or search by number, author or branch."
+                        t_jsx("The hosts were searched for it. Try fewer words, or search by number, author or branch.")
                             .into(),
                     ), window, cx))
                 .child(h_flex().flex_wrap().justify_center().gap_2().child(clear).child(check_again(cx)))
@@ -1595,12 +1618,12 @@ impl PullRequestsView {
         super::empty()
             .child(super::branch_mark(cx))
             .child(super::empty_header(
-                if filtered { "Nothing under these filters" } else { "No pull requests" },
+                if filtered { t("Nothing under these filters") } else { t("No pull requests") },
                 Some(
                     if filtered {
-                        "Widen the state, involvement or project filter to see more."
+                        t("Widen the state, involvement or project filter to see more.")
                     } else {
-                        "Pull requests from every project in this workspace appear here."
+                        t("Pull requests from every project in this workspace appear here.")
                     }
                     .into(),
                 ), window, cx))
@@ -1614,7 +1637,7 @@ impl PullRequestsView {
                             super::small_button(
                                 "pr-load-more-empty",
                                 None,
-                                if self.pending { "Loading..." } else { "Load more pull requests" },
+                                if self.pending { t("Loading...") } else { t("Load more pull requests") },
                                 !self.pending,
                                 cx,
                             )
@@ -1662,7 +1685,7 @@ impl PullRequestsView {
         options: Vec<super::Choice>,
         current: &str,
         indicator: bool,
-        label: Option<&'static str>,
+        label: Option<String>,
         pick: super::Pick<Self>,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -1680,7 +1703,7 @@ impl PullRequestsView {
                     .children(icon)
                     .child(div().flex_1().min_w_0().truncate().child(text))
                     .when_some(unavailable.clone(), |d, _| {
-                        d.child(div().flex_none().child("· Unavailable"))
+                        d.child(div().flex_none().child(format!("· {}", t_ctx("Unavailable", "filter option"))))
                     })
                     .when(indicator && checked, |d| {
                         d.child(lucide(Lucide::Check).size(px(14.)).flex_none().text_color(theme.foreground))
@@ -1694,13 +1717,13 @@ impl PullRequestsView {
         panel
     }
 
-    fn static_options(options: &[(&str, &str, Lucide)]) -> Vec<super::Choice> {
+    fn static_options(options: &[super::StaticOption]) -> Vec<super::Choice> {
         options
             .iter()
             .map(|(value, label, icon)| {
                 (
                     (*value).to_owned(),
-                    (*label).to_owned(),
+                    label(),
                     Some(option_icon(*icon).into_any_element()),
                     None,
                 )
@@ -1712,7 +1735,7 @@ impl PullRequestsView {
         let hosts = self.result.as_ref().map(|r| r.providers.clone()).unwrap_or_default();
         let mut options = vec![(
             String::new(),
-            "All".to_owned(),
+            t_ctx("All", "all hosts"),
             Some(option_icon(Lucide::Plug2).into_any_element()),
             None,
         )];
@@ -1724,7 +1747,7 @@ impl PullRequestsView {
                 (!host.configured).then(|| {
                     host.detail
                         .clone()
-                        .unwrap_or_else(|| "This host could not be read.".into())
+                        .unwrap_or_else(|| t("This host could not be read."))
                 }),
             ));
         }
@@ -1786,7 +1809,7 @@ impl PullRequestsView {
                 let _ = view.update(cx, |this, cx| {
                     this.menus.close();
                     let name = if this.prefs.involvement == "reviewing" {
-                        "PRs Requesting My Review".to_owned()
+                        t("PRs Requesting My Review")
                     } else {
                         String::new()
                     };
@@ -1858,14 +1881,14 @@ impl PullRequestsView {
         let hosts = self.host_options();
         let projects = self.projects(cx);
         let open = self.menus.sub.clone();
-        let find = |options: &[(&str, &str, Lucide)], value: &str| {
+        let find = |options: &[super::StaticOption], value: &str| {
             options
                 .iter()
                 .find(|o| o.0 == value)
-                .map(|o| (o.1.to_owned(), o.2))
-                .unwrap_or(("All".into(), Lucide::Layers))
+                .map(|o| ((o.1)(), o.2))
+                .unwrap_or_else(|| (all_label(), Lucide::Layers))
         };
-        let row = |sub: Sub, icon: Lucide, label: &'static str, value: String, cx: &mut Context<Self>| {
+        let row = |sub: Sub, icon: Lucide, label: String, value: String, cx: &mut Context<Self>| {
             let id = sub.id();
             let is_open = open.as_deref() == Some(id);
             sub_trigger(SharedString::from(format!("filters-{id}")), icon, label, value, is_open, cx)
@@ -1891,48 +1914,51 @@ impl PullRequestsView {
             .iter()
             .find(|o| Some(&o.0) == self.prefs.host.as_ref())
             .map(|o| o.1.clone())
-            .unwrap_or_else(|| "All".into());
+            .unwrap_or_else(|| t_ctx("All", "all hosts"));
         let project_label = self
             .prefs
             .project_id
             .as_ref()
             .and_then(|id| projects.iter().find(|p| p.0 == *id))
             .map(|p| p.1.clone())
-            .unwrap_or_else(|| "All projects".into());
+            .unwrap_or_else(|| t("All projects"));
         let mut panel = menu_panel(160., cx)
             .w(px(240.))
-            .child(row(Sub::State, state_icon, "State", state_label, cx))
-            .child(row(Sub::Involvement, involvement_icon, "Involvement", involvement_label, cx))
+            .child(row(Sub::State, state_icon, t_ctx("State", "pull request filter"), state_label, cx))
+            .child(row(Sub::Involvement, involvement_icon, t("Involvement"), involvement_label, cx))
             .child(popup::separator(cx))
             .child(row(
                 Sub::Author,
                 Lucide::UserRound,
-                "Author",
-                menu.author.clone().unwrap_or_else(|| "Anyone".into()),
+                t_jsx("Author"),
+                menu.author.clone().unwrap_or_else(|| t("Anyone")),
                 cx,
             ))
             .child(row(
                 Sub::Labels,
                 Lucide::Tag,
-                "Labels",
+                t_jsx("Labels"),
                 if labels.is_empty() {
-                    "Any".into()
+                    t_ctx("Any", "no label filter")
                 } else {
-                    format!("{} selected", labels.len())
+                    t_with(
+                        "{count, plural, one {{count} selected} other {{count} selected}}",
+                        &[("count", &crate::i18n::number(labels.len()))],
+                    )
                 },
                 cx,
             ))
-            .child(row(Sub::Draft, draft_icon, "Draft", draft_label, cx))
-            .child(row(Sub::Review, review_icon, "Review", review_label, cx))
-            .child(row(Sub::Checks, checks_icon, "Checks", checks_label, cx));
+            .child(row(Sub::Draft, draft_icon, t_ctx("Draft", "pull request filter"), draft_label, cx))
+            .child(row(Sub::Review, review_icon, t_ctx("Review", "pull request filter"), review_label, cx))
+            .child(row(Sub::Checks, checks_icon, t_ctx("Checks", "pull request filter"), checks_label, cx));
         if hosts.len() > 2 {
             panel = panel
                 .child(popup::separator(cx))
-                .child(row(Sub::Host, Lucide::Plug2, "Host", host_label, cx));
+                .child(row(Sub::Host, Lucide::Plug2, t_ctx("Host", "pull request filter"), host_label, cx));
         }
         panel
             .child(popup::separator(cx))
-            .child(row(Sub::Project, Lucide::FolderGit2, "Project", project_label, cx))
+            .child(row(Sub::Project, Lucide::FolderGit2, t_ctx("Project", "pull request filter"), project_label, cx))
     }
 
     fn render_filter_sub(&self, sub: Sub, cx: &mut Context<Self>) -> AnyElement {
@@ -1959,7 +1985,7 @@ impl PullRequestsView {
                     Self::static_options(&STATE_OPTIONS),
                     &self.prefs.state,
                     true,
-                    Some("State"),
+                    Some(t_ctx("State", "pull request filter")),
                     Rc::new(|this, value, cx| this.update_prefs(|p| p.state = value, cx)),
                     cx,
                 )
@@ -1970,7 +1996,7 @@ impl PullRequestsView {
                     Self::static_options(&INVOLVEMENT_OPTIONS),
                     &self.prefs.involvement,
                     true,
-                    Some("Involvement"),
+                    Some(t("Involvement")),
                     Rc::new(|this, value, cx| this.update_prefs(|p| p.involvement = value, cx)),
                     cx,
                 )
@@ -1981,7 +2007,7 @@ impl PullRequestsView {
                     Self::static_options(&DRAFT_OPTIONS),
                     menu.draft.as_deref().unwrap_or("all"),
                     true,
-                    Some("Draft"),
+                    Some(t_ctx("Draft", "pull request filter")),
                     set_filter("draft"),
                     cx,
                 )
@@ -1992,7 +2018,7 @@ impl PullRequestsView {
                     Self::static_options(&REVIEW_OPTIONS),
                     menu.review.as_deref().unwrap_or("all"),
                     true,
-                    Some("Review"),
+                    Some(t_ctx("Review", "pull request filter")),
                     set_filter("review"),
                     cx,
                 )
@@ -2003,7 +2029,7 @@ impl PullRequestsView {
                     Self::static_options(&CHECKS_OPTIONS),
                     menu.checks.as_deref().unwrap_or("all"),
                     true,
-                    Some("Checks"),
+                    Some(t_ctx("Checks", "pull request filter")),
                     set_filter("checks"),
                     cx,
                 )
@@ -2015,7 +2041,7 @@ impl PullRequestsView {
                     self.host_options(),
                     &current,
                     true,
-                    Some("Host"),
+                    Some(t_ctx("Host", "pull request filter")),
                     Rc::new(|this, value, cx| {
                         this.update_prefs(|p| p.host = Some(value).filter(|v| !v.is_empty()), cx)
                     }),
@@ -2026,7 +2052,7 @@ impl PullRequestsView {
             Sub::Project => {
                 let mut options = vec![(
                     "all".to_owned(),
-                    "All projects".to_owned(),
+                    t("All projects"),
                     Some(option_icon(Lucide::Layers).into_any_element()),
                     None,
                 )];
@@ -2052,7 +2078,7 @@ impl PullRequestsView {
                     options,
                     &current,
                     true,
-                    Some("Project"),
+                    Some(t_ctx("Project", "pull request filter")),
                     Rc::new(|this, value, cx| {
                         this.update_prefs(|p| p.project_id = Some(value).filter(|v| v != "all"), cx)
                     }),
@@ -2162,7 +2188,7 @@ impl PullRequestsView {
             .child(
                 item("author-anyone", value.is_none(), true, cx)
                     .child(option_icon(Lucide::Layers))
-                    .child("Anyone")
+                    .child(t_jsx("Anyone"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         let mut next = this.menu_filters_view();
                         next.author = None;
@@ -2170,7 +2196,7 @@ impl PullRequestsView {
                     })),
             );
         if choices.is_empty() {
-            panel = panel.child(item("author-none", false, false, cx).child("No authors found"));
+            panel = panel.child(item("author-none", false, false, cx).child(t("No authors found")));
         }
         for (index, choice) in choices.into_iter().enumerate() {
             let checked = choice.actor.login.to_lowercase() == login;
@@ -2185,11 +2211,10 @@ impl PullRequestsView {
                                 .flex_none()
                                 .tw_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(if choice.merged == 1 {
-                                    "1 merge loaded".to_owned()
-                                } else {
-                                    format!("{} merges loaded", choice.merged)
-                                }),
+                                .child(t_with(
+                                    "{count, plural, one {{count} merge loaded} other {{count} merges loaded}}",
+                                    &[("count", &crate::i18n::number(choice.merged))],
+                                )),
                         )
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -2239,7 +2264,7 @@ impl PullRequestsView {
             .max_h(px(360.))
             .child(self.picker_search(&self.label_search, cx));
         if choices.is_empty() {
-            panel = panel.child(item("label-none", false, false, cx).child("No labels found"));
+            panel = panel.child(item("label-none", false, false, cx).child(t("No labels found")));
         }
         for (index, choice) in choices.into_iter().enumerate() {
             let checked = selected.iter().any(|s| s.eq_ignore_ascii_case(&choice.name));
@@ -2394,13 +2419,37 @@ pub fn source_control_icon(kind: &str, size: f32) -> AnyElement {
 }
 
 /// `resolvePullRequestState`: open drafts wear the draft glyph.
-fn state_glyph(entry: &Entry, cx: &App) -> (Lucide, Hsla, &'static str) {
+fn state_glyph(entry: &Entry, cx: &App) -> (Lucide, Hsla, fn() -> String) {
     match (entry.state.as_str(), entry.is_draft) {
-        ("open", true) => (Lucide::GitPullRequestDraft, tone(Tone::Draft, cx), "Draft"),
-        ("open", false) => (Lucide::GitPullRequestArrow, tone(Tone::Open, cx), "Open"),
-        ("merged", _) => (Lucide::GitMerge, tone(Tone::Merged, cx), "Merged"),
-        _ => (Lucide::GitPullRequestClosed, tone(Tone::Closed, cx), "Closed"),
+        ("open", true) => (Lucide::GitPullRequestDraft, tone(Tone::Draft, cx), || t_ctx("Draft", "pull request state")),
+        ("open", false) => (Lucide::GitPullRequestArrow, tone(Tone::Open, cx), || t_ctx("Open", "pull request state")),
+        ("merged", _) => (Lucide::GitMerge, tone(Tone::Merged, cx), || t_ctx("Merged", "pull request state")),
+        _ => (Lucide::GitPullRequestClosed, tone(Tone::Closed, cx), || t_ctx("Closed", "pull request state")),
     }
+}
+
+fn checks_passed() -> String {
+    t("All checks have passed")
+}
+
+fn checks_failed() -> String {
+    t("Some checks were not successful")
+}
+
+fn checks_pending() -> String {
+    t("Some checks haven't completed yet")
+}
+
+fn review_approved() -> String {
+    t_ctx("Approved", "review decision")
+}
+
+fn review_changes() -> String {
+    t("Changes requested")
+}
+
+fn review_awaiting() -> String {
+    t("Awaiting review")
 }
 
 impl Render for PullRequestsView {
@@ -2450,6 +2499,9 @@ impl Render for PullRequestsView {
                 )
                 .into_any_element()
         };
+        super::sync_placeholder(&self.search, t("Search pull requests, or label:bug"), window, cx);
+        super::sync_placeholder(&self.author_search, t("Search authors"), window, cx);
+        super::sync_placeholder(&self.label_search, t("Search labels"), window, cx);
         let menus = self.render_menus(window, cx);
         let dialog = self.views.editor.as_ref().map(|editor| {
             let view = cx.entity().downgrade();
@@ -2525,7 +2577,7 @@ impl Render for PullRequestsView {
             .child(if self.condensed {
                 self.render_condensed_header(cx)
             } else {
-                super::header("pull-requests-header", "Pull requests", "Select a pull request first", &self.stores, cx)
+                super::header("pull-requests-header", t("Pull requests"), t("Select a pull request first"), &self.stores, cx)
             })
             .child(
                 div()

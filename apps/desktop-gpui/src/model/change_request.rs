@@ -7,6 +7,7 @@
 
 use super::pull_requests::Label;
 use crate::model::shell::ThreadShell;
+use crate::i18n::{t, t_ctx, t_with};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -354,7 +355,7 @@ pub struct Breakdown {
 
 impl Breakdown {
     /// The rows a breakdown shows, in the web's order, leaving out kinds with no lines.
-    pub fn rows(&self) -> Vec<(&'static str, LineCount)> {
+    pub fn rows(&self) -> Vec<(String, LineCount)> {
         [
             ("Code", self.code),
             ("Tests", self.tests),
@@ -364,6 +365,7 @@ impl Breakdown {
         ]
         .into_iter()
         .filter(|(_, count)| count.additions + count.deletions > 0)
+        .map(|(kind, count)| (crate::i18n::t_ctx(kind, "kind of changed file"), count))
         .collect()
     }
 }
@@ -412,13 +414,14 @@ pub fn state_key(state: &str, draft: bool) -> &'static str {
     }
 }
 
-pub fn state_label(key: &str) -> &'static str {
-    match key {
+pub fn state_label(key: &str) -> String {
+    let label = match key {
         "draft" => "Draft",
         "open" => "Open",
         "merged" => "Merged",
         _ => "Closed",
-    }
+    };
+    t_ctx(label, "pull request state")
 }
 
 /// `pullRequestChecksState`.
@@ -438,11 +441,11 @@ pub fn checks_state(checks: &[Check]) -> Option<&'static str> {
     }
 }
 
-pub fn checks_state_label(state: &str) -> &'static str {
+pub fn checks_state_label(state: &str) -> String {
     match state {
-        "passing" => "All checks have passed",
-        "failing" => "Some checks were not successful",
-        _ => "Some checks haven't completed yet",
+        "passing" => t("All checks have passed"),
+        "failing" => t("Some checks were not successful"),
+        _ => t("Some checks haven't completed yet"),
     }
 }
 
@@ -456,29 +459,27 @@ fn is_workflow_approval(check: &Check) -> bool {
 }
 
 /// `pullRequestCheckStatusLabel`.
-pub fn check_status_label(check: &Check) -> &'static str {
+pub fn check_status_label(check: &Check) -> String {
     if is_workflow_approval(check) {
-        return "Awaiting approval";
+        return t("Awaiting approval");
     }
-    match check.status.as_str() {
+    let status = match check.status.as_str() {
         "pending" => "Running",
-        "action-required" => "Awaiting action",
+        "action-required" => return t("Awaiting action"),
         "success" => "Passed",
         "failure" => "Failed",
         "cancelled" => "Cancelled",
         "skipped" => "Skipped",
         _ => "Neutral",
-    }
-}
-
-fn plural(count: usize, one: &str, other: &str) -> String {
-    format!("{count} {}", if count == 1 { one } else { other })
+    };
+    t_ctx(status, "check status")
 }
 
 /// `summarizePullRequestChecks`.
 pub fn summarize_checks(checks: &[Check]) -> String {
+    let n = |v: usize| crate::i18n::number(v);
     if checks.is_empty() {
-        return "No checks reported".into();
+        return t("No checks reported");
     }
     let total = checks.len();
     let count = |statuses: &[&str]| {
@@ -493,28 +494,33 @@ pub fn summarize_checks(checks: &[Check]) -> String {
     let pending = count(&["pending"]);
     let passed = count(&["success"]);
     if failed > 0 {
-        return format!("{failed} of {total} failing");
+        return t_with("{failed} of {total} failing", &[("failed", &n(failed)), ("total", &n(total))]);
     }
     if workflows > 0 && other_action > 0 {
-        return format!(
-            "{} and {} awaiting action",
-            plural(workflows, "workflow", "workflows"),
-            plural(other_action, "check", "checks")
+        return t_with(
+            "{workflows, plural, one {{workflows} workflow} other {{workflows} workflows}} and {checks, plural, one {{checks} check} other {{checks} checks}} awaiting action",
+            &[("workflows", &n(workflows)), ("checks", &n(other_action))],
         );
     }
     if workflows > 0 {
-        return plural(workflows, "workflow awaiting approval", "workflows awaiting approval");
+        return t_with(
+            "{count, plural, one {{count} workflow awaiting approval} other {{count} workflows awaiting approval}}",
+            &[("count", &n(workflows))],
+        );
     }
     if other_action > 0 {
-        return plural(other_action, "check awaiting action", "checks awaiting action");
+        return t_with(
+            "{count, plural, one {{count} check awaiting action} other {{count} checks awaiting action}}",
+            &[("count", &n(other_action))],
+        );
     }
     if pending > 0 {
-        return format!("{pending} of {total} running");
+        return t_with("{pending} of {total} running", &[("pending", &n(pending)), ("total", &n(total))]);
     }
     if passed == total {
-        "All checks passed".into()
+        t("All checks passed")
     } else {
-        format!("{passed} of {total} passing")
+        t_with("{passed} of {total} passing", &[("passed", &n(passed)), ("total", &n(total))])
     }
 }
 
@@ -526,16 +532,25 @@ pub fn checks_count_label(checks: &[Check]) -> Option<String> {
             .filter(|c| statuses.contains(&c.status.as_str()))
             .count()
     };
+    let n = |v: usize| crate::i18n::number(v);
     let failed = count(&["failure", "cancelled"]);
     if failed > 0 {
-        return Some(format!("{failed} failed"));
+        return Some(t_with(
+            "{count, plural, one {{count} failed} other {{count} failed}}",
+            &[("count", &n(failed))],
+        ));
     }
     let action = count(&["action-required"]);
     if action > 0 {
-        return Some(format!("{action} awaiting action"));
+        return Some(t_with(
+            "{count, plural, one {{count} awaiting action} other {{count} awaiting action}}",
+            &[("count", &n(action))],
+        ));
     }
     let running = count(&["pending"]);
-    (running > 0).then(|| format!("{running} running"))
+    (running > 0).then(|| {
+        t_with("{count, plural, one {{count} running} other {{count} running}}", &[("count", &n(running))])
+    })
 }
 
 /// `groupPullRequestChecks`: what needs attention, what runs, and what finished.
@@ -561,19 +576,28 @@ pub enum Outcome {
 }
 
 impl Outcome {
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            Outcome::Approved => "Approved",
-            Outcome::ChangesRequested => "Changes requested",
-            Outcome::Dismissed => "Review dismissed",
+            Outcome::Approved => t_ctx("Approved", "review outcome"),
+            Outcome::ChangesRequested => t("Changes requested"),
+            Outcome::Dismissed => t("Review dismissed"),
         }
     }
 
-    pub fn stale_label(self) -> &'static str {
+    pub fn stale_label(self) -> String {
         match self {
-            Outcome::Approved => "Approved earlier changes",
-            Outcome::ChangesRequested => "Changes requested earlier changes",
-            Outcome::Dismissed => "Review dismissed earlier changes",
+            Outcome::Approved => t_ctx(
+                "Approved earlier changes",
+                "tooltip: this approval was given before the latest commits were pushed",
+            ),
+            Outcome::ChangesRequested => t_ctx(
+                "Changes requested earlier changes",
+                "tooltip: the reviewer requested changes on an older version, before the latest commits",
+            ),
+            Outcome::Dismissed => t_ctx(
+                "Review dismissed earlier changes",
+                "tooltip: a review of an older version, before the latest commits, was dismissed",
+            ),
         }
     }
 }
@@ -1082,39 +1106,52 @@ pub fn resolve_merge_method(allowed: &[String], picks: &[Option<&str>]) -> Strin
 }
 
 /// `PULL_REQUEST_MERGE_METHOD_LABELS`.
-pub fn merge_method_label(method: &str) -> &'static str {
+pub fn merge_method_label(method: &str) -> String {
     match method {
-        "squash" => "Squash and merge",
-        "rebase" => "Rebase and merge",
-        "fast-forward" => "Fast-forward merge",
-        _ => "Merge",
+        "squash" => t("Squash and merge"),
+        "rebase" => t("Rebase and merge"),
+        "fast-forward" => t("Fast-forward merge"),
+        _ => t("Merge"),
     }
 }
 
 /// `AUTO_MERGE_LABELS`.
-pub fn auto_merge_label(method: &str) -> &'static str {
+pub fn auto_merge_label(method: &str) -> String {
     match method {
-        "squash" => "Auto-merge (squash and merge)",
-        "rebase" => "Auto-merge (rebase and merge)",
-        "fast-forward" => "Auto-merge (fast-forward merge)",
-        _ => "Auto-merge (merge)",
+        "squash" => t("Auto-merge (squash and merge)"),
+        "rebase" => t("Auto-merge (rebase and merge)"),
+        "fast-forward" => t("Auto-merge (fast-forward merge)"),
+        _ => t("Auto-merge (merge)"),
     }
 }
 
 /// `actionFailureLabels`.
-pub fn action_failure_label(action: &str, term: &str) -> String {
+pub fn action_failure_label(action: &str, term: Term) -> String {
+    let term = [("term", term.kind())];
     match action {
-        "merge" => format!("Could not merge this {term}"),
-        "ready" => "Could not mark this ready for review".into(),
-        "draft" => "Could not convert this to a draft".into(),
-        "close" => format!("Could not close this {term}"),
-        "reopen" => format!("Could not reopen this {term}"),
-        "update-branch" => "Could not update this branch".into(),
-        "enable-auto-merge" => "Could not turn on auto-merge".into(),
-        "disable-auto-merge" => "Could not turn off auto-merge".into(),
-        "revert" => format!("Could not open a revert {term}"),
-        "delete-branch" => "Could not delete this branch".into(),
-        _ => "Could not approve workflows".into(),
+        "merge" => t_with(
+            "Could not merge this {term, select, mr {merge request} cr {change request} other {pull request}}",
+            &term,
+        ),
+        "ready" => t("Could not mark this ready for review"),
+        "draft" => t("Could not convert this to a draft"),
+        "close" => t_with(
+            "Could not close this {term, select, mr {merge request} cr {change request} other {pull request}}",
+            &term,
+        ),
+        "reopen" => t_with(
+            "Could not reopen this {term, select, mr {merge request} cr {change request} other {pull request}}",
+            &term,
+        ),
+        "update-branch" => t("Could not update this branch"),
+        "enable-auto-merge" => t("Could not turn on auto-merge"),
+        "disable-auto-merge" => t("Could not turn off auto-merge"),
+        "revert" => t_with(
+            "Could not open a revert {term, select, mr {merge request} cr {change request} other {pull request}}",
+            &term,
+        ),
+        "delete-branch" => t("Could not delete this branch"),
+        _ => t("Could not approve workflows"),
     }
 }
 
@@ -1124,6 +1161,17 @@ pub struct Term {
     pub short: &'static str,
     pub singular: &'static str,
     pub title: &'static str,
+}
+
+impl Term {
+    /// `changeRequestTermKind`: picks the noun in a translated `{term, select, …}` sentence.
+    pub fn kind(self) -> &'static str {
+        match self.singular {
+            "merge request" => "mr",
+            "change request" => "cr",
+            _ => "pr",
+        }
+    }
 }
 
 pub fn term(provider: &str) -> Term {
@@ -1146,9 +1194,9 @@ pub fn term(provider: &str) -> Term {
 pub fn open_on_host_label(provider: &str) -> String {
     let name = super::pull_requests::provider_name(provider);
     if name.is_empty() || name == provider {
-        "Open on host".into()
+        t("Open on host")
     } else {
-        format!("Open on {name}")
+        t_with("Open on {host}", &[("host", name)])
     }
 }
 

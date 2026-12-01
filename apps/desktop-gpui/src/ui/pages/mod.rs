@@ -14,6 +14,7 @@ pub mod workflows;
 use super::dialog::{self, Variant};
 use super::popup;
 use super::widgets::{Typography, lucide, tip};
+use crate::i18n::{t, t_with};
 use crate::theme;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputState};
@@ -27,6 +28,8 @@ use std::rc::Rc;
 /// `WorkspacePageContainer width="expanded"` inside the scroll area's 6px gutters.
 pub const PAGE_MAX: f32 = 1152.;
 pub const PAGE_GUTTER: f32 = 30.;
+/// Tailwind's `@lg` container width (32rem) for a list column, measured at its toolbar.
+pub const LIST_LG: f32 = 512. - 2. * PAGE_GUTTER;
 
 /// Where each menu trigger and open panel was last painted, so a menu opens beside its trigger
 /// (`anchored().attach`) the way Base UI positions a popup against its anchor.
@@ -36,6 +39,30 @@ pub struct Anchors(Rc<RefCell<HashMap<SharedString, Bounds<Pixels>>>>);
 impl Anchors {
     pub fn get(&self, id: &str) -> Option<Bounds<Pixels>> {
         self.0.borrow().get(id).copied()
+    }
+
+    /// `@container` queries: whether `id` was last laid out narrower than `width`.
+    pub fn narrower(&self, id: &str, width: f32) -> bool {
+        self.get(id).is_some_and(|b| f32::from(b.size.width) < width)
+    }
+
+    /// [`Anchors::recorder`] that draws once more when the width crosses `width`, so a layout
+    /// chosen from the last frame's size settles after a resize.
+    pub fn width_recorder(&self, id: impl Into<SharedString>, width: f32) -> impl IntoElement {
+        let anchors = self.clone();
+        let id = id.into();
+        canvas(
+            move |bounds, window, _| {
+                let was = anchors.get(&id).map(|b| f32::from(b.size.width) < width);
+                anchors.0.borrow_mut().insert(id, bounds);
+                if was != Some(f32::from(bounds.size.width) < width) {
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
     }
 
     /// An overlay child that records its parent's bounds under `id` as it is laid out.
@@ -50,6 +77,46 @@ impl Anchors {
         )
         .absolute()
         .inset_0()
+    }
+}
+
+/// A rich (`<T>`) message as one string, `values[i - 1]` for `{i}`, with where each top-level
+/// element's text landed, for styling a link or a highlighted value inside it.
+pub fn rich_ranges(key: &str, values: &[&str]) -> (String, Vec<std::ops::Range<usize>>) {
+    use crate::i18n::Rich;
+    fn flatten(parts: &[Rich], values: &[&str], out: &mut String) {
+        for part in parts {
+            match part {
+                Rich::Text(text) => out.push_str(text),
+                Rich::Value(index) => {
+                    let value = (*index as usize).checked_sub(1).and_then(|i| values.get(i));
+                    out.push_str(value.copied().unwrap_or_default());
+                }
+                Rich::Element { children, .. } => flatten(children, values, out),
+            }
+        }
+    }
+    let mut text = String::new();
+    let mut ranges = Vec::new();
+    for part in crate::i18n::t_parts(key) {
+        let start = text.len();
+        flatten(std::slice::from_ref(&part), values, &mut text);
+        if matches!(part, Rich::Element { .. }) {
+            ranges.push(start..text.len());
+        }
+    }
+    (text, ranges)
+}
+
+/// A tooltip whose label is looked up only when it shows, for rows a list paints every frame.
+pub fn lazy_tip(label: impl Fn() -> String + 'static) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    move |window, cx| gpui_kit::component::tooltip::Tooltip::new(label()).build(window, cx)
+}
+
+/// Keeps an input's placeholder in the active language; an input keeps the text it was given.
+pub fn sync_placeholder(state: &Entity<InputState>, text: String, window: &mut Window, cx: &mut App) {
+    if state.read(cx).presentation().placeholder().as_ref() != text {
+        state.update(cx, |state, cx| state.set_placeholder(text, window, cx));
     }
 }
 
@@ -230,6 +297,9 @@ pub fn sub_trigger(
         )
 }
 
+/// A fixed menu option: value, label in the active language, icon.
+pub type StaticOption = (&'static str, fn() -> String, Lucide);
+
 /// A menu option: value, label, icon, and why it is unavailable.
 pub type Choice = (String, String, Option<AnyElement>, Option<String>);
 
@@ -272,8 +342,8 @@ pub fn tone(tone: Tone, cx: &App) -> Hsla {
 /// floats its toggle 1px further in (`mr-px`).
 pub fn header(
     id: &'static str,
-    title: &'static str,
-    toggle_label: &'static str,
+    title: String,
+    toggle_label: String,
     stores: &crate::state::Stores,
     cx: &App,
 ) -> AnyElement {
@@ -299,7 +369,7 @@ pub fn header(
                 .hover(move |s| s.bg(accent))
                 .on_click(move |_, _, cx| super::right_panel::toggle(&toggle_stores, cx))
         })
-        .tooltip(tip(if available { "Toggle right panel" } else { toggle_label }))
+        .tooltip(tip(if available { t("Toggle right panel") } else { toggle_label }))
         .child(
             lucide(Lucide::PanelRight)
                 .size(px(16.))
@@ -383,7 +453,7 @@ pub fn toolbar_button(
 
 /// `Button size="icon" variant="outline"`: the toolbar's refresh. A refresh in flight disables it;
 /// the web spins its icon, which this client leaves still (no running animations).
-pub fn refresh_button(id: impl Into<ElementId>, refreshing: bool, label: &'static str, cx: &App) -> Stateful<Div> {
+pub fn refresh_button(id: impl Into<ElementId>, refreshing: bool, label: String, cx: &App) -> Stateful<Div> {
     dialog::button(id, Some(Lucide::RefreshCw), "", Variant::Outline, cx)
         .w(px(32.))
         .px_0()
@@ -736,7 +806,7 @@ pub fn unavailable(
         .child(empty_media_icon(icon, cx))
         .child(empty_header(title, Some(error.into()), window, cx))
         .children(retry.map(|(refreshing, retry)| {
-            small_button("unavailable-retry", Some(Lucide::RefreshCw), "Retry", !refreshing, cx)
+            small_button("unavailable-retry", Some(Lucide::RefreshCw), crate::i18n::t_jsx("Retry"), !refreshing, cx)
                 .on_click(move |_, window, cx| {
                     if !refreshing {
                         retry(window, cx)
@@ -762,7 +832,7 @@ pub fn kept_rows_warning(text: String, retry: dialog::Handler, cx: &App) -> AnyE
         .tw_xs()
         .child(div().child(text))
         .child(
-            super::settings::kit::outline_button_xs("kept-retry", None, "Retry", true, cx)
+            super::settings::kit::outline_button_xs("kept-retry", None, crate::i18n::t_jsx("Retry"), true, cx)
                 .on_click(move |_, window, cx| retry(window, cx)),
         )
         .into_any_element()
@@ -834,13 +904,13 @@ pub fn ago(iso: &str) -> String {
     let seconds = (chrono::Utc::now().timestamp_millis() - at).max(0) / 1000;
     let minutes = seconds / 60;
     if seconds < 60 {
-        "just now".into()
+        t("just now")
     } else if minutes < 60 {
-        format!("{minutes}m ago")
+        t_with("{count}m ago", &[("count", &crate::i18n::number(minutes))])
     } else if minutes < 1440 {
-        format!("{}h ago", minutes / 60)
+        t_with("{count}h ago", &[("count", &crate::i18n::number(minutes / 60))])
     } else {
-        format!("{}d ago", minutes / 1440)
+        t_with("{count}d ago", &[("count", &crate::i18n::number(minutes / 1440))])
     }
 }
 

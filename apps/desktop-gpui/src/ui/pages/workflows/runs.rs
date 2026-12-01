@@ -4,6 +4,8 @@
 use super::parts::{self, Look, Size};
 use super::{EVERY_KIND, PageState, QUESTION_KIND_KEY, WorkflowsView};
 use crate::environment::EnvId;
+use crate::i18n::{t, t_ctx, t_with};
+use crate::i18n::t_jsx;
 use crate::model::workflows::{
     self as model, ListTab, Node, PaneTab, Reference, RunStatus, Search, Subject,
 };
@@ -37,14 +39,15 @@ pub(super) fn ago(iso: &str, now_ms: i64) -> String {
         return String::new();
     };
     let minutes = (now_ms - at).max(0) / 60_000;
+    let n = crate::i18n::number;
     if minutes < 1 {
-        "just now".into()
+        t("just now")
     } else if minutes < 60 {
-        format!("{minutes}m ago")
+        t_with("{count}m ago", &[("count", &n(minutes))])
     } else if minutes < 1440 {
-        format!("{}h ago", minutes / 60)
+        t_with("{count}h ago", &[("count", &n(minutes / 60))])
     } else {
-        format!("{}d ago", minutes / 1440)
+        t_with("{count}d ago", &[("count", &n(minutes / 1440))])
     }
 }
 
@@ -88,11 +91,12 @@ impl WorkflowsView {
             let _ = view.update(cx, |this, cx| this.select_run(&page, None, cx));
         });
         parts::empty(
-            "This run is not here",
-            vec![
-                ("This environment has no run with that link. ".into(), None),
-                ("Back to the runs".into(), Some(back)),
-            ],
+            t("This run is not here"),
+            parts::rich_links(
+                "This environment has no run with that link. <button>Back to the runs</button>",
+                &[],
+                vec![back],
+            ),
             window,
             cx,
         )
@@ -117,25 +121,28 @@ impl WorkflowsView {
                     .min_w_0()
                     .flex_1()
                     .text_color(theme.muted_foreground)
-                    .child(
-                    StyledText::new(
-                        "A workflow file has a problem. The last version that did keeps running.",
-                    )
-                    .with_highlights([(
-                        0.."A workflow file has a problem.".len(),
-                        HighlightStyle {
-                            color: Some(extra.error_foreground),
-                            font_weight: Some(FontWeight::MEDIUM),
-                            ..Default::default()
-                        },
-                    )]),
-                ),
+                    .child({
+                        let (text, ranges) = crate::ui::pages::rich_ranges(
+                            "<span>A workflow file has a problem.</span> The last version that did keeps running.",
+                            &[],
+                        );
+                        StyledText::new(text).with_highlights(ranges.into_iter().map(|range| {
+                            (
+                                range,
+                                HighlightStyle {
+                                    color: Some(extra.error_foreground),
+                                    font_weight: Some(FontWeight::MEDIUM),
+                                    ..Default::default()
+                                },
+                            )
+                        }))
+                    }),
             )
             .child(
                 parts::button(
                     "workflows-open-file",
                     None,
-                    "Open the file",
+                    t_jsx("Open the file"),
                     Look::Outline,
                     Size::Xs,
                     true,
@@ -156,7 +163,7 @@ impl WorkflowsView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(snapshot) = self.snapshot(env) else {
-            return parts::status("Loading workflow runs…", cx);
+            return parts::status(t_jsx("Loading workflow runs…"), cx);
         };
         let problem = snapshot
             .definition
@@ -189,16 +196,12 @@ impl WorkflowsView {
             });
             let guide: parts::Link = Rc::new(|_, cx| cx.open_url(WORKFLOWS_GUIDE_URL));
             let body = parts::empty(
-                "No workflow runs yet",
-                vec![
-                    (
-                        "A workflow ties agents, code, schedules and questions to you into one run that survives restarts. Write one under ".into(),
-                        None,
-                    ),
-                    ("Definitions".into(), Some(definitions)),
-                    (", or ask an agent to. ".into(), None),
-                    ("Read the guide".into(), Some(guide)),
-                ],
+                t("No workflow runs yet"),
+                parts::rich_links(
+                    "A workflow ties agents, code, schedules and questions to you into one run that survives restarts. Write one under <button>Definitions</button>, or ask an agent to. <a>Read the guide</a>",
+                    &[],
+                    vec![definitions, guide],
+                ),
                 window,
                 cx,
             );
@@ -285,7 +288,9 @@ impl WorkflowsView {
             Vec::new()
         };
         let kind_label =
-            |k: &model::QuestionKind| k.label.clone().unwrap_or_else(|| "Other".into());
+            |k: &model::QuestionKind| {
+                k.label.clone().unwrap_or_else(|| t_ctx("Other", "workflow questions that have no kind"))
+            };
         let workflows = &snapshot.workflows;
         // The open run stays listed whatever it asks: the list never points at nothing.
         let listed: Vec<&Node> = if every {
@@ -371,12 +376,15 @@ impl WorkflowsView {
                 .child(self.render_tabs(tab, cx));
             if groups.workflows.len() > 1 {
                 let shown = match section {
-                    None => format!("All {} workflows", groups.workflows.len()),
+                    None => t_with(
+                        "All {count} workflows",
+                        &[("count", &crate::i18n::number(groups.workflows.len()))],
+                    ),
                     Some(section) => section.name.clone(),
                 };
                 let mut items: Vec<(String, parts::Row)> = vec![(
                     EVERY_WORKFLOW.into(),
-                    Rc::new(|_: &App| div().child("All workflows").into_any_element()),
+                    Rc::new(|_: &App| div().child(t_jsx("All workflows")).into_any_element()),
                 )];
                 for candidate in &groups.workflows {
                     let name = candidate.name.clone();
@@ -409,7 +417,7 @@ impl WorkflowsView {
             }
             if !kinds.is_empty() {
                 let shown = if every {
-                    "All kinds".to_owned()
+                    t("All kinds")
                 } else {
                     kinds
                         .iter()
@@ -419,7 +427,7 @@ impl WorkflowsView {
                 };
                 let mut items: Vec<(String, parts::Row)> = vec![(
                     EVERY_KIND.into(),
-                    Rc::new(|_: &App| div().child("All kinds").into_any_element()),
+                    Rc::new(|_: &App| div().child(t_jsx("All kinds")).into_any_element()),
                 )];
                 for candidate in &kinds {
                     let (label, count) = (kind_label(candidate), candidate.count);
@@ -512,11 +520,11 @@ impl WorkflowsView {
                 .collect();
             let nothing = listed.is_empty().then(|| {
                 let text = if section.is_some_and(|s| s.never_ran) {
-                    "Has not run yet."
+                    t("Has not run yet.")
                 } else if every {
                     tab.nothing()
                 } else {
-                    "No questions of this kind wait on you."
+                    t("No questions of this kind wait on you.")
                 };
                 div()
                     .px_2()
@@ -529,9 +537,9 @@ impl WorkflowsView {
             let skipped_toggle =
                 (tab == ListTab::All && skipped > 0 && !opened_skipped).then(|| {
                     let label = if self.runs.show_skipped {
-                        "Hide skipped".to_owned()
+                        t("Hide skipped")
                     } else {
-                        format!("Show {skipped} skipped")
+                        t_with("Show {count} skipped", &[("count", &crate::i18n::number(skipped))])
                     };
                     h_flex().justify_center().pt_2().child(
                         parts::button(
@@ -677,10 +685,7 @@ impl WorkflowsView {
                 let pressed = value == tab;
                 let foreground = theme.foreground;
                 div()
-                    .id(SharedString::from(format!(
-                        "workflows-tab-{}",
-                        value.label()
-                    )))
+                    .id(SharedString::from(format!("workflows-tab-{value:?}")))
                     .flex_1()
                     .min_w_0()
                     .h(px(24.))

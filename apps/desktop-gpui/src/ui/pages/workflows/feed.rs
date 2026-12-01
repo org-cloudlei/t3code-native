@@ -6,6 +6,8 @@ use super::parts::{self, Look, Size};
 use super::runs::{ago, now_ms};
 use super::{PageState, WorkflowsView};
 use crate::environment::EnvId;
+use crate::i18n::{t, t_ctx, t_text, t_with};
+use crate::i18n::{t_jsx, t_jsx_ctx};
 use crate::model::workflows::{
     self as model, Beat, FeedRow, Kind, Node, PaneTab, Question, QuickSteps, Reference, Run,
     RunStatus, StepStatus, Summary, ThreadTarget,
@@ -75,8 +77,11 @@ fn elapsed_of(beat: &Beat) -> i64 {
 
 fn queued_text(beat: &Beat) -> String {
     match beat.ahead {
-        None | Some(0) => "queued, next in line".into(),
-        Some(count) => format!("queued, {count} ahead"),
+        None | Some(0) => t_ctx("queued, next in line", "a workflow step waits for a free place"),
+        Some(count) => t_with(
+            "{count, plural, one {queued, {count} ahead} other {queued, {count} ahead}}",
+            &[("count", &crate::i18n::number(count))],
+        ),
     }
 }
 
@@ -703,12 +708,15 @@ impl WorkflowsView {
                 model::flow_focus(feed, run.status, ended, &question_names)
             }
         });
-        let end_word = match run.status {
-            RunStatus::Completed => "Finished",
-            RunStatus::Stopped => "Stopped",
-            RunStatus::Skipped => "Skipped",
-            _ => "Cancelled",
-        };
+        let end_word = t_ctx(
+            match run.status {
+                RunStatus::Completed => "Finished",
+                RunStatus::Stopped => "Stopped",
+                RunStatus::Skipped => "Skipped",
+                _ => "Cancelled",
+            },
+            "how a workflow run ended",
+        );
         // A question is answered where it was asked, so beside it is what led up to it.
         let asking = focus.as_ref().is_some_and(|focus| {
             focus.starts_with("question:")
@@ -761,7 +769,7 @@ impl WorkflowsView {
             parts::button(
                 "workflows-feed-back",
                 Some(lucide(Lucide::ArrowLeft)),
-                "Runs",
+                t_jsx_ctx("Runs", "noun, the list of workflow runs"),
                 Look::Ghost,
                 Size::Sm,
                 true,
@@ -787,7 +795,7 @@ impl WorkflowsView {
                 .underline()
                 .cursor_pointer()
                 .hover(move |s| s.text_color(foreground))
-                .child(format!("Part of {}", parent.title))
+                .child(t_text("Part of {1}", &[&parent.title], None))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.select(
                         super::Search {
@@ -825,8 +833,8 @@ impl WorkflowsView {
             )
             .group("workflows-stop")
             .child(square)
-            .child("Stop")
-            .tooltip(crate::ui::widgets::tip("Cancel run"))
+            .child(t("Stop"))
+            .tooltip(crate::ui::widgets::tip(t("Cancel run")))
             .when(enabled, |b| {
                 b.on_click(cx.listener(move |this, _, window, cx| {
                     this.cancel_run(&env, &run_id, &title, window, cx)
@@ -841,16 +849,16 @@ impl WorkflowsView {
             .child(parts::chip(&run.workflow, cx))
             .child(run.workflow.clone())
             .child("·")
-            .child(format!("started {}", ago(&run.started_at, clock)));
+            .child(t_text("started {1}", &[&ago(&run.started_at, clock)], None));
         if run.status != RunStatus::Paused {
             meta = meta.child("·").child(if ended {
-                format!("took {}", model::format_duration(ran_ms))
+                t_with("took {duration}", &[("duration", &model::format_duration(ran_ms))])
             } else {
-                format!("{} so far", model::format_duration(ran_ms))
+                t_with("{duration} so far", &[("duration", &model::format_duration(ran_ms))])
             });
         }
         if run.retired {
-            meta = meta.child("·").child("its version is no longer registered");
+            meta = meta.child("·").child(t_jsx("its version is no longer registered"));
         }
         let chips = (!references.is_empty()).then(|| {
             h_flex()
@@ -911,7 +919,7 @@ impl WorkflowsView {
                         .mt_4()
                         .tw_xs()
                         .text_color(theme.muted_foreground)
-                        .child("Loading steps…"),
+                        .child(t_jsx("Loading steps…")),
                 );
             }
             // A question the run already asks is answerable without its step history.
@@ -939,7 +947,7 @@ impl WorkflowsView {
                 rows,
                 &loose,
                 paused_apart,
-                ended.then_some(end_word),
+                ended.then_some(end_word.as_str()),
                 marked.as_deref(),
                 shown_key.as_deref(),
                 cx,
@@ -1001,7 +1009,7 @@ impl WorkflowsView {
                                 .text_color(extra.success_foreground)
                                 .into_any_element()
                         }),
-                        end_word,
+                        end_word.clone(),
                         text_sub(ago(
                             run.ended_at.as_deref().unwrap_or(&run.updated_at),
                             clock,
@@ -1027,7 +1035,7 @@ impl WorkflowsView {
                 div()
                     .tw_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Nothing yet.")
+                    .child(t_jsx("Nothing yet."))
                     .into_any_element()
             };
             let panel = div()
@@ -1126,8 +1134,11 @@ impl WorkflowsView {
         let (env, run_id) = (env.clone(), run_id.to_owned());
         crate::ui::pull_request::parts::open_confirm(
             dialog::Confirm {
-                title: format!("Cancel {title}? Its agents stop and the run cannot be resumed.")
-                    .into(),
+                title: t_with(
+                    "Cancel {title}? Its agents stop and the run cannot be resumed.",
+                    &[("title", title)],
+                )
+                .into(),
                 description: None,
                 destructive: true,
                 on_confirm: Rc::new(move |_, cx| {
@@ -1138,7 +1149,7 @@ impl WorkflowsView {
                             &env,
                             "workflows.cancel",
                             json!({"runId": run_id}),
-                            "Could not cancel the run",
+                            t("Could not cancel the run"),
                             |this, _, _| {
                                 this.feed.busy = false;
                             },
@@ -1161,7 +1172,7 @@ impl WorkflowsView {
             env,
             "workflows.resume",
             json!({"runId": run_id}),
-            "Could not resume the run",
+            t("Could not resume the run"),
             |this, _, _| {
                 this.feed.busy = false;
             },
@@ -1184,15 +1195,15 @@ impl WorkflowsView {
         let run = &ctx.node.run;
         let resumes = run.resumes_at.as_deref().and_then(model::ms);
         let next = if run.retired {
-            "cannot go on until its workflow version is registered again".to_owned()
+            t("cannot go on until its workflow version is registered again")
         } else {
             match resumes {
-                None => "waits for you to resume it".into(),
-                Some(at) if at > ctx.now => format!(
-                    "tries again by itself in {}",
-                    model::format_duration(at - ctx.now)
+                None => t("waits for you to resume it"),
+                Some(at) if at > ctx.now => t_with(
+                    "tries again by itself in {duration}",
+                    &[("duration", &model::format_duration(at - ctx.now))],
                 ),
-                Some(_) => "about to try again by itself".into(),
+                Some(_) => t("about to try again by itself"),
             }
         };
         let sub = format!(
@@ -1209,7 +1220,7 @@ impl WorkflowsView {
         let resume = parts::button(
             SharedString::from(format!("workflows-resume-{}", name.unwrap_or(""))),
             None,
-            "Resume",
+            t_jsx("Resume"),
             Look::Default,
             Size::Compact,
             enabled,
@@ -1227,8 +1238,8 @@ impl WorkflowsView {
                         .into_any_element(),
                 ),
                 match name {
-                    None => "Paused".to_owned(),
-                    Some(step) => format!("Paused at {step}"),
+                    None => t_ctx("Paused", "a workflow run is paused"),
+                    Some(step) => t_with("Paused at {step}", &[("step", step)]),
                 },
                 text_sub(sub),
                 Some(resume.into_any_element()),
@@ -1249,7 +1260,7 @@ impl WorkflowsView {
                         .mt_2()
                         .tw_xs()
                         .text_color(theme.muted_foreground)
-                        .child("Only the failed step runs again; what finished before it is kept."),
+                        .child(t_jsx("Only the failed step runs again; what finished before it is kept.")),
                 )
             })
             .into_any_element()
@@ -1267,7 +1278,7 @@ impl WorkflowsView {
         }
         let input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Why, in a sentence. It goes with whichever answer you pick.")
+                .placeholder(t("Why, in a sentence. It goes with whichever answer you pick."))
         });
         self.feed._reason_subscriptions.push(cx.subscribe(
             &input,
@@ -1323,7 +1334,7 @@ impl WorkflowsView {
             env,
             "workflows.answer",
             input,
-            "Could not answer the question",
+            t("Could not answer the question"),
             move |this, _, _| {
                 if let Some(card) = this.feed.cards.get_mut(&key) {
                     card.busy = false;
@@ -1382,11 +1393,12 @@ impl WorkflowsView {
                         div()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(extra.warning_foreground)
-                            .child("Needs you"),
+                            .child(t_jsx_ctx("Needs you", "the workflow run waits on a person")),
                     )
-                    .child(format!(
-                        "asked {} · the run waits for you",
-                        ago(&question.asked_at, ctx.now.max(now_ms()))
+                    .child(t_text(
+                        "asked {1} · the run waits for you",
+                        &[&ago(&question.asked_at, ctx.now.max(now_ms()))],
+                        None,
                     )),
             );
         }
@@ -1488,7 +1500,7 @@ impl WorkflowsView {
                         .when(!card.busy, |d| {
                             d.cursor_pointer().hover(move |s| s.text_color(foreground))
                         })
-                        .child("Add a reason")
+                        .child(t_jsx("Add a reason"))
                         .when(!card.busy, |d| {
                             d.on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_reason(&key, window, cx);
@@ -1504,7 +1516,7 @@ impl WorkflowsView {
                         .id(id("ask-agent"))
                         .cursor_pointer()
                         .hover(move |s| s.text_color(foreground))
-                        .child("Ask the agent first")
+                        .child(t_jsx("Ask the agent first"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.open_thread(&page, &run_id, &thread, cx)
                         })),
@@ -1523,7 +1535,7 @@ impl WorkflowsView {
                             .mt_1()
                             .tw_xs()
                             .text_color(theme.muted_foreground)
-                            .child(format!("{choice} needs a reason."))
+                            .child(t_text("{1} needs a reason.", &[&choice], None))
                     })),
             );
         }
@@ -1561,7 +1573,10 @@ impl WorkflowsView {
                     let name = if names.len() <= 2 {
                         names.join(" · ")
                     } else {
-                        format!("{} and {} more", names[..2].join(" · "), names.len() - 2)
+                        t_with(
+                            "{names} and {count} more",
+                            &[("names", &names[..2].join(" · ")), ("count", &crate::i18n::number(names.len() - 2))],
+                        )
                     };
                     let spec = RowSpec {
                         tone: StepTone::Done,
@@ -1616,14 +1631,14 @@ impl WorkflowsView {
                                         d.text_color(theme.muted_foreground)
                                     }
                                 })
-                                .child(format!("{} in parallel", beats.len())),
+                                .child(t_with("{count} in parallel", &[("count", &crate::i18n::number(beats.len()))])),
                         )
                         .when(working, |d| {
                             d.child(
                                 div()
                                     .tw_xs()
                                     .text_color(crate::theme::extra(cx).info_foreground)
-                                    .child(format!("{running} running")),
+                                    .child(t_with("{count} running", &[("count", &crate::i18n::number(running))])),
                             )
                         })
                         .child(
@@ -1709,7 +1724,7 @@ impl WorkflowsView {
                 name: asked.name.clone(),
                 note: None,
                 verb: Some((
-                    "Asks you".into(),
+                    t_ctx("Asks you", "a workflow step waits on a person's answer"),
                     Some(crate::theme::extra(cx).warning_foreground),
                 )),
                 aside: None,
@@ -1733,7 +1748,7 @@ impl WorkflowsView {
             let spec = RowSpec {
                 tone: StepTone::Failed,
                 lead: None,
-                name: "Paused".into(),
+                name: t_ctx("Paused", "a workflow run is paused"),
                 note: None,
                 verb: None,
                 aside: None,
@@ -1829,9 +1844,9 @@ impl WorkflowsView {
             .then_some(shell.as_ref())
             .flatten()
             .and_then(|shell| match shell.pending_request_kind() {
-                Some("user_input") => Some("Asks you"),
+                Some("user_input") => Some(t_ctx("Asks you", "a workflow step waits on a person's answer")),
                 Some("auth_refresh") | None => None,
-                Some(_) => Some("waits for your approval"),
+                Some(_) => Some(t("waits for your approval")),
             });
         let needs_you = (under && (asks || beat.kind == Kind::Ask)) || agent_asks.is_some();
         let model_name = shell
@@ -1842,8 +1857,8 @@ impl WorkflowsView {
             .map(model::model_slug_name);
         let verb: Option<String> = if !under {
             None
-        } else if let Some(asks) = agent_asks {
-            Some(asks.into())
+        } else if let Some(asks) = agent_asks.clone() {
+            Some(asks)
         } else {
             match beat.kind {
                 Kind::Agent => Some(
@@ -1851,32 +1866,27 @@ impl WorkflowsView {
                         .as_ref()
                         .is_some_and(|s| matches!(s.status.as_str(), "preparing" | "starting"))
                     {
-                        "starting"
+                        t("starting")
                     } else {
-                        "working"
-                    }
-                    .into(),
+                        t("working")
+                    },
                 ),
-                Kind::Ask => asks.then(|| "Asks you".into()),
+                Kind::Ask => asks.then(|| t_ctx("Asks you", "a workflow step waits on a person's answer")),
                 Kind::Sleep => Some(match wakes {
-                    Some(at) if at > ctx.now => format!(
-                        "wakes in {}",
-                        model::format_duration(whole_seconds(at - ctx.now))
+                    Some(at) if at > ctx.now => t_with(
+                        "wakes in {duration}",
+                        &[("duration", &model::format_duration(whole_seconds(at - ctx.now)))],
                     ),
-                    _ => "about to wake".into(),
+                    _ => t("about to wake"),
                 }),
-                Kind::Wait => Some("waiting".into()),
+                Kind::Wait => Some(t("waiting")),
                 Kind::Queue => Some(queued_text(beat)),
-                Kind::Run => Some(
-                    child
-                        .map(model::run_now)
-                        .unwrap_or_else(|| "running".into()),
-                ),
-                Kind::Step | Kind::Other => Some("running".into()),
+                Kind::Run => Some(child.map(model::run_now).unwrap_or_else(|| t("running"))),
+                Kind::Step | Kind::Other => Some(t("running")),
             }
         };
         let aside: Option<String> = if failed {
-            Some(model::one_line(beat.detail.as_deref().unwrap_or("failed")))
+            Some(model::one_line(&beat.detail.clone().unwrap_or_else(|| t("failed"))))
         } else if under {
             None
         } else {
@@ -1885,13 +1895,13 @@ impl WorkflowsView {
                 Kind::Ask => Some(match &answer {
                     Some(answer) => match &answer.answered_by {
                         Some(who) if !model::is_own_answer(answer, ctx.session.as_deref()) => {
-                            format!("{who} said {}", answer.choice)
+                            t_with("{who} said {choice}", &[("who", who), ("choice", &answer.choice)])
                         }
-                        _ => format!("You said {}", answer.choice),
+                        _ => t_with("You said {choice}", &[("choice", &answer.choice)]),
                     },
                     None => match model::withdrawal(&beat.result) {
-                        Some(withdrawal) => format!("withdrawn by {}", withdrawal.by),
-                        None => "nobody answered".into(),
+                        Some(withdrawal) => t_with("withdrawn by {by}", &[("by", &withdrawal.by)]),
+                        None => t("nobody answered"),
                     },
                 }),
                 Kind::Sleep | Kind::Wait | Kind::Queue => None,
@@ -2149,33 +2159,45 @@ impl WorkflowsView {
                     return match model::withdrawal(&beat.result) {
                         Some(withdrawal) => {
                             let text = match withdrawal.reason {
-                                None => format!("Withdrawn by {}.", withdrawal.by),
-                                Some(reason) => format!("Withdrawn by {}: {reason}", withdrawal.by),
+                                None => t_with("Withdrawn by {by}.", &[("by", &withdrawal.by)]),
+                                Some(reason) => t_with(
+                                    "Withdrawn by {by}: {reason}",
+                                    &[("by", &withdrawal.by), ("reason", &reason)],
+                                ),
                             };
                             note(
                                 &beat.name,
-                                format!("withdrawn · {length}"),
+                                format!("{} · {length}", t("withdrawn")),
                                 Some(div().mt_3().tw_sm().child(text).into_any_element()),
                                 cx,
                             )
                         }
-                        None => note(&beat.name, format!("nobody answered · {length}"), None, cx),
+                        None => note(&beat.name, format!("{} · {length}", t("nobody answered")), None, cx),
                     };
                 };
                 // This client's own answer reads "You"; anyone else's, another device too, its name.
                 let who = (!model::is_own_answer(&answer, ctx.session.as_deref()))
                     .then(|| answer.answered_by.clone())
                     .flatten();
-                let lead = match &who {
-                    Some(who) => format!("{who} said "),
-                    None => "You said ".into(),
+                let reason = answer.reason.clone().unwrap_or_default();
+                let (text, bold) = match (&who, &answer.reason) {
+                    (Some(who), None) => crate::ui::pages::rich_ranges(
+                        "{1} said <span>{3}</span>.",
+                        &[who, "", &answer.choice],
+                    ),
+                    (Some(who), Some(_)) => crate::ui::pages::rich_ranges(
+                        "{1} said <span>{3}</span>: {4}",
+                        &[who, "", &answer.choice, &reason],
+                    ),
+                    (None, None) => crate::ui::pages::rich_ranges(
+                        "You said <span>{2}</span>.",
+                        &["", &answer.choice],
+                    ),
+                    (None, Some(_)) => crate::ui::pages::rich_ranges(
+                        "You said <span>{2}</span>: {3}",
+                        &["", &answer.choice, &reason],
+                    ),
                 };
-                let tail = match &answer.reason {
-                    None => ".".to_owned(),
-                    Some(reason) => format!(": {reason}"),
-                };
-                let text = format!("{lead}{}{tail}", answer.choice);
-                let bold = lead.len()..lead.len() + answer.choice.len();
                 v_flex()
                     .child(card_head(
                         None,
@@ -2185,31 +2207,33 @@ impl WorkflowsView {
                         cx,
                     ))
                     .child(div().mt_3().tw_sm().whitespace_normal().child(
-                        StyledText::new(text).with_highlights([(
-                            bold,
-                            HighlightStyle {
-                                font_weight: Some(FontWeight::SEMIBOLD),
-                                ..Default::default()
-                            },
-                        )]),
+                        StyledText::new(text).with_highlights(bold.into_iter().map(|range| {
+                            (
+                                range,
+                                HighlightStyle {
+                                    font_weight: Some(FontWeight::SEMIBOLD),
+                                    ..Default::default()
+                                },
+                            )
+                        })),
                     ))
                     .children(answer.answered_at.as_ref().map(|at| {
                         div()
                             .mt_1()
                             .tw_xs()
                             .text_color(theme.muted_foreground)
-                            .child(format!("answered {}", ago(at, now_ms())))
+                            .child(t_text("answered {1}", &[&ago(at, now_ms())], None))
                     }))
                     .into_any_element()
             }
             Kind::Sleep if under => {
                 let wakes = beat.detail.as_deref().and_then(model::ms);
                 let sub = match wakes {
-                    Some(at) if at > ctx.now => format!(
-                        "wakes in {}",
-                        model::format_duration(whole_seconds(at - ctx.now))
+                    Some(at) if at > ctx.now => t_with(
+                        "wakes in {duration}",
+                        &[("duration", &model::format_duration(whole_seconds(at - ctx.now)))],
                     ),
-                    _ => "about to wake".into(),
+                    _ => t("about to wake"),
                 };
                 v_flex()
                     .child(card_head(
@@ -2226,7 +2250,7 @@ impl WorkflowsView {
                     ))
                     .into_any_element()
             }
-            Kind::Sleep => note(&beat.name, format!("slept · {length}"), None, cx),
+            Kind::Sleep => note(&beat.name, format!("{} · {length}", t("slept")), None, cx),
             Kind::Wait if under => v_flex()
                 .child(card_head(
                     Some(
@@ -2236,12 +2260,12 @@ impl WorkflowsView {
                             .into_any_element(),
                     ),
                     beat.name.clone(),
-                    text_sub(format!("{length} so far")),
+                    text_sub(t_with("{duration} so far", &[("duration", &length)])),
                     None,
                     cx,
                 ))
                 .into_any_element(),
-            Kind::Wait => note(&beat.name, format!("waited · {length}"), None, cx),
+            Kind::Wait => note(&beat.name, format!("{} · {length}", t("waited")), None, cx),
             Kind::Queue if under => v_flex()
                 .child(card_head(
                     Some(
@@ -2256,7 +2280,7 @@ impl WorkflowsView {
                     cx,
                 ))
                 .into_any_element(),
-            Kind::Queue => note(&beat.name, format!("queued · {length}"), None, cx),
+            Kind::Queue => note(&beat.name, format!("{} · {length}", t("queued")), None, cx),
             Kind::Run => {
                 let child = ctx.node.children.iter().find(|c| {
                     beat.child_run
@@ -2290,7 +2314,7 @@ impl WorkflowsView {
                 let open = parts::button(
                     "workflows-open-child",
                     None,
-                    "Open run",
+                    t_jsx("Open run"),
                     Look::Outline,
                     Size::Compact,
                     true,
@@ -2330,14 +2354,14 @@ impl WorkflowsView {
                             .into_any_element(),
                     ),
                     beat.name.clone(),
-                    text_sub(format!("running for {length}{tries}")),
+                    text_sub(format!("{}{tries}", t_with("running for {duration}", &[("duration", &length)]))),
                     None,
                     cx,
                 ))
                 .into_any_element(),
             Kind::Step | Kind::Other => {
                 let sub = if beat.status == StepStatus::Failed {
-                    format!("failed · {length}{tries}")
+                    format!("{} · {length}{tries}", t("failed"))
                 } else {
                     format!("{length}{tries}")
                 };
@@ -2381,15 +2405,15 @@ impl WorkflowsView {
         let live_word =
             under.then(
                 || match shell.as_ref().and_then(|s| s.pending_request_kind()) {
-                    Some("user_input") => "Asks you",
-                    Some(kind) if kind != "auth_refresh" => "waits for your approval",
+                    Some("user_input") => t_ctx("Asks you", "a workflow step waits on a person's answer"),
+                    Some(kind) if kind != "auth_refresh" => t("waits for your approval"),
                     _ if shell
                         .as_ref()
                         .is_some_and(|s| matches!(s.status.as_str(), "preparing" | "starting")) =>
                     {
-                        "starting"
+                        t("starting")
                     }
-                    _ => "working",
+                    _ => t("working"),
                 },
             );
         let model_name = shell
@@ -2401,10 +2425,10 @@ impl WorkflowsView {
         let env_name = thread_env_id.clone().map(|id| label.clone().unwrap_or(id));
         let sub: Vec<String> = [
             model_name,
-            live_word.map(str::to_owned),
+            live_word,
             Some(length),
             (beat.attempts > 1).then(|| model::nth_try(beat.attempts)),
-            elsewhere.then(|| format!("on {}", env_name.clone().unwrap_or_default())),
+            elsewhere.then(|| t_with("on {environment}", &[("environment", &env_name.clone().unwrap_or_default())])),
         ]
         .into_iter()
         .flatten()
@@ -2426,9 +2450,10 @@ impl WorkflowsView {
                 None => div()
                     .tw_xs()
                     .text_color(theme.muted_foreground)
-                    .child(format!(
-                        "Thread on {}",
-                        thread.environment_id.clone().unwrap_or_default()
+                    .child(t_text(
+                        "Thread on {1}",
+                        &[&thread.environment_id.clone().unwrap_or_default()],
+                        None,
                     ))
                     .into_any_element(),
                 Some(_) => {
@@ -2436,7 +2461,7 @@ impl WorkflowsView {
                     parts::button(
                         SharedString::from(format!("workflows-transcript-{}", beat.name)),
                         None,
-                        if under { "Watch live" } else { "Transcript" },
+                        if under { t("Watch live") } else { t_ctx("Transcript", "button that opens an agent's thread") },
                         if open {
                             Look::Secondary
                         } else {
@@ -2521,7 +2546,7 @@ impl WorkflowsView {
                                 .underline()
                                 .cursor_pointer()
                                 .hover(move |s| s.text_color(foreground))
-                                .child(if all { "Show less" } else { "Show more" })
+                                .child(if all { t("Show less") } else { t("Show more") })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if !this.feed.all.remove(&name) {
                                         this.feed.all.insert(name.clone());

@@ -9,7 +9,9 @@
 use super::code::Place;
 use super::review::Mode;
 use super::{PullRequestDetailView, Tab, parts};
+use crate::i18n::{t, t_text, t_with};
 use crate::model::change_request::{Detail, Reference};
+use crate::i18n::t_jsx;
 use crate::model::pr_review::{self as logic, CodeRow, Guide, GuideExcerpt, GuideResult, GuideStop};
 use crate::state::{Page, Route, Stores, Toast};
 use crate::ui::dialog::Variant;
@@ -103,13 +105,13 @@ pub fn on_read(reference: &Reference, result: &GuideResult, cx: &mut App) {
     }
     let body = watch.title.unwrap_or_else(|| format!("{} #{}", reference.repository, reference.number));
     let (title, description) = match &failure {
-        None => ("Review guide ready", body),
-        Some(failure) => ("Review guide failed", format!("{body}: {failure}")),
+        None => (t("Review guide ready"), body),
+        Some(failure) => (t("Review guide failed"), format!("{body}: {failure}")),
     };
     let reference = reference.clone();
     let mut toast = if failure.is_none() { Toast::success(title) } else { Toast::error(title) }.description(description);
     toast.hide_copy = true;
-    let toast = toast.action("Open guide", move |id, _, cx| {
+    let toast = toast.action(t("Open guide"), move |id, _, cx| {
         let stores = Stores::get(cx);
         stores.close_toast(id, cx);
         runs(cx).open.insert(reference.key());
@@ -196,13 +198,14 @@ impl PullRequestDetailView {
         let pending = slot.is_some_and(|s| s.guide_pending);
         let running = self.guide_running(cx);
         let failure = result.as_ref().and_then(|r| r.failure().map(str::to_owned));
-        let write_button = |label: &'static str, small: bool, cx: &mut Context<Self>| {
+        let write_button = |label: String, small: bool, cx: &mut Context<Self>| {
+            let label = if running { t("Reading the change...") } else { label };
             let button = if small {
-                parts::xs_button("pr-guide-write", Some(Lucide::ScrollText), if running { "Reading the change..." } else { label }, Variant::Outline, !running, cx)
+                parts::xs_button("pr-guide-write", Some(Lucide::ScrollText), label, Variant::Outline, !running, cx)
             } else {
                 parts::sm_button("pr-guide-write", "", Variant::Outline, !running, cx)
                     .child(lucide(if running { Lucide::LoaderCircle } else { Lucide::ScrollText }).size(px(14.)).text_color(theme.muted_foreground))
-                    .child(if running { "Reading the change..." } else { label })
+                    .child(label)
             };
             button.when(!running, |b| b.on_click(cx.listener(|this, _, _, cx| this.write_guide(cx))))
         };
@@ -219,16 +222,16 @@ impl PullRequestDetailView {
             }
             let (title, text) = if running {
                 (
-                    "Writing a review guide",
-                    error.clone().unwrap_or_else(|| "An agent is reading the change. A large one takes a few minutes. You can leave; you will be told when it is ready.".into()),
+                    t("Writing a review guide"),
+                    error.clone().unwrap_or_else(|| t("An agent is reading the change. A large one takes a few minutes. You can leave; you will be told when it is ready.")),
                 )
             } else if failure.is_none() {
                 (
-                    "No review guide yet",
-                    error.clone().unwrap_or_else(|| "A guide is a tour of the change: stops through the code in reading order, with the calls only a maintainer can make.".into()),
+                    t("No review guide yet"),
+                    error.clone().unwrap_or_else(|| t("A guide is a tour of the change: stops through the code in reading order, with the calls only a maintainer can make.")),
                 )
             } else {
-                ("Could not write a review guide", "Check the review guide model in Settings → Source control & issues.".into())
+                (t("Could not write a review guide"), t("Check the review guide model in Settings → Source control & issues."))
             };
             return v_flex()
                 .id("pr-guide-empty")
@@ -241,7 +244,7 @@ impl PullRequestDetailView {
                 .py_10()
                 .child(div().tw_sm().font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(title))
                 .child(div().max_w(px(448.)).text_center().tw_xs().text_color(theme.muted_foreground).child(text))
-                .child(write_button(if failure.is_none() { "Write guide" } else { "Try again" }, false, cx))
+                .child(write_button(if failure.is_none() { t("Write guide") } else { t("Try again") }, false, cx))
                 .when_some(failure.filter(|_| !running), |d, failure| d.child(self.render_failure_details(&failure, cx)))
                 .into_any_element();
         };
@@ -266,13 +269,13 @@ impl PullRequestDetailView {
                         .gap_2()
                         .child(lucide(if running { Lucide::LoaderCircle } else { Lucide::TriangleAlert }).size(px(16.)).flex_none().text_color(icon_color))
                         .child(div().flex_1().min_w_0().text_color(theme.foreground).child(if running {
-                            "Rewriting this guide. You will be told when the new one is ready."
+                            t("Rewriting this guide. You will be told when the new one is ready.")
                         } else if failure.is_none() {
-                            "Written before the latest push."
+                            t("Written before the latest push.")
                         } else {
-                            "Could not rewrite this guide. Check the review guide model in Settings → Source control."
+                            t("Could not rewrite this guide. Check the review guide model in Settings → Source control.")
                         }))
-                        .when(!running, |d| d.child(write_button("Rewrite", true, cx))),
+                        .when(!running, |d| d.child(write_button(t("Rewrite"), true, cx))),
                 )
                 .when_some(failure.clone().filter(|_| !running), |d, failure| d.child(self.render_failure_details(&failure, cx)))
         });
@@ -296,7 +299,7 @@ impl PullRequestDetailView {
                     .cursor_pointer()
                     .hover(move |s| s.text_color(foreground))
                     .child(lucide(if open { Lucide::ChevronDown } else { Lucide::ChevronRight }).size(px(12.)))
-                    .child("Technical details")
+                    .child(t_jsx("Technical details"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.guide_details_open = !this.guide_details_open;
                         cx.notify();
@@ -339,7 +342,7 @@ impl PullRequestDetailView {
                 None => div()
                     .tw_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child("This change has no files to tour.")
+                    .child(t_jsx("This change has no files to tour."))
                     .into_any_element(),
                 Some(stop) => self.render_stop(detail, guide, &stop, position, count, &progress, wide, width >= NOTES_WIDTH, window, cx),
             });
@@ -407,7 +410,10 @@ impl PullRequestDetailView {
         v_flex()
             .gap_4()
             .when(show_count, |d| {
-                d.child(div().tw_xs().text_color(theme.muted_foreground).child(format!("{} of {} read", seen.len(), guide.stops.len())))
+                d.child(div().tw_xs().text_color(theme.muted_foreground).child(t_with(
+                    "{total, plural, one {{reviewed} of {total} read} other {{reviewed} of {total} read}}",
+                    &[("reviewed", &crate::i18n::number(seen.len())), ("total", &crate::i18n::number(guide.stops.len()))],
+                )))
             })
             .child(v_flex().gap(px(2.)).children(guide.stops.iter().enumerate().map(|(index, stop)| {
                 let active = index == position;
@@ -463,7 +469,7 @@ impl PullRequestDetailView {
                                                 .line_height(px(16.))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(extra.warning_foreground)
-                                                .child("Look closely"),
+                                                .child(t_jsx("Look closely")),
                                         )
                                     })
                                     .child(logic::stop_subline(stop)),
@@ -492,7 +498,7 @@ impl PullRequestDetailView {
         let lettered: Vec<(String, logic::GuideNote)> =
             stop.notes.iter().enumerate().map(|(i, note)| (logic::note_marker(i), note.clone())).collect();
         let rail_open = self.guide_rail_open;
-        let stop_label = format!("Stop {} of {count}", index + 1);
+        let stop_label = t_text("Stop {1} of {2}", &[&(index + 1).to_string(), &count.to_string()], None);
         let header = h_flex()
             .justify_between()
             .gap_2()
@@ -512,13 +518,13 @@ impl PullRequestDetailView {
                     .gap_1()
                     .child(
                         parts::icon_xs("pr-guide-prev", Lucide::ChevronUp, Variant::Outline, cx)
-                            .tooltip(tip("Previous stop"))
+                            .tooltip(tip(t("Previous stop")))
                             .when(index == 0, |b| b.opacity(0.64).cursor_not_allowed())
                             .when(index > 0, |b| b.on_click(cx.listener(|this, _, _, cx| this.step_stop(-1, cx)))),
                     )
                     .child(
                         parts::icon_xs("pr-guide-next", Lucide::ChevronDown, Variant::Outline, cx)
-                            .tooltip(tip("Next stop"))
+                            .tooltip(tip(t("Next stop")))
                             .when(index + 1 >= count, |b| b.opacity(0.64).cursor_not_allowed())
                             .when(index + 1 < count, |b| b.on_click(cx.listener(|this, _, _, cx| this.step_stop(1, cx)))),
                     )
@@ -590,7 +596,7 @@ impl PullRequestDetailView {
             let accent = theme.accent;
             let mut section = v_flex().gap(px(6.));
             if !stop.questions.is_empty() {
-                section = section.child(div().tw_xs().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child("Questions to consider"));
+                section = section.child(div().tw_xs().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child(t_jsx("Questions to consider")));
             }
             let mut questions = v_flex().items_start().gap(px(6.));
             for (q, question) in stop.questions.iter().enumerate() {
@@ -619,7 +625,7 @@ impl PullRequestDetailView {
             questions = questions.child(
                 parts::sm_button("pr-guide-ask", "", Variant::GhostMuted, true, cx)
                     .child(svg().path("icons/message-circle-question.svg").size(px(14.)).text_color(theme.muted_foreground))
-                    .child("Ask about this stop")
+                    .child(t_jsx("Ask about this stop"))
                     .on_click(cx.listener(move |this, _, window, cx| this.ask_about_stop(&stop_for_ask, index, "", window, cx))),
             );
             article = article.child(section.child(questions));
@@ -641,14 +647,14 @@ impl PullRequestDetailView {
                             .h_auto()
                             .min_h(px(32.))
                             .py_1()
-                            .child(div().min_w_0().child(format!("Next: {title}")))
+                            .child(div().min_w_0().child(t_text("Next: {1}", &[&title], None)))
                             .child(lucide(Lucide::ArrowRight).size(px(16.)).text_color(theme.primary_foreground))
                             .on_click(cx.listener(|this, _, _, cx| this.step_stop(1, cx))),
                     ),
                     None if can_review => {
                         let guide = guide.clone();
                         d.child(
-                            crate::ui::dialog::button("pr-guide-finish", Some(Lucide::MessageSquare), "Finish review", Variant::Primary, cx)
+                            crate::ui::dialog::button("pr-guide-finish", Some(Lucide::MessageSquare), t_jsx("Finish review"), Variant::Primary, cx)
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     let key = progress_key(&this.reference, &guide);
                                     runs(cx).progress.entry(key).or_default().seen.insert(index);
@@ -787,13 +793,19 @@ impl PullRequestDetailView {
                         .child(div().min_w_0().truncate().font_family(theme.mono_font_family.clone()).text_color(theme.foreground).child(excerpt.path.clone()))
                         .child(div().flex_1())
                         .child(div().flex_none().text_color(theme.muted_foreground).child(if excerpt.side == "old" {
-                            format!("removed code, showing {count} of {total} diff lines")
+                            t_with(
+                                "{total, plural, one {removed code, showing {shown} of {total} diff line} other {removed code, showing {shown} of {total} diff lines}}",
+                                &[("shown", &crate::i18n::number(count)), ("total", &crate::i18n::number(total))],
+                            )
                         } else {
-                            format!("showing {count} of {total} diff lines")
+                            t_with(
+                                "{total, plural, one {showing {shown} of {total} diff line} other {showing {shown} of {total} diff lines}}",
+                                &[("shown", &crate::i18n::number(count)), ("total", &crate::i18n::number(total))],
+                            )
                         }))
                         .child(
                             parts::icon_xs(SharedString::from(format!("pr-excerpt-open-{stop_index}-{excerpt_index}")), Lucide::ArrowUpRight, Variant::GhostMuted, cx)
-                                .tooltip(tip(format!("Open {} in Code", excerpt.path)))
+                                .tooltip(tip(t_with("Open {path} in Code", &[("path", &excerpt.path)])))
                                 .on_click(cx.listener(move |this, _, _, cx| this.open_file_in_code(&path, cx))),
                         ),
                 )
@@ -808,7 +820,7 @@ impl PullRequestDetailView {
                 .py_2()
                 .tw_xs()
                 .text_color(theme.muted_foreground)
-                .child(format!("Loading {}...", excerpt.path))
+                .child(t_text("Loading {1}...", &[&excerpt.path], None))
                 .into_any_element()
         } else {
             h_flex()
@@ -821,15 +833,33 @@ impl PullRequestDetailView {
                 .py_2()
                 .tw_xs()
                 .text_color(theme.muted_foreground)
-                .child(
-                    h_flex()
+                .child({
+                    // The path in the code font, wherever the language puts it in the sentence.
+                    let (text, ranges) = crate::ui::pages::rich_ranges(
+                        "<span>{2}</span> lines {3}-{4} are not in the loaded diff.",
+                        &["", &excerpt.path, &excerpt.start.to_string(), &excerpt.end.to_string()],
+                    );
+                    let path = ranges.into_iter().next().unwrap_or(0..0);
+                    let run = |len: usize, family: SharedString, color: Hsla| TextRun {
+                        len,
+                        font: font(family),
+                        color,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let runs = [
+                        run(path.start, theme.font_family.clone(), theme.muted_foreground),
+                        run(path.len(), theme.mono_font_family.clone(), theme.foreground),
+                        run(text.len() - path.end, theme.font_family.clone(), theme.muted_foreground),
+                    ];
+                    div()
                         .min_w_0()
-                        .gap_1()
-                        .child(div().font_family(theme.mono_font_family.clone()).text_color(theme.foreground).child(excerpt.path.clone()))
-                        .child(format!("lines {}-{} are not in the loaded diff.", excerpt.start, excerpt.end)),
-                )
+                        .truncate()
+                        .child(StyledText::new(text).with_runs(runs.into_iter().filter(|r| r.len > 0).collect()))
+                })
                 .child(
-                    parts::xs_button(SharedString::from(format!("pr-excerpt-code-{stop_index}-{excerpt_index}")), None, "Open in Code", Variant::Outline, true, cx)
+                    parts::xs_button(SharedString::from(format!("pr-excerpt-code-{stop_index}-{excerpt_index}")), None, t_jsx("Open in Code"), Variant::Outline, true, cx)
                         .on_click(cx.listener(move |this, _, _, cx| this.open_file_in_code(&path, cx))),
                 )
                 .into_any_element()
@@ -891,7 +921,7 @@ impl PullRequestDetailView {
                         .py_2()
                         .tw_xs()
                         .text_color(theme.muted_foreground)
-                        .child(if loading { "Loading the diff..." } else { "This file is not in the loaded diff." })
+                        .child(if loading { t("Loading the diff...") } else { t("This file is not in the loaded diff.") })
                         .into_any_element(),
                 });
             }
@@ -904,7 +934,7 @@ impl PullRequestDetailView {
                     .tw_xs()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.muted_foreground)
-                    .child(if after_excerpts { "Also in this stop" } else { "Files in this stop" }),
+                    .child(if after_excerpts { t("Also in this stop") } else { t("Files in this stop") }),
             )
             .child(list)
             .into_any_element()
@@ -983,12 +1013,15 @@ fn render_notes(notes: &[(String, logic::GuideNote)], cx: &App) -> Option<AnyEle
                     .tw_xs()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.foreground)
-                    .child("Notes on this stop")
+                    .child(t_jsx("Notes on this stop"))
                     .child(
                         div()
                             .font_weight(FontWeight::NORMAL)
                             .text_color(theme.muted_foreground)
-                            .child(format!("{} {}", notes.len(), if notes.len() == 1 { "note" } else { "notes" })),
+                            .child(t_with(
+                                "{count, plural, one {{count} note} other {{count} notes}}",
+                                &[("count", &crate::i18n::number(notes.len()))],
+                            )),
                     ),
             )
             .child(v_flex().gap_3().children(notes.iter().map(|(marker, note)| {

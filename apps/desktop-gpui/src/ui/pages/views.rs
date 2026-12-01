@@ -1,7 +1,9 @@
 //! `SavedViewsMenu`: named list scopes kept on this device, shared by the pull request and
 //! issue pages (`pullRequestSavedViews.ts`, `issueSavedViews.ts`).
 
+use crate::i18n::t_jsx;
 use super::{item, menu_panel};
+use crate::i18n::{t, t_ctx, t_with};
 use crate::model::page_prefs::{self, SAVED_VIEW_NAME_MAX_LENGTH, SavedView, saved_view_name_error};
 use crate::ui::dialog::{self, Variant};
 use crate::ui::popup;
@@ -22,17 +24,24 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub fn label(self) -> &'static str {
+    fn list(self) -> &'static str {
         match self {
-            Self::PullRequest => "Saved pull request views",
-            Self::Issue => "Saved issue views",
+            Self::PullRequest => "pullRequest",
+            Self::Issue => "issue",
         }
     }
 
-    fn placeholder(self) -> &'static str {
+    pub fn label(self) -> String {
+        t_with(
+            "{list, select, pullRequest {Saved pull request views} other {Saved issue views}}",
+            &[("list", self.list())],
+        )
+    }
+
+    fn placeholder(self) -> String {
         match self {
-            Self::PullRequest => "PRs Requesting My Review",
-            Self::Issue => "Issues Assigned to Me",
+            Self::PullRequest => t("PRs Requesting My Review"),
+            Self::Issue => t("Issues Assigned to Me"),
         }
     }
 }
@@ -160,7 +169,7 @@ pub fn trigger(id: &'static str, name: Option<&str>, modified: bool, cx: &App) -
             div()
                 .max_w(px(160.))
                 .truncate()
-                .child(name.unwrap_or("Views").to_owned()),
+                .child(name.map_or_else(|| t_ctx("Views", "saved filter views menu"), str::to_owned)),
         )
         .when(modified, |d| d.child("*"))
         .child(
@@ -170,6 +179,15 @@ pub fn trigger(id: &'static str, name: Option<&str>, modified: bool, cx: &App) -
                 .flex_none()
                 .text_color(theme.muted_foreground),
         )
+}
+
+/// `savedViewNameError`'s copy for the errors `saved_view_name_error` names.
+fn name_error_text(error: &str) -> String {
+    if error == "Use 80 characters or fewer." {
+        let max = crate::i18n::number(SAVED_VIEW_NAME_MAX_LENGTH);
+        return t_with("Use {max} characters or fewer.", &[("max", &max)]);
+    }
+    t(error)
 }
 
 /// Applies the saved view at an index.
@@ -214,7 +232,7 @@ pub fn menu<P>(
     panel = panel.child(
         row("view-save", cx)
             .child(icon(Lucide::Plus))
-            .child("Save current view…")
+            .child(t_jsx("Save current view…"))
             .on_click(move |_, window, cx| (save.save)(window, cx)),
     );
     if selected.is_some() {
@@ -222,7 +240,7 @@ pub fn menu<P>(
             let update = actions.clone();
             panel = panel.child(
                 row("view-update", cx)
-                    .child("Update saved view")
+                    .child(t_jsx("Update saved view"))
                     .on_click(move |_, window, cx| (update.update)(window, cx)),
             );
         }
@@ -232,13 +250,13 @@ pub fn menu<P>(
         panel = panel
             .child(
                 row("view-rename", cx)
-                    .child("Rename view…")
+                    .child(t_jsx("Rename view…"))
                     .on_click(move |_, window, cx| (rename.rename)(window, cx)),
             )
             .child(
                 row("view-delete", cx)
                     .text_color(destructive)
-                    .child("Delete view")
+                    .child(t_jsx("Delete view"))
                     .on_click(move |_, window, cx| (delete.delete)(window, cx)),
             );
     }
@@ -256,11 +274,11 @@ pub fn dialog(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let title = match (kind, editor.id.is_some()) {
-        (Kind::PullRequest, true) => "Rename PR view",
-        (Kind::PullRequest, false) => "Save PR view",
-        (Kind::Issue, true) => "Rename issue view",
-        (Kind::Issue, false) => "Save issue view",
+    let list = [("list", kind.list())];
+    let title = if editor.id.is_some() {
+        t_with("{list, select, pullRequest {Rename PR view} other {Rename issue view}}", &list)
+    } else {
+        t_with("{list, select, pullRequest {Save PR view} other {Save issue view}}", &list)
     };
     let has_text = !editor.input.read(cx).value().is_empty();
     let cancel = on_cancel.clone();
@@ -289,7 +307,7 @@ pub fn dialog(
             dialog::popup("saved-view-popup", 512., cx)
                 .child(dialog::header(
                     title,
-                    Some("Save your search, filters, and sort order on this device.".into()),
+                    Some(t_jsx("Save your search, filters, and sort order on this device.").into()),
                     cx,
                 ))
                 .child(
@@ -302,7 +320,7 @@ pub fn dialog(
                                 .tw_sm()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.foreground)
-                                .child("View name"),
+                                .child(t_jsx("View name")),
                         )
                         .child(
                             crate::ui::widgets::input_focus_ring(
@@ -323,18 +341,18 @@ pub fn dialog(
                                 div()
                                     .tw_sm()
                                     .text_color(crate::theme::extra(cx).error_foreground)
-                                    .child(error),
+                                    .child(name_error_text(error)),
                             )
                         }),
                 )
                 .child(
                     dialog::footer(cx)
                         .child(
-                            dialog::button("saved-view-cancel", None, "Cancel", Variant::Outline, cx)
+                            dialog::button("saved-view-cancel", None, t_jsx("Cancel"), Variant::Outline, cx)
                                 .on_click(move |_, window, cx| on_cancel(window, cx)),
                         )
                         .child(
-                            dialog::button("saved-view-save", None, "Save", Variant::Primary, cx)
+                            dialog::button("saved-view-save", None, t_jsx("Save"), Variant::Primary, cx)
                                 .when(error.is_some(), |d| d.opacity(0.64).cursor_default())
                                 .on_click(move |_, window, cx| save(window, cx)),
                         ),

@@ -10,6 +10,8 @@ mod parts;
 mod runs;
 
 use crate::environment::EnvId;
+use crate::i18n::{t, t_with};
+use crate::i18n::{t_jsx, t_jsx_ctx};
 use crate::model::workflows::{
     self as model, ChangeResult, DefinitionFiles, Detail, PaneState, PaneTab, RefreshKey, Search,
     Snapshot,
@@ -513,7 +515,7 @@ impl WorkflowsView {
         env: &EnvId,
         tag: &'static str,
         input: Value,
-        failure: &'static str,
+        failure: String,
         done: impl FnOnce(&mut Self, bool, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
@@ -767,7 +769,7 @@ impl WorkflowsView {
             })
         };
         breadcrumb = breadcrumb.child(
-            crumb("workflows-crumb", "Workflows", !editing, false, cx)
+            crumb("workflows-crumb", &t_jsx("Workflows"), !editing, false, cx)
                 .when(editing, |d| d.on_click(back_to_runs)),
         );
         if editing {
@@ -775,7 +777,7 @@ impl WorkflowsView {
             breadcrumb = breadcrumb.child(separator()).child(
                 crumb(
                     "workflows-crumb-definitions",
-                    "Definitions",
+                    &t_jsx_ctx("Definitions", "workflow definition files"),
                     self.search.file.is_none(),
                     false,
                     cx,
@@ -877,7 +879,7 @@ impl WorkflowsView {
             parts::button(
                 "workflows-definitions",
                 Some(parts::file_code_icon()),
-                "Definitions",
+                t_jsx_ctx("Definitions", "workflow definition files"),
                 Look::Outline,
                 Size::Sm,
                 true,
@@ -922,9 +924,9 @@ impl WorkflowsView {
         }
         if let Some(away) = &page.away {
             return parts::empty(
-                format!("{away} is not connected"),
+                t_with("{name} is not connected", &[("name", away)]),
                 vec![(
-                    "Its workflows show again when it reconnects. Pick another environment to see its runs.".into(),
+                    t("Its workflows show again when it reconnects. Pick another environment to see its runs."),
                     None,
                 )],
                 window,
@@ -937,21 +939,21 @@ impl WorkflowsView {
                 let _ = view.update(cx, |this, cx| this.open_labs(cx));
             });
             return parts::empty(
-                "Workflows are off",
-                vec![
-                    ("Turn them on for this server in ".into(), None),
-                    ("Settings → Labs".into(), Some(labs)),
-                    (".".into(), None),
-                ],
+                t("Workflows are off"),
+                parts::rich_links(
+                    "Turn them on for this server in <Link>Settings → Labs</Link>.",
+                    &[],
+                    vec![labs],
+                ),
                 window,
                 cx,
             );
         }
         let Some(env) = page.environment.clone() else {
             return parts::empty(
-                "No environment connected",
+                t("No environment connected"),
                 vec![(
-                    "Connect an environment to see its workflow runs.".into(),
+                    t("Connect an environment to see its workflow runs."),
                     None,
                 )],
                 window,

@@ -7,7 +7,9 @@ use super::editing::{TitleEditor, TitleEvent};
 use super::{PullRequestDetailView, parts};
 use crate::model::change_request::{self as model, Detail};
 use crate::model::pr_review as logic;
+use crate::i18n::{t, t_text, t_with};
 use crate::state::Toast;
+use crate::i18n::t_jsx;
 use crate::ui::dialog::{self, Variant};
 use crate::ui::pages::menu_panel;
 use crate::ui::popup;
@@ -123,8 +125,8 @@ impl PullRequestDetailView {
                         Err(error) => {
                             this.title_failed = Some(title);
                             this.stores.show_toast(
-                                Toast::error("The title could not be saved")
-                                    .description(super::store::readable_failure(&error, "The host refused the new title.")),
+                                Toast::error(t("The title could not be saved"))
+                                    .description(super::store::readable_failure(&error, &t("The host refused the new title."))),
                                 cx,
                             );
                         }
@@ -174,7 +176,7 @@ impl PullRequestDetailView {
             )
             .when(editable, |row| {
                 row.child(
-                    super::editing::edit_button("pr-title-edit", "pr-title-row", "Edit title", cx)
+                    super::editing::edit_button("pr-title-edit", "pr-title-row", t("Edit title"), cx)
                         .on_click(cx.listener(move |this, _, window, cx| this.open_title_editor(&detail, window, cx))),
                 )
             })
@@ -220,7 +222,7 @@ impl PullRequestDetailView {
                 .max_w(px(160.))
                 .min_w_0()
                 .tooltip(tip(if stacked {
-                    format!("Stacked on {}", detail.base_branch)
+                    t_with("Stacked on {baseBranch}", &[("baseBranch", &detail.base_branch)])
                 } else {
                     detail.base_branch.clone()
                 }))
@@ -264,10 +266,10 @@ impl PullRequestDetailView {
             .gap_0()
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| this.hover_freshness(*hovered, cx)))
             .child(div().tw_xs().text_color(theme.foreground).child(logic::freshness_summary(&detail.base_branch, behind)))
-            .child(div().mt(px(2.)).tw_xs().text_color(theme.muted_foreground).child("Changes can be cleanly merged."))
+            .child(div().mt(px(2.)).tw_xs().text_color(theme.muted_foreground).child(t_jsx("Changes can be cleanly merged.")))
             .when(!methods.is_empty(), |d| {
                 d.child(h_flex().mt_2().flex_wrap().gap(px(6.)).children(methods.into_iter().map(|method| {
-                    let label = if method == "rebase" { "Update with rebase" } else { "Update branch" };
+                    let label = if method == "rebase" { t("Update with rebase") } else { t("Update branch") };
                     parts::xs_button(SharedString::from(format!("pr-update-{method}")), Some(Lucide::GitMerge), label, Variant::Outline, !busy, cx)
                         .when(!busy, |b| {
                             b.on_click(cx.listener(move |this, _, _, cx| {
@@ -382,10 +384,13 @@ impl PullRequestDetailView {
                                 .flex_1()
                                 .min_w_0()
                                 .text_color(theme.foreground)
-                                .child(format!("New commits were pushed. A merge or review still applies to {short}.")),
+                                .child(t_with(
+                                    "New commits were pushed. A merge or review still applies to {sha}.",
+                                    &[("sha", &short)],
+                                )),
                         )
                         .child(
-                            parts::xs_button("pr-load-commits", None, "Load new commits", Variant::Outline, !refreshing, cx)
+                            parts::xs_button("pr-load-commits", None, t("Load new commits"), Variant::Outline, !refreshing, cx)
                                 .when(!refreshing, |b| {
                                     b.on_click(cx.listener(move |this, _, _, cx| {
                                         // The pin moves once the host read that reloads the diff is asked for.
@@ -413,7 +418,7 @@ impl PullRequestDetailView {
             parts::xs_button(
                 "pr-checkout-trigger",
                 Some(Lucide::GitBranch),
-                if checking { "Checking out..." } else { "Check out" },
+                if checking { t("Checking out...") } else { t("Check out") },
                 Variant::Outline,
                 !busy,
                 cx,
@@ -421,7 +426,7 @@ impl PullRequestDetailView {
             .relative()
             .when(open, |b| b.bg(theme.accent))
             .child(lucide(Lucide::ChevronDown).size(px(14.)).text_color(theme.muted_foreground))
-            .tooltip(tip(format!("Check out this {}", term.singular)))
+            .tooltip(tip(t_text("Check out this <Branch>pull request</Branch>", &[], Some(term.kind()))))
             .child(self.menus.anchors.recorder("pr-checkout"))
             .when(!busy, |b| {
                 b.on_click(cx.listener(|this, _, _, cx| {
@@ -435,7 +440,7 @@ impl PullRequestDetailView {
 
     pub(super) fn render_checkout_menu(&self, detail: &Detail, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
-        let row = |id: &'static str, icon: Lucide, title: &'static str, hint: &'static str, cx: &App| {
+        let row = |id: &'static str, icon: Lucide, title: String, hint: String, cx: &App| {
             crate::ui::pages::item(id, false, true, cx)
                 .items_start()
                 .child(lucide(icon).size(px(14.)).mt_1().flex_none())
@@ -448,11 +453,23 @@ impl PullRequestDetailView {
         };
         menu_panel(224., cx)
             .child(
-                row("pr-checkout-worktree", Lucide::GitBranch, "In a separate worktree", "Its own folder and thread. Nothing you have open moves.", cx)
+                row(
+                    "pr-checkout-worktree",
+                    Lucide::GitBranch,
+                    t_jsx("In a separate worktree"),
+                    t_jsx("Its own folder and thread. Nothing you have open moves."),
+                    cx,
+                )
                     .on_click(cx.listener(|this, _, window, cx| this.checkout("worktree", window, cx))),
             )
             .child(
-                row("pr-checkout-local", Lucide::FolderGit2, "In this repository", "Switches the branch you are working in.", cx)
+                row(
+                    "pr-checkout-local",
+                    Lucide::FolderGit2,
+                    t_jsx("In this repository"),
+                    t_jsx("Switches the branch you are working in."),
+                    cx,
+                )
                     .on_click(cx.listener(|this, _, window, cx| this.checkout("local", window, cx))),
             )
             .children(self.render_acting_picker(detail, cx))
@@ -508,7 +525,7 @@ impl PullRequestDetailView {
         let Some(stack) = self.stack(cx) else {
             let error = self.slot(cx).is_some_and(|s| s.stack_error.is_some() && s.stack.is_none());
             if error && detail.capabilities.stacks == Some(true) && detail.capabilities.stack_actions == Some(true) {
-                return vec![parts::xs_button("pr-stack-retry", None, "Retry stack lookup", Variant::Ghost, true, cx)
+                return vec![parts::xs_button("pr-stack-retry", None, t_jsx("Retry stack lookup"), Variant::Ghost, true, cx)
                     .on_click(cx.listener(|this, _, _, cx| {
                         let reference = this.reference.clone();
                         this.store.update(cx, |store, cx| store.load_stack(&reference, cx));
@@ -526,7 +543,11 @@ impl PullRequestDetailView {
                 .relative()
                 .when(open, |b| b.bg(theme.accent))
                 .when(error, |b| b.child(lucide(Lucide::TriangleAlert).size(px(12.)).text_color(crate::theme::extra(cx).warning)))
-                .tooltip(tip(format!("View stack #{}, layer {position} of {}", stack.number, stack.layers.len())))
+                .tooltip(tip(t_text(
+                    "View stack #{1}, layer {2} of {3}",
+                    &[&stack.number.to_string(), &position.to_string(), &stack.layers.len().to_string()],
+                    None,
+                )))
                 .child(self.menus.anchors.recorder("pr-stack"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.menus.toggle("pr-stack");
@@ -541,15 +562,16 @@ impl PullRequestDetailView {
             let disabled = self.stack_merge_disabled(&stack, cx);
             let stale = !self.slot(cx).is_some_and(|s| s.stack_fresh);
             let label = if stale {
-                "Checking the stack with the host…".to_owned()
+                t("Checking the stack with the host…")
             } else {
-                let term = model::term(&detail.provider);
-                format!(
-                    "Merge stack through #{} into {} ({} {})",
-                    self.reference.number,
-                    stack.base,
-                    layers.len(),
-                    if layers.len() == 1 { term.singular.to_owned() } else { format!("{}s", term.singular) }
+                t_with(
+                    "{count, plural, one {Merge stack through '#'{number} into {base} ({count} {term, select, mr {merge request} cr {change request} other {pull request}})} other {Merge stack through '#'{number} into {base} ({count} {term, select, mr {merge requests} cr {change requests} other {pull requests}})}}",
+                    &[
+                        ("count", &crate::i18n::number(layers.len())),
+                        ("number", &crate::i18n::number(self.reference.number)),
+                        ("base", &stack.base),
+                        ("term", model::term(&detail.provider).kind()),
+                    ],
                 )
             };
             let action = if lead_auto { StackAction::AutoMerge } else { StackAction::Merge };
@@ -557,7 +579,7 @@ impl PullRequestDetailView {
                 parts::xs_button(
                     "pr-stack-merge",
                     Some(if lead_auto { Lucide::Clock } else { Lucide::GitMerge }),
-                    if lead_auto { "Auto-merge stack" } else { "Merge stack" },
+                    if lead_auto { t_jsx("Auto-merge stack") } else { t_jsx("Merge stack") },
                     Variant::Primary,
                     !disabled || stale,
                     cx,
@@ -600,14 +622,14 @@ impl PullRequestDetailView {
                 .tw_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.muted_foreground)
-                .child(format!("Stack #{}", stack.number))
+                .child(t_text("Stack #{1}", &[&stack.number.to_string()], None))
                 .when(stale || error, |d| {
-                    d.child(div().font_weight(FontWeight::NORMAL).child(if error { "May be stale" } else { "Refreshing…" }))
+                    d.child(div().font_weight(FontWeight::NORMAL).child(if error { t("May be stale") } else { t("Refreshing…") }))
                 }),
         );
         if error {
             panel = panel.child(
-                parts::menu_row("pr-stack-refresh", None, "Retry stack refresh", false, true, cx).on_click(cx.listener(|this, _, _, cx| {
+                parts::menu_row("pr-stack-refresh", None, t_jsx("Retry stack refresh"), false, true, cx).on_click(cx.listener(|this, _, _, cx| {
                     this.menus.close();
                     let reference = this.reference.clone();
                     this.store.update(cx, |store, cx| store.load_stack(&reference, cx));
@@ -649,31 +671,45 @@ impl PullRequestDetailView {
             let icon = |icon: Lucide| lucide(icon).size(px(14.)).into_any_element();
             if can_merge && !armed {
                 panel = panel.child(
-                    parts::menu_row("pr-stack-merge-item", Some(icon(Lucide::GitMerge)), format!("Merge stack ({})", merge_layers.len()), false, !merge_disabled, cx)
+                    parts::menu_row(
+                        "pr-stack-merge-item",
+                        Some(icon(Lucide::GitMerge)),
+                        t_text("Merge stack ({1})", &[&merge_layers.len().to_string()], None),
+                        false,
+                        !merge_disabled,
+                        cx,
+                    )
                         .when(!merge_disabled, |r| r.on_click(cx.listener(|this, _, window, cx| this.confirm_stack(StackAction::Merge, window, cx)))),
                 );
             }
             if can_auto && !armed {
                 panel = panel.child(
-                    parts::menu_row("pr-stack-auto-item", Some(icon(Lucide::Clock)), format!("Auto-merge stack ({})", merge_layers.len()), false, !merge_disabled, cx)
+                    parts::menu_row(
+                        "pr-stack-auto-item",
+                        Some(icon(Lucide::Clock)),
+                        t_text("Auto-merge stack ({1})", &[&merge_layers.len().to_string()], None),
+                        false,
+                        !merge_disabled,
+                        cx,
+                    )
                         .when(!merge_disabled, |r| r.on_click(cx.listener(|this, _, window, cx| this.confirm_stack(StackAction::AutoMerge, window, cx)))),
                 );
             }
             if armed && can_cancel {
                 panel = panel.child(
-                    parts::menu_row("pr-stack-cancel-auto", Some(icon(Lucide::X)), "Cancel stack auto-merge", false, !self.stack_pending, cx)
+                    parts::menu_row("pr-stack-cancel-auto", Some(icon(Lucide::X)), t_jsx("Cancel stack auto-merge"), false, !self.stack_pending, cx)
                         .when(!self.stack_pending, |r| r.on_click(cx.listener(|this, _, _, cx| this.cancel_stack_auto_merge(cx)))),
                 );
             }
             if can_rebase {
                 panel = panel.child(
-                    parts::menu_row("pr-stack-rebase-item", Some(icon(Lucide::RefreshCw)), "Rebase stack", false, !rebase_disabled, cx)
+                    parts::menu_row("pr-stack-rebase-item", Some(icon(Lucide::RefreshCw)), t_jsx("Rebase stack"), false, !rebase_disabled, cx)
                         .when(!rebase_disabled, |r| r.on_click(cx.listener(|this, _, window, cx| this.confirm_stack(StackAction::Rebase, window, cx)))),
                 );
             }
             if merge_layers.iter().any(|l| l.state != "open" || l.is_draft) {
                 panel = panel.child(
-                    div().px_2().py_1().tw_xs().text_color(theme.muted_foreground).child("Every layer being merged must be open and ready for review."),
+                    div().px_2().py_1().tw_xs().text_color(theme.muted_foreground).child(t_jsx("Every layer being merged must be open and ready for review.")),
                 );
             }
         }
@@ -690,25 +726,45 @@ impl PullRequestDetailView {
             StackAction::Rebase => stack.layers.iter().filter(|l| l.state != "merged").cloned().collect(),
             _ => merge_layers.into_iter().cloned().collect(),
         };
-        let count = layers.len();
-        let noun = if count == 1 { term.singular.to_owned() } else { format!("{}s", term.singular) };
+        let count = crate::i18n::number(layers.len());
         let method = self.merge_method(&detail, cx);
         let host = crate::model::pull_requests::provider_name(&detail.provider).to_owned();
+        let number = crate::i18n::number(self.reference.number);
+        let counted = [("count", count.as_str()), ("term", term.kind())];
+        let described = [("number", number.as_str()), ("base", &stack.base), ("method", &method), ("host", &host)];
         let (title, description, confirm) = match action {
             StackAction::Merge => (
-                format!("Merge {count} {noun}?"),
-                format!("Merge #{} and its unmerged layers below into {} using {method}. {host} checks their rules before merging or queueing them and rebases the remaining stack after merging.", self.reference.number, stack.base),
-                "Merge stack",
+                t_with(
+                    "{count, plural, one {Merge {count} {term, select, mr {merge request} cr {change request} other {pull request}}?} other {Merge {count} {term, select, mr {merge requests} cr {change requests} other {pull requests}}?}}",
+                    &counted,
+                ),
+                t_with(
+                    "Merge #{number} and its unmerged layers below into {base} using {method}. {host} checks their rules before merging or queueing them and rebases the remaining stack after merging.",
+                    &described,
+                ),
+                t("Merge stack"),
             ),
             StackAction::AutoMerge => (
-                format!("Auto-merge {count} {noun}?"),
-                format!("Merge #{} and its unmerged layers below into {} using {method} once every one of them meets the requirements on {host}. This may happen immediately.", self.reference.number, stack.base),
-                "Enable auto-merge",
+                t_with(
+                    "{count, plural, one {Auto-merge {count} {term, select, mr {merge request} cr {change request} other {pull request}}?} other {Auto-merge {count} {term, select, mr {merge requests} cr {change requests} other {pull requests}}?}}",
+                    &counted,
+                ),
+                t_with(
+                    "Merge #{number} and its unmerged layers below into {base} using {method} once every one of them meets the requirements on {host}. This may happen immediately.",
+                    &described,
+                ),
+                t("Enable auto-merge"),
             ),
             StackAction::Rebase => (
-                format!("Rebase {count} {noun}?"),
-                format!("Rebase the remote branches from bottom to top onto {}. This rewrites branch history and may restart checks. If a layer fails, earlier updates remain.", stack.base),
-                "Rebase stack",
+                t_with(
+                    "{count, plural, one {Rebase {count} {term, select, mr {merge request} cr {change request} other {pull request}}?} other {Rebase {count} {term, select, mr {merge requests} cr {change requests} other {pull requests}}?}}",
+                    &counted,
+                ),
+                t_with(
+                    "Rebase the remote branches from bottom to top onto {base}. This rewrites branch history and may restart checks. If a layer fails, earlier updates remain.",
+                    &[("base", &stack.base)],
+                ),
+                t("Rebase stack"),
             ),
         };
         let view = cx.entity().downgrade();
@@ -760,9 +816,9 @@ impl PullRequestDetailView {
         self.stack_pending = true;
         let loading = self.stores.show_toast(
             Toast::loading(match action {
-                StackAction::Merge => "Merging stack...",
-                StackAction::AutoMerge => "Enabling stack auto-merge...",
-                StackAction::Rebase => "Rebasing stack...",
+                StackAction::Merge => t("Merging stack..."),
+                StackAction::AutoMerge => t("Enabling stack auto-merge..."),
+                StackAction::Rebase => t("Rebasing stack..."),
             })
             .sticky(),
             cx,
@@ -779,24 +835,26 @@ impl PullRequestDetailView {
                     this.stores.close_toast(loading, cx);
                     let toast = match result {
                         Err(error) => Toast::error(match action {
-                            StackAction::Merge => "Could not merge the stack",
-                            StackAction::AutoMerge => "Could not enable stack auto-merge",
-                            StackAction::Rebase => "Could not rebase the stack",
+                            StackAction::Merge => t("Could not merge the stack"),
+                            StackAction::AutoMerge => t("Could not enable stack auto-merge"),
+                            StackAction::Rebase => t("Could not rebase the stack"),
                         })
                         .description(super::store::readable_failure(
                             &error,
-                            if merging {
-                                "The host refused the merge. Check that you have write access, that the checks it requires have passed, and that the branch is not conflicting."
+                            &if merging {
+                                t("The host refused the merge. Check that you have write access, that the checks it requires have passed, and that the branch is not conflicting.")
                             } else {
-                                "The host refused the rebase. A rebase stops at the first commit that does not apply cleanly."
+                                t("The host refused the rebase. A rebase stops at the first commit that does not apply cleanly.")
                             },
                         )),
                         Ok(_) => match action {
-                            StackAction::Merge => Toast::success("Stack merge request completed")
-                                .description(format!("{host} merged the stack or added it to its merge queue.")),
-                            StackAction::AutoMerge => Toast::success("Stack auto-merge enabled")
-                                .description(format!("{host} merges the stack through #{number} once its requirements are met.")),
-                            StackAction::Rebase => Toast::success("Stack rebased"),
+                            StackAction::Merge => Toast::success(t("Stack merge request completed"))
+                                .description(t_with("{host} merged the stack or added it to its merge queue.", &[("host", &host)])),
+                            StackAction::AutoMerge => Toast::success(t("Stack auto-merge enabled")).description(t_with(
+                                "{host} merges the stack through #{number} once its requirements are met.",
+                                &[("host", &host), ("number", &crate::i18n::number(number))],
+                            )),
+                            StackAction::Rebase => Toast::success(t("Stack rebased")),
                         },
                     };
                     this.stores.show_toast(toast, cx);
@@ -823,9 +881,9 @@ impl PullRequestDetailView {
                     this.stack_pending = false;
                     if let Err(error) = result {
                         this.stores.show_toast(
-                            Toast::error("Could not cancel stack auto-merge").description(super::store::readable_failure(
+                            Toast::error(t("Could not cancel stack auto-merge")).description(super::store::readable_failure(
                                 &error,
-                                "The host refused to cancel auto-merge. Refresh and try again.",
+                                &t("The host refused to cancel auto-merge. Refresh and try again."),
                             )),
                             cx,
                         );
@@ -865,7 +923,7 @@ fn layer_content(layer: &Layer, compact: bool, cx: &App) -> Vec<AnyElement> {
 struct StackConfirm {
     title: SharedString,
     description: SharedString,
-    confirm: &'static str,
+    confirm: String,
     layers: Vec<Layer>,
     on_confirm: dialog::Handler,
     focus: FocusHandle,
@@ -909,9 +967,9 @@ impl Render for StackConfirm {
                     )
                     .child(
                         dialog::footer(cx)
-                            .child(dialog::button("stack-confirm-cancel", None, "Cancel", Variant::Outline, cx).on_click(move |_, window, cx| close(window, cx)))
+                            .child(dialog::button("stack-confirm-cancel", None, t_jsx("Cancel"), Variant::Outline, cx).on_click(move |_, window, cx| close(window, cx)))
                             .child(
-                                dialog::button("stack-confirm-accept", None, self.confirm, Variant::Primary, cx).on_click(move |_, window, cx| {
+                                dialog::button("stack-confirm-accept", None, self.confirm.clone(), Variant::Primary, cx).on_click(move |_, window, cx| {
                                     close(window, cx);
                                     on_confirm(window, cx);
                                 }),

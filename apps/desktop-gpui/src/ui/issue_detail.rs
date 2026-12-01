@@ -6,7 +6,9 @@
 
 use crate::model::issue_detail::{self as model, Candidates, Detail, Reference, TimelineItem};
 use crate::model::issues::IssueState;
+use crate::i18n::{t, t_text, t_with};
 use crate::state::{Stores, Toast};
+use crate::i18n::{t_jsx, t_jsx_ctx};
 use crate::ui::dialog::Variant;
 use crate::ui::pages::{Menus, Tone, menu_layer, menu_panel, tone};
 use crate::ui::pull_request::editing::{self, EditorEvent, MarkdownEditor, ReactionState};
@@ -169,7 +171,7 @@ impl Issues {
                 this.slot_mut(&reference).changing_state = false;
                 if let Err(error) = result {
                     Stores::get(cx).show_toast(
-                        Toast::error("The state could not be changed").description(readable_failure(&error, "The tracker refused it.")),
+                        Toast::error(t("The state could not be changed")).description(readable_failure(&error, &t("The tracker refused it."))),
                         cx,
                     );
                 }
@@ -196,8 +198,8 @@ impl Issues {
                 this.slot_mut(&reference).commenting = false;
                 match result {
                     Err(error) => {
-                        let toast = Toast::error("The comment could not be posted")
-                            .description(readable_failure(&error, "The tracker refused it."));
+                        let toast = Toast::error(t("The comment could not be posted"))
+                            .description(readable_failure(&error, &t("The tracker refused it.")));
                         Stores::get(cx).show_toast(toast, cx);
                     }
                     Ok(_) => this.load(&reference, true, cx),
@@ -313,7 +315,7 @@ impl IssueDetailView {
     ) -> Self {
         let stores = Stores::get(cx);
         let store = store(cx);
-        let comment = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 12).placeholder("Leave a comment"));
+        let comment = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 12).placeholder(t("Leave a comment")));
         let subscriptions = vec![
             cx.observe(&store, |_, _, cx| cx.notify()),
             cx.observe(&stores.shell, |_, _, cx| cx.notify()),
@@ -467,7 +469,7 @@ impl IssueDetailView {
                     match result {
                         Err(error) => {
                             this.stores.show_toast(
-                                Toast::error("The issue could not be updated").description(readable_failure(&error, "The tracker refused it.")),
+                                Toast::error(t("The issue could not be updated")).description(readable_failure(&error, &t("The tracker refused it."))),
                                 cx,
                             );
                         }
@@ -563,7 +565,7 @@ impl IssueDetailView {
                 let _ = view.update(cx, |this, cx| {
                     if result.is_err() {
                         this.reactions.refused(&subject, &content);
-                        this.stores.show_toast(Toast::error("The reaction could not be saved"), cx);
+                        this.stores.show_toast(Toast::error(t("The reaction could not be saved")), cx);
                     }
                     cx.notify();
                 });
@@ -613,10 +615,10 @@ impl IssueDetailView {
     }
 
     /// The picker's trigger: a ghost icon button, or an inert one saying why not.
-    fn picker_trigger(&self, kind: PickerKind, allowed: bool, reason: &'static str, cx: &mut Context<Self>) -> AnyElement {
+    fn picker_trigger(&self, kind: PickerKind, allowed: bool, reason: String, cx: &mut Context<Self>) -> AnyElement {
         let (icon, label) = match kind {
-            PickerKind::Labels => (Lucide::Tag, "Change labels"),
-            PickerKind::Assignees => (Lucide::UserPlus, "Change assignees"),
+            PickerKind::Labels => (Lucide::Tag, t("Change labels")),
+            PickerKind::Assignees => (Lucide::UserPlus, t("Change assignees")),
         };
         let open = self.menus.is_open(kind.menu());
         let accent = cx.theme().accent;
@@ -642,8 +644,8 @@ impl IssueDetailView {
         self.menus.toggle(kind.menu());
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(match kind {
-                PickerKind::Labels => "Search labels",
-                PickerKind::Assignees => "Search people",
+                PickerKind::Labels => t("Search labels"),
+                PickerKind::Assignees => t("Search people"),
             })
         });
         search.update(cx, |state, cx| state.focus(window, cx));
@@ -758,8 +760,8 @@ impl IssueDetailView {
                         Err(error) => {
                             this.written.remove(&kind);
                             this.stores.show_toast(
-                                Toast::error(if kind == PickerKind::Labels { "Could not change labels" } else { "Could not change assignees" })
-                                    .description(readable_failure(&error, "The tracker refused it.")),
+                                Toast::error(if kind == PickerKind::Labels { t("Could not change labels") } else { t("Could not change assignees") })
+                                    .description(readable_failure(&error, &t("The tracker refused it."))),
                                 cx,
                             );
                         }
@@ -793,7 +795,7 @@ impl IssueDetailView {
         let empty = |text: String| div().p_2().tw_xs().text_color(theme.muted_foreground).child(text);
         match (&picker.candidates, &picker.error) {
             (_, Some(error)) => {
-                let label = if kind == PickerKind::Labels { "The labels could not be read." } else { "The people could not be read." };
+                let label = if kind == PickerKind::Labels { t("The labels could not be read.") } else { t("The people could not be read.") };
                 list = list.child(empty(format!("{label} {error}")));
             }
             (None, None) => {
@@ -820,7 +822,7 @@ impl IssueDetailView {
                             })
                             .collect();
                         if shown.is_empty() {
-                            list = list.child(empty(if query.is_empty() { "This tracker has no labels." } else { "No label matches that." }.into()));
+                            list = list.child(empty(if query.is_empty() { t("This tracker has no labels.") } else { t("No label matches that.") }));
                         }
                         for (index, label) in shown.into_iter().enumerate() {
                             let held = detail.labels.iter().any(|l| l.name == label.name);
@@ -876,7 +878,7 @@ impl IssueDetailView {
                             let bar = theme.muted_foreground.opacity(0.15);
                             list = list.child(h_flex().h(px(28.)).px_2().gap_2().child(div().size(px(16.)).rounded_full().bg(bar)).child(div().w(px(120.)).h(px(10.)).rounded(px(4.)).bg(bar)));
                         } else if shown.is_empty() {
-                            list = list.child(empty(if query.is_empty() { "Nobody can be assigned here." } else { "Nobody matches that." }.into()));
+                            list = list.child(empty(if query.is_empty() { t("Nobody can be assigned here.") } else { t("Nobody matches that.") }));
                         }
                         for (index, person) in shown.into_iter().enumerate() {
                             let held = detail.assignee_held(&person.login);
@@ -903,7 +905,7 @@ impl IssueDetailView {
                 }
                 if candidates.truncated {
                     list = list.child(empty(
-                        if kind == PickerKind::Labels { "More labels exist than are listed here." } else { "More people exist than are listed here." }.into(),
+                        if kind == PickerKind::Labels { t("More labels exist than are listed here.") } else { t("More people exist than are listed here.") },
                     ));
                 }
             }
@@ -913,7 +915,7 @@ impl IssueDetailView {
 
     fn render_audience_menu(&self, cx: &mut Context<Self>) -> Div {
         let mut panel = menu_panel(180., cx);
-        for (value, label) in [("internal", "Internal note"), ("public", "Reply to customer")] {
+        for (value, label) in [("internal", t("Internal note")), ("public", t("Reply to customer"))] {
             let checked = self.audience == value;
             panel = panel.child(
                 crate::ui::pages::item(SharedString::from(format!("issue-audience-{value}")), false, true, cx)
@@ -990,7 +992,7 @@ impl IssueDetailView {
             .children(body.filter(|_| open).map(|b| div().px_4().pb_4().child(b)))
     }
 
-    fn meta_row(icon: Lucide, label: &'static str, value: impl IntoElement, cx: &App) -> Div {
+    fn meta_row(icon: Lucide, label: String, value: impl IntoElement, cx: &App) -> Div {
         let theme = cx.theme();
         h_flex()
             .min_h(px(24.))
@@ -1037,7 +1039,7 @@ impl IssueDetailView {
     fn render_link_picker(&self, detail: &Detail, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
         let threads = crate::ui::pull_request::project_threads(&self.stores, &self.reference.project_id, cx);
-        let mut panel = menu_panel(240., cx).child(crate::ui::popup::label("Link issue to a thread", cx));
+        let mut panel = menu_panel(240., cx).child(crate::ui::popup::label(t_jsx("Link issue to a thread"), cx));
         if threads.is_empty() {
             panel = panel.child(div().px_2().py_1p5().tw_xs().text_color(theme.muted_foreground).child("No threads in this project yet."));
         }
@@ -1099,11 +1101,11 @@ impl IssueDetailView {
         )
         .relative()
         .tooltip(tip(if linked_here {
-            "Unlink from this thread"
+            t("Unlink from this thread")
         } else if self.thread_id.is_some() {
-            "Link to this thread"
+            t("Link to this thread")
         } else {
-            "Link to thread"
+            t("Link to thread")
         }))
         .child(self.menus.anchors.recorder("issue-link"))
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1122,7 +1124,7 @@ impl IssueDetailView {
             Variant::Ghost,
             cx,
         )
-        .tooltip(tip("Refresh issue"))
+        .tooltip(tip(t("Refresh issue")))
         .on_click(cx.listener(|this, _, _, cx| {
             let reference = this.reference.clone();
             this.store.update(cx, |store, cx| store.load(&reference, true, cx));
@@ -1135,7 +1137,10 @@ impl IssueDetailView {
             .font_weight(FontWeight::MEDIUM)
             .text_color(state_tone)
             .cursor_pointer()
-            .tooltip(tip(format!("Open {} on {}", detail.display_key, model::provider_name(&detail.tracker))))
+            .tooltip(tip(t_with(
+                "Open {issue} on {provider}",
+                &[("issue", &detail.display_key), ("provider", &model::provider_name(&detail.tracker))],
+            )))
             .child(detail.display_key.clone())
             .child(lucide(Lucide::ExternalLink).size(px(10.)))
             .on_click(move |_, _, cx| cx.open_url(&url));
@@ -1150,22 +1155,35 @@ impl IssueDetailView {
             .child(link_button)
             .child(refresh);
         let author = parts::actor_label("issue-author", detail.author.as_ref(), None, false, window, cx);
-        let mut meta = vec![author.into_any_element(), div().child(format!("opened {}", crate::ui::pages::ago(&detail.created_at))).into_any_element()];
+        let mut meta = vec![
+            author.into_any_element(),
+            div().child(t_text("opened {1}", &[&crate::ui::pages::ago(&detail.created_at)], None)).into_any_element(),
+        ];
         if let Some(closed) = &detail.closed_at {
-            meta.push(div().child(format!("closed {}", crate::ui::pages::ago(closed))).into_any_element());
+            meta.push(div().child(t_text("closed {1}", &[&crate::ui::pages::ago(closed)], None)).into_any_element());
         }
         if !detail.writable {
-            meta.push(div().child("Read-only").into_any_element());
+            meta.push(div().child(t_jsx("Read-only")).into_any_element());
         }
         let blocked = detail.blocked();
         let label_picker = detail.capabilities.labels.then(|| {
-            self.picker_trigger(PickerKind::Labels, detail.can_label(), blocked.unwrap_or("Changing labels needs triage access on this tracker."), cx)
+            self.picker_trigger(
+                PickerKind::Labels,
+                detail.can_label(),
+                t(blocked.unwrap_or("Changing labels needs triage access on this tracker.")),
+                cx,
+            )
         });
         let assignee_picker = detail.capabilities.assignees.then(|| {
-            self.picker_trigger(PickerKind::Assignees, detail.can_assign(), blocked.unwrap_or("Changing assignees needs triage access on this tracker."), cx)
+            self.picker_trigger(
+                PickerKind::Assignees,
+                detail.can_assign(),
+                t(blocked.unwrap_or("Changing assignees needs triage access on this tracker.")),
+                cx,
+            )
         });
         let labels: AnyElement = if detail.labels.is_empty() {
-            div().text_color(theme.muted_foreground).child("None").into_any_element()
+            div().text_color(theme.muted_foreground).child(t_jsx_ctx("None", "no labels")).into_any_element()
         } else {
             h_flex()
                 .flex_wrap()
@@ -1180,7 +1198,7 @@ impl IssueDetailView {
                 .into_any_element()
         };
         let assignees: AnyElement = if detail.assignees.is_empty() {
-            div().text_color(theme.muted_foreground).child("None").into_any_element()
+            div().text_color(theme.muted_foreground).child(t_jsx_ctx("None", "no assignees")).into_any_element()
         } else {
             let mut row = h_flex().flex_wrap().gap(px(6.));
             for (index, actor) in detail.assignees.iter().enumerate() {
@@ -1205,7 +1223,7 @@ impl IssueDetailView {
                     }))
                     .child(div().flex_1().min_w_0().child(editing::input_field(input, false, saving, cx)))
                     .child(
-                        crate::ui::dialog::button_with("issue-title-save", None, "Save", Variant::Primary, !saving, cx)
+                        crate::ui::dialog::button_with("issue-title-save", None, t_jsx("Save"), Variant::Primary, !saving, cx)
                             .h(px(28.))
                             .px(px(9.))
                             .when(!saving, |b| {
@@ -1216,7 +1234,7 @@ impl IssueDetailView {
                             }),
                     )
                     .child(
-                        crate::ui::dialog::button_with("issue-title-cancel", None, "Cancel", Variant::Outline, !saving, cx)
+                        crate::ui::dialog::button_with("issue-title-cancel", None, t_jsx("Cancel"), Variant::Outline, !saving, cx)
                             .h(px(28.))
                             .px(px(9.))
                             .when(!saving, |b| {
@@ -1247,7 +1265,7 @@ impl IssueDetailView {
                     )
                     .when(can_edit, |d| {
                         d.child(
-                            editing::edit_button("issue-title-edit", "issue-title-row", "Edit title", cx)
+                            editing::edit_button("issue-title-edit", "issue-title-row", t("Edit title"), cx)
                                 .on_click(cx.listener(move |this, _, window, cx| this.open_title_editor(&detail_for_edit, window, cx))),
                         )
                     })
@@ -1268,7 +1286,7 @@ impl IssueDetailView {
                     .px_3()
                     .py_2()
                     .tw_xs()
-                    .child(div().font_weight(FontWeight::MEDIUM).child("Could not refresh this issue"))
+                    .child(div().font_weight(FontWeight::MEDIUM).child(t("Could not refresh this issue")))
                     .child(div().text_color(theme.muted_foreground).child(error))
             }))
             .child(title)
@@ -1277,10 +1295,10 @@ impl IssueDetailView {
                 v_flex()
                     .mt_4()
                     .gap_2()
-                    .child(Self::meta_row(Lucide::Tag, "Labels", labels, cx))
-                    .child(Self::meta_row(Lucide::Users, "Assignees", assignees, cx)),
+                    .child(Self::meta_row(Lucide::Tag, t("Labels"), labels, cx))
+                    .child(Self::meta_row(Lucide::Users, t("Assignees"), assignees, cx)),
             );
-        let body_text = if detail.body.trim().is_empty() { "_No description provided._".to_owned() } else { detail.body.clone() };
+        let body_text = if detail.body.trim().is_empty() { t("_No description provided._") } else { detail.body.clone() };
         let can_react = detail.can_react();
         let body_editor = self.body_editor.as_ref().map(|(e, _)| e.clone());
         let description_reactions = detail.reactions.as_deref().and_then(|r| self.reaction_bar(None, r, can_react, cx));
@@ -1296,18 +1314,18 @@ impl IssueDetailView {
         });
         let edit_body = (can_edit && body_editor.is_none()).then(|| {
             let detail = detail.clone();
-            editing::edit_button("issue-body-edit", "issue-section-description-head", "Edit description", cx)
+            editing::edit_button("issue-body-edit", "issue-section-description-head", t("Edit description"), cx)
                 .on_click(cx.listener(move |this, _, window, cx| this.open_body_editor(&detail, window, cx)))
                 .into_any_element()
         });
-        let description = self.section("description", "Description".into(), edit_body, description_body, cx);
+        let description = self.section("description", t("Description"), edit_body, description_body, cx);
         let linked = (!detail.linked_pull_requests.is_empty()).then(|| {
             let accent = theme.accent;
             let rows = v_flex().gap_1().children(detail.linked_pull_requests.iter().enumerate().map(|(index, link)| {
                 let (icon, color) = parts::state_glyph(crate::model::change_request::state_key(&link.state, link.is_draft), cx);
                 let mut meta = Vec::new();
                 if link.closes_issue {
-                    meta.push(div().child("Closes this issue").into_any_element());
+                    meta.push(div().child(t_jsx("Closes this issue")).into_any_element());
                 }
                 let prefix = if link.repository.eq_ignore_ascii_case(&detail.scope) { String::new() } else { link.repository.clone() };
                 meta.push(div().child(format!("{prefix}#{}", link.number)).into_any_element());
@@ -1327,14 +1345,14 @@ impl IssueDetailView {
                     .on_click(cx.listener(move |this, _, _, cx| this.open_pull_request(&repository, number, &url, cx)))
             }));
             let body = (!self.closed_sections.contains("linked")).then(|| rows.into_any_element());
-            self.section("linked", "Linked pull requests".into(), None, body, cx)
+            self.section("linked", t("Linked pull requests"), None, body, cx)
         });
         let timeline = detail.timeline(&older);
         let activity_body = (!self.closed_sections.contains("activity")).then(|| {
             let mut list = v_flex().gap_3();
             if cursor.is_some() {
                 list = list.child(
-                    parts::sm_button("issue-older", if loading_older { "Loading…" } else { "Load older comments" }, Variant::Outline, !loading_older, cx)
+                    parts::sm_button("issue-older", if loading_older { t_jsx("Loading…") } else { t_jsx("Load older comments") }, Variant::Outline, !loading_older, cx)
                         .self_start()
                         .on_click(cx.listener(|this, _, _, cx| {
                             let reference = this.reference.clone();
@@ -1343,7 +1361,7 @@ impl IssueDetailView {
                 );
             }
             if timeline.is_empty() {
-                list = list.child(div().tw_sm().text_color(theme.muted_foreground).child("Nothing has happened here yet."));
+                list = list.child(div().tw_sm().text_color(theme.muted_foreground).child(t_jsx("Nothing has happened here yet.")));
             }
             for item in &timeline {
                 list = list.child(match item {
@@ -1362,7 +1380,7 @@ impl IssueDetailView {
                                     .text_size(px(10.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(extra.warning_foreground)
-                                    .child("Internal note")
+                                    .child(t("Internal note"))
                                     .into_any_element(),
                             );
                         }
@@ -1435,7 +1453,11 @@ impl IssueDetailView {
             }
             list.into_any_element()
         });
-        let activity_title = if detail.comment_count > 0 { format!("Activity ({})", detail.comment_count) } else { "Activity".into() };
+        let activity_title = if detail.comment_count > 0 {
+            t_with("Activity ({count})", &[("count", &crate::i18n::number(detail.comment_count))])
+        } else {
+            t("Activity")
+        };
         let activity = self.section("activity", activity_title, None, activity_body, cx);
         let composer = detail.capabilities.comment.then(|| self.render_composer(detail, cx));
         let view = cx.entity().downgrade();
@@ -1477,10 +1499,12 @@ impl IssueDetailView {
     fn render_composer(&self, detail: &Detail, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let extra = crate::theme::extra(cx);
-        let blocked = (!detail.can_comment()).then_some(if !detail.writable {
-            "This issue is outside every project's own scope, so it is read-only here."
-        } else {
-            "You cannot comment here."
+        let blocked = (!detail.can_comment()).then(|| {
+            if !detail.writable {
+                t("This issue is outside every project's own scope, so it is read-only here.")
+            } else {
+                t("You cannot comment here.")
+            }
         });
         let commenting = self.slot(cx).is_some_and(|s| s.commenting);
         let locked = blocked.is_some() || commenting;
@@ -1519,7 +1543,7 @@ impl IssueDetailView {
             .justify_center()
             .bg(fill)
             .when(!disabled, |b| b.cursor_pointer().shadow_xs())
-            .tooltip(tip(if commenting { "Posting comment" } else { "Comment" }))
+            .tooltip(tip(if commenting { t("Posting comment") } else { crate::i18n::t_ctx("Comment", "verb, posts the comment") }))
             .child(if commenting {
                 lucide(Lucide::LoaderCircle).size(px(16.)).text_color(glyph).into_any_element()
             } else {
@@ -1534,7 +1558,7 @@ impl IssueDetailView {
             parts::xs_button(
                 "issue-audience-trigger",
                 None,
-                if self.audience == "internal" { "Internal note" } else { "Reply to customer" },
+                if self.audience == "internal" { t("Internal note") } else { t("Reply to customer") },
                 Variant::Ghost,
                 !locked,
                 cx,
@@ -1612,6 +1636,10 @@ impl IssueDetailView {
 impl Render for IssueDetailView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let placeholder = t("Leave a comment");
+        if self.comment.read(cx).presentation().placeholder().as_ref() != placeholder {
+            self.comment.update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
+        }
         let slot = self.slot(cx);
         let detail = slot.and_then(|s| s.detail.clone());
         let body = match detail.clone() {
@@ -1625,7 +1653,7 @@ impl Render for IssueDetailView {
                             this.store.update(cx, |store, cx| store.load(&reference, true, cx));
                         });
                     });
-                    crate::ui::pages::unavailable("Could not load this issue", error, Some((false, retry)), Lucide::CircleDot, window, cx)
+                    crate::ui::pages::unavailable(t("Could not load this issue"), error, Some((false, retry)), Lucide::CircleDot, window, cx)
                 }
                 None => ghost(&self.reference, cx),
             },

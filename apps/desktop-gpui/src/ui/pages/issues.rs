@@ -9,6 +9,8 @@ use super::{
 use crate::model::issues::{self as model, Group, ListPrefs, Page as IssuePage};
 use crate::model::page_prefs::{self, ISSUE_PREFERENCES, ISSUE_VIEWS};
 use crate::model::pull_requests::label_color;
+use crate::i18n::{t_jsx, t_jsx_ctx};
+use crate::i18n::{t, t_ctx, t_text, t_with};
 use crate::state::{Page, Route, Stores};
 use crate::ui::popup;
 use crate::ui::widgets::{Typography, lucide, tip};
@@ -36,20 +38,24 @@ enum Line {
     More(usize),
 }
 
-const STATE_OPTIONS: [(&str, &str, Lucide); 3] = [
-    ("open", "Open", Lucide::CircleDot),
-    ("closed", "Closed", Lucide::CircleCheck),
-    ("all", "All", Lucide::Layers),
+fn all_label() -> String {
+    t_ctx("All", "issue filter")
+}
+
+const STATE_OPTIONS: [super::StaticOption; 3] = [
+    ("open", || t_ctx("Open", "issue state"), Lucide::CircleDot),
+    ("closed", || t_ctx("Closed", "issue state"), Lucide::CircleCheck),
+    ("all", all_label, Lucide::Layers),
 ];
-const INVOLVEMENT_OPTIONS: [(&str, &str, Lucide); 4] = [
-    ("all", "Everyone", Lucide::Users),
-    ("assigned", "Assigned to me", Lucide::UserCheck),
-    ("authored", "Opened by me", Lucide::PenLine),
-    ("mentioned", "Mentioning me", Lucide::AtSign),
+const INVOLVEMENT_OPTIONS: [super::StaticOption; 4] = [
+    ("all", || t_ctx("Everyone", "issue filter"), Lucide::Users),
+    ("assigned", || t("Assigned to me"), Lucide::UserCheck),
+    ("authored", || t("Opened by me"), Lucide::PenLine),
+    ("mentioned", || t("Mentioning me"), Lucide::AtSign),
 ];
-const SORT_OPTIONS: [(&str, &str, Lucide); 2] = [
-    ("updated", "Recently updated", Lucide::Clock),
-    ("created", "Newest", Lucide::CalendarArrowDown),
+const SORT_OPTIONS: [super::StaticOption; 2] = [
+    ("updated", || t("Recently updated"), Lucide::Clock),
+    ("created", || t_ctx("Newest", "sort order"), Lucide::CalendarArrowDown),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -115,11 +121,11 @@ impl IssuesView {
         let query = prefs.q.clone().unwrap_or_default();
         let search = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Search issues")
+                .placeholder(t("Search issues"))
                 .default_value(query.clone())
         });
-        let label_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search labels"));
-        let people_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search people"));
+        let label_search = cx.new(|cx| InputState::new(window, cx).placeholder(t("Search labels")));
+        let people_search = cx.new(|cx| InputState::new(window, cx).placeholder(t("Search people")));
         let subscriptions = vec![
             cx.subscribe(&search, |this, state, event: &InputEvent, cx| match event {
                 InputEvent::Change => {
@@ -367,7 +373,7 @@ impl IssuesView {
                     let next = match &result {
                         Ok(Ok(value)) => held.continued(Ok(value), &cursors),
                         Ok(Err(error)) => held.continued(Err(error.clone()), &cursors),
-                        Err(_) => held.continued(Err("The next page failed.".into()), &cursors),
+                        Err(_) => held.continued(Err(t("The next page failed.")), &cursors),
                     };
                     this.page = Some(next);
                 }
@@ -542,19 +548,20 @@ impl IssuesView {
         let hosts = self.host_options();
         let sort = self.menu_trigger(
             "sort",
-            super::toolbar_button("issues-sort", Lucide::ArrowDownUp, "Sort", cx).tooltip(tip("Sort issues")),
+            super::toolbar_button("issues-sort", Lucide::ArrowDownUp, t_ctx("Sort", "verb, button that sorts a list"), cx)
+                .tooltip(tip(t("Sort issues"))),
             cx,
         );
         let filters_button = self.menu_trigger(
             "filters",
-            super::toolbar_button("issues-filters", Lucide::ListFilter, "Filters", cx)
+            super::toolbar_button("issues-filters", Lucide::ListFilter, t_jsx("Filters"), cx)
                 .when(filters > 0, |d| d.child(super::count_pill(filters, cx))),
             cx,
         );
         let views_button = self.menu_trigger(
             "views",
             views::trigger("issues-views", view.as_deref(), modified, cx)
-                .tooltip(tip(view.clone().unwrap_or_else(|| Kind::Issue.label().into()))),
+                .tooltip(tip(view.clone().unwrap_or_else(|| Kind::Issue.label()))),
             cx,
         );
         let tracker = (hosts.len() > 1).then(|| {
@@ -572,17 +579,27 @@ impl IssuesView {
                 cx,
             )
         });
-        let refresh = super::refresh_button("issues-refresh", self.pending, "Refresh issues", cx)
+        let refresh = super::refresh_button("issues-refresh", self.pending, t("Refresh issues"), cx)
             .on_click(cx.listener(|this, _, _, cx| {
                 if !this.pending {
                     this.fetch(true, cx)
                 }
             }));
+        // `@lg/issue-list`: below it the search takes its own row and the buttons wrap under it.
+        let narrow = self.menus.anchors.narrower("issues-toolbar", super::LIST_LG);
         h_flex()
+            .relative()
             .w_full()
+            .flex_wrap()
             .gap_2()
             .pb_4()
-            .child(div().flex_1().min_w(px(192.)).child(super::search_field(&self.search, busy, cx)))
+            .child(self.menus.anchors.width_recorder("issues-toolbar", super::LIST_LG))
+            .child(
+                div()
+                    .min_w_0()
+                    .map(|d| if narrow { d.w_full() } else { d.flex_1().min_w(px(192.)) })
+                    .child(super::search_field(&self.search, busy, cx)),
+            )
             .child(sort)
             .child(filters_button)
             .child(views_button)
@@ -603,7 +620,7 @@ impl IssuesView {
                 div()
                     .pb_6()
                     .child(super::kept_rows_warning(
-                        format!("{error} Showing the issues that loaded."),
+                        t_text("{1} Showing the issues that loaded.", &[&error], None),
                         Rc::new(move |_, cx| {
                             let _ = view.update(cx, |this, cx| this.fetch(false, cx));
                         }),
@@ -620,12 +637,12 @@ impl IssuesView {
                     group
                         .tracker
                         .detail
-                        .clone()
-                        .unwrap_or_else(|| "This tracker cannot be read right now.".into())
+                        .as_deref()
+                        .map_or_else(|| t("This tracker cannot be read right now."), model::tracker_detail_text)
                 } else if !self.query.is_empty() {
-                    "Nothing matches that.".into()
+                    t_jsx("Nothing matches that.")
                 } else {
-                    "No issues under these filters.".into()
+                    t_jsx("No issues under these filters.")
                 };
                 div()
                     .px_3()
@@ -654,11 +671,11 @@ impl IssuesView {
                 };
                 let failure = self.page.as_ref().and_then(|p| p.more_failure.clone());
                 let label = if self.loading_more {
-                    "Loading…"
+                    t_jsx("Loading…")
                 } else if failure.is_some() {
-                    "Retry"
+                    t_jsx("Retry")
                 } else {
-                    "Load more"
+                    t_jsx("Load more")
                 };
                 v_flex()
                     .items_start()
@@ -717,10 +734,10 @@ impl IssuesView {
         if name.to_lowercase() != group.tracker.host {
             rest.push_str(&format!("· {} ", group.tracker.host));
         }
-        let count = group.tracker.project_count;
-        rest.push_str(&format!(
-            "· {count} {}",
-            if count == 1 { "project" } else { "projects" }
+        rest.push_str("· ");
+        rest.push_str(&t_with(
+            "{count, plural, one {{count} project} other {{count} projects}}",
+            &[("count", &crate::i18n::number(group.tracker.project_count))],
         ));
         h_flex()
             .min_w_0()
@@ -874,20 +891,20 @@ impl IssuesView {
     fn render_body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if !self.supported(cx) {
             return super::unavailable(
-                "Issues unavailable",
-                "Update this environment's T3 Code server to browse issues.",
+                t("Issues unavailable"),
+                t("Update this environment's T3 Code server to browse issues."),
                 None,
                 Lucide::CircleDot, window, cx);
         }
         if self.every_project_hidden(cx) {
             return super::empty()
                 .child(super::empty_media_icon(Lucide::CircleDot, cx))
-                .child(super::empty_header("Every project is hidden", None, window, cx))
+                .child(super::empty_header(t_jsx("Every project is hidden"), None, window, cx))
                 .child(
                     crate::ui::dialog::button(
                         "issues-show-all",
                         None,
-                        "Show all projects",
+                        t_jsx("Show all projects"),
                         crate::ui::dialog::Variant::Outline,
                         cx,
                     )
@@ -901,7 +918,7 @@ impl IssuesView {
         if let (None, Some(error)) = (&self.page, &self.error) {
             let view = cx.entity().downgrade();
             return super::unavailable(
-                "Could not load pull requests",
+                t("Could not load pull requests"),
                 error.clone(),
                 Some((
                     self.pending,
@@ -917,8 +934,8 @@ impl IssuesView {
         super::empty()
             .child(super::empty_media_icon(Lucide::CircleDot, cx))
             .child(super::empty_header(
-                "No trackers to read",
-                Some("Add a project whose remote is on a supported tracker.".into()), window, cx))
+                t_jsx("No trackers to read"),
+                Some(t_jsx("Add a project whose remote is on a supported tracker.").into()), window, cx))
             .into_any_element()
     }
 
@@ -934,7 +951,7 @@ impl IssuesView {
         options: Vec<super::Choice>,
         current: &str,
         indicator: bool,
-        label: Option<&'static str>,
+        label: Option<String>,
         pick: super::Pick<Self>,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -963,16 +980,16 @@ impl IssuesView {
         panel
     }
 
-    fn static_options(options: &[(&str, &str, Lucide)]) -> Vec<super::Choice> {
+    fn static_options(options: &[super::StaticOption]) -> Vec<super::Choice> {
         options
             .iter()
-            .map(|(v, l, i)| ((*v).to_owned(), (*l).to_owned(), Some(option_icon(*i).into_any_element()), None))
+            .map(|(v, l, i)| ((*v).to_owned(), l(), Some(option_icon(*i).into_any_element()), None))
             .collect()
     }
 
     fn render_filters_menu(&self, cx: &mut Context<Self>) -> Div {
         let open = self.menus.sub.clone();
-        let row = |sub: Sub, icon: Lucide, label: &'static str, value: String, cx: &mut Context<Self>| {
+        let row = |sub: Sub, icon: Lucide, label: String, value: String, cx: &mut Context<Self>| {
             let id = sub.id();
             sub_trigger(
                 SharedString::from(format!("issue-filters-{id}")),
@@ -995,12 +1012,12 @@ impl IssuesView {
                 cx.notify();
             }))
         };
-        let find = |options: &[(&str, &str, Lucide)], value: &str| {
+        let find = |options: &[super::StaticOption], value: &str| {
             options
                 .iter()
                 .find(|o| o.0 == value)
-                .map(|o| (o.1.to_owned(), o.2))
-                .unwrap_or(("All".into(), Lucide::Layers))
+                .map(|o| ((o.1)(), o.2))
+                .unwrap_or_else(|| (all_label(), Lucide::Layers))
         };
         let (state_label, state_icon) = find(&STATE_OPTIONS, &self.prefs.status);
         let (who_label, who_icon) = find(&INVOLVEMENT_OPTIONS, &self.prefs.who);
@@ -1009,14 +1026,18 @@ impl IssuesView {
         let has_projects = !self.projects(cx).is_empty() || hidden > 0;
         let mut panel = menu_panel(160., cx)
             .w(px(240.))
-            .child(row(Sub::State, state_icon, "State", state_label, cx))
-            .child(row(Sub::Involvement, who_icon, "Involvement", who_label, cx));
+            .child(row(Sub::State, state_icon, t_ctx("State", "issue state filter"), state_label, cx))
+            .child(row(Sub::Involvement, who_icon, t("Involvement"), who_label, cx));
         if has_projects {
             panel = panel.child(row(
                 Sub::Projects,
                 Lucide::FolderGit2,
-                "Projects",
-                if hidden == 0 { "All projects".into() } else { format!("{hidden} hidden") },
+                t("Projects"),
+                if hidden == 0 {
+                    t("All projects")
+                } else {
+                    t_with("{hidden} hidden", &[("hidden", &crate::i18n::number(hidden))])
+                },
                 cx,
             ));
         }
@@ -1025,19 +1046,22 @@ impl IssuesView {
             .child(row(
                 Sub::Labels,
                 Lucide::Tag,
-                "Labels",
+                t_jsx("Labels"),
                 match labels.len() {
-                    0 => "Any".into(),
+                    0 => t_ctx("Any", "no label filter"),
                     1 => labels[0].clone(),
-                    n => format!("{n} labels"),
+                    n => t_with(
+                        "{count, plural, one {{count} label} other {{count} labels}}",
+                        &[("count", &crate::i18n::number(n))],
+                    ),
                 },
                 cx,
             ))
             .child(row(
                 Sub::Assignee,
                 Lucide::User,
-                "Assignee",
-                self.prefs.assignee.clone().unwrap_or_else(|| "Anyone".into()),
+                t_jsx("Assignee"),
+                self.prefs.assignee.clone().unwrap_or_else(|| t_ctx("Anyone", "no assignee filter")),
                 cx,
             ))
     }
@@ -1076,7 +1100,7 @@ impl IssuesView {
                     Self::static_options(&STATE_OPTIONS),
                     &self.prefs.status,
                     true,
-                    Some("State"),
+                    Some(t_ctx("State", "issue state filter")),
                     Rc::new(|this, value, cx| this.update_prefs(|p| p.status = value, cx)),
                     cx,
                 )
@@ -1087,7 +1111,7 @@ impl IssuesView {
                     Self::static_options(&INVOLVEMENT_OPTIONS),
                     &self.prefs.who,
                     true,
-                    Some("Involvement"),
+                    Some(t("Involvement")),
                     Rc::new(|this, value, cx| this.update_prefs(|p| p.who = value, cx)),
                     cx,
                 )
@@ -1109,7 +1133,7 @@ impl IssuesView {
                     item("issue-projects-all", false, true, cx)
                         .child(check_slot(all_shown, cx))
                         .child(option_icon(Lucide::Layers))
-                        .child("Show all")
+                        .child(t("Show all"))
                         .on_click(cx.listener({
                             let env = env.clone();
                             let ids: Vec<String> = projects.iter().map(|p| p.0.clone()).collect();
@@ -1166,7 +1190,7 @@ impl IssuesView {
                     .max_h(px(360.))
                     .child(self.picker_search(&self.label_search, cx));
                 if choices.is_empty() && !self.candidates_pending {
-                    panel = panel.child(item("issue-labels-none", false, false, cx).child("No labels found"));
+                    panel = panel.child(item("issue-labels-none", false, false, cx).child(t_jsx("No labels found")));
                 }
                 for (index, (name, color, _)) in choices.into_iter().enumerate() {
                     let checked = selected.contains(&name);
@@ -1192,7 +1216,7 @@ impl IssuesView {
                 }
                 if self.candidates.as_ref().is_some_and(|c| c.2) {
                     panel = panel.child(
-                        item("issue-labels-more", false, false, cx).child("More labels exist than are listed here."),
+                        item("issue-labels-more", false, false, cx).child(t_jsx("More labels exist than are listed here.")),
                     );
                 }
                 panel.into_any_element()
@@ -1219,7 +1243,7 @@ impl IssuesView {
                     .child(
                         item("issue-assignee-anyone", value.is_none(), true, cx)
                             .child(option_icon(Lucide::Layers))
-                            .child("Anyone")
+                            .child(t_jsx_ctx("Anyone", "no assignee filter"))
                             .on_click(cx.listener(|this, _, _, cx| this.update_prefs(|p| p.assignee = None, cx))),
                     );
                 for (index, (login, name)) in choices.into_iter().enumerate() {
@@ -1248,7 +1272,7 @@ impl IssuesView {
                 }
                 if self.candidates.as_ref().is_some_and(|c| c.2) {
                     panel = panel.child(
-                        item("issue-people-more", false, false, cx).child("More people exist than are listed here."),
+                        item("issue-people-more", false, false, cx).child(t_jsx("More people exist than are listed here.")),
                     );
                 }
                 panel.into_any_element()
@@ -1277,7 +1301,7 @@ impl IssuesView {
             let _ = w.update(cx, |this, cx| {
                 this.menus.close();
                 let name = if this.prefs.who == "assigned" {
-                    "Issues Assigned to Me".to_owned()
+                    t("Issues Assigned to Me")
                 } else {
                     String::new()
                 };
@@ -1452,6 +1476,9 @@ impl Render for IssuesView {
                 )
                 .into_any_element()
         };
+        super::sync_placeholder(&self.search, t("Search issues"), window, cx);
+        super::sync_placeholder(&self.label_search, t("Search labels"), window, cx);
+        super::sync_placeholder(&self.people_search, t("Search people"), window, cx);
         let menus = self.render_menus(window, cx);
         let dialog = self.views.editor.as_ref().map(|editor| {
             let view = cx.entity().downgrade();
@@ -1488,7 +1515,13 @@ impl Render for IssuesView {
                     cx.stop_propagation();
                 }
             }))
-            .child(super::header("issues-header", "Issues", "Select an issue first", &self.stores, cx))
+            .child(super::header(
+                "issues-header",
+                t_jsx_ctx("Issues", "page title, list of issues"),
+                t("Select an issue first"),
+                &self.stores,
+                cx,
+            ))
             .child(
                 div()
                     .flex_1()
